@@ -25,10 +25,10 @@ def setting(key):
 
 
 class User:
-    def __init__(self, name, password):
+    def __init__(self, name, password, entry="workspace"):
         self.client = httpx.Client(base_url=BASE, timeout=12, trust_env=False)
         self.csrf = self.client.get("/api/session").json()["csrf"]
-        self.call("POST", "/api/login", data={"username": name, "password": password})
+        self.call("POST", "/api/login", data={"username": name, "password": password, "entry": entry})
         self.csrf = self.client.get("/api/session").json()["csrf"]
         self.base = ""
 

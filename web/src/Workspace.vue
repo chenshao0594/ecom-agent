@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   Activity,
   ArrowRight,
@@ -42,6 +42,7 @@ const nav = [
   { id: 'tasks', title: '任务中心', icon: ClipboardList, enabled: caps.includes('research') },
   { id: 'products', title: '商品中心', icon: Boxes, enabled: caps.includes('research') },
   { id: 'diagnosis', title: '经营分析', icon: ChartNoAxesCombined, enabled: caps.includes('diagnosis') },
+  { id: 'sync', title: '平台同步与对账', icon: Activity, enabled: caps.includes('diagnosis') },
   { id: 'materials', title: '企业资料', icon: Files, enabled: caps.length > 0 },
   { id: 'settings', title: '企业设置', icon: Settings2, enabled: true },
 ].filter((n) => n.enabled)
@@ -64,8 +65,17 @@ async function refresh() {
   }
 }
 onMounted(refresh)
+watch(
+  () => props.page,
+  (page, previous) => {
+    if (previous === 'sync' && (page === 'home' || page === 'diagnosis')) void refresh()
+  },
+)
 const shopTasks = computed(() => data.value?.tasks.filter((t) => t.shop_id === shop.value?.id) ?? [])
 const alerts = computed(() => data.value?.trialAlerts.filter((t) => t.shop_id === shop.value?.id) ?? [])
+const platformChecks = computed(
+  () => data.value?.platformChecks.filter((c) => c.shop_id === shop.value?.id) ?? [],
+)
 const waiting = computed(
   () =>
     shopTasks.value.filter((t) =>
@@ -183,6 +193,17 @@ const metrics = computed(() => [
               compact
               @open="go('diagnosis')"
             />
+            <section class="panel" v-if="platformChecks.length">
+              <h2>平台对账待复查</h2>
+              <p v-for="c in platformChecks" :key="c.connection_id">
+                <a href="#" @click.prevent="go('sync', c.connection_id)">
+                  TikTok Shop · {{ c.pending }} 项差异
+                </a>
+                <small>
+                  {{ c.source_mode === 'DEMO' ? '合成演示' : '卖家授权' }} · {{ time(c.created_at) }}
+                </small>
+              </p>
+            </section>
             <section v-if="alerts.length" class="panel">
               <h2>试卖提醒</h2>
               <div class="record" v-for="a in alerts" :key="a.id">

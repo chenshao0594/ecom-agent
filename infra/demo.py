@@ -113,6 +113,46 @@ def daily_samples(merchant, anchor):
     return brief
 
 
+def platform_demo(merchant):
+    endpoint = "/shops/us/tiktok"
+    day = datetime.now(ZoneInfo("America/Los_Angeles")).date() - timedelta(days=1)
+    connections = merchant.api(endpoint)["connections"]
+    connection = next((c for c in connections if c["source_mode"] == "DEMO"), None)
+    if connection is None:
+        merchant.api(endpoint, "PUT", {"mode": "DEMO", "startDate": str(day-timedelta(days=2)), "scheduled": False})
+        connection = next(c for c in merchant.api(endpoint)["connections"] if c["source_mode"] == "DEMO")
+    if not connection["enabled"]:
+        print(f"{merchant.tenant} · 演示连接已由管理员停用")
+        return
+    path = endpoint + "/" + connection["id"]
+    request_id = str(uuid5(NAMESPACE_URL, f"tiktok-sync-v1/{merchant.tenant}/{day}"))
+    run = merchant.api(path + "/runs", "POST", {"requestId": request_id})["id"]
+    def read():
+        row = merchant.api(path + "/runs/" + run)
+        if row["state"] in {"FAILED","STOPPED"}:
+            raise RuntimeError(row["message"])
+        return row
+    completed = wait_for(read, lambda r: r["state"] == "SUCCEEDED", "TikTok 订单及库存同步")
+    refs = {}
+    for kind, key, file in [("ORDER_BOOK","orderBook","tiktok-order-book.csv"), ("STOCK_BOOK","stockBook","tiktok-stock-book.csv")]:
+        template = (ROOT / "examples" / file).read_text()
+        if kind == "STOCK_BOOK":
+            template = template.replace("2026-01-01T20:00:00Z", completed["finished_at"])
+        csv_text = template.replace("STORE_ID",connection["remote_id"]).replace("2026-01-01",str(day)).replace("20260101",day.strftime("%Y%m%d"))
+        refs[key] = merchant.upload(kind, "demo-"+str(day)+"-"+file, csv_text)
+    index = merchant.api(path)
+    follow = not index["reports"]
+    if index["follow"]:
+        previous = merchant.api(path + "/reports/" + index["follow"])["report"]
+        if previous["business_date"] < str(day):
+            materials = {m["id"]: m["filename"] for m in merchant.api("/overview")["materials"]}
+            follow = all(materials.get(previous[field]) == f"demo-{previous['business_date']}-{filename}"
+                         for field, filename in (("order_book", "tiktok-order-book.csv"), ("stock_book", "tiktok-stock-book.csv")))
+    report = merchant.api(path + "/reports", "POST", {"run": run, "day": str(day), "follow": follow, **refs})
+    result = merchant.api(path + "/reports/" + report["id"])
+    print(f"{merchant.tenant} · TikTok Shop 只读对账 {result['total']} 项 · {merchant.url}/#/{merchant.tenant}/sync")
+
+
 def prepare(merchant):
     tenant = merchant.tenant
     q = merchant.upload("QUOTE", "demo-quotes.csv", (ROOT / "examples/quotes.csv").read_text())
@@ -154,6 +194,7 @@ def prepare(merchant):
                   "localName": supplier["name_en"], "localSpec": supplier["spec_en"]}
         preview = merchant.api(path + "/listing", "POST", fields)
         merchant.api(path + "/listing", "PUT", {**fields, "previewKey": preview["previewKey"]})
+    platform_demo(merchant)
     brief = daily_samples(merchant, anchor)
     ready = wait_for(product, lambda p: any(r["result"] and r["criteria"] == "演示 · 首轮试卖复盘" for r in p["reviews"]), "试卖复盘")
     initial = next(r["result"]["tracking"] for r in ready["reviews"] if r["criteria"] == "演示 · 首轮试卖复盘")
@@ -168,7 +209,7 @@ def main():
     parser.add_argument("--seed-only", action="store_true", help="为已经启动的本地演示环境准备数据")
     parser.add_argument("--url", help="本机工作台地址，默认使用 WEB_PORT 或 8780")
     args = parser.parse_args()
-    subprocess.run([sys.executable, "infra/configure.py"], cwd=ROOT, check=True)
+    subprocess.run([sys.executable, "infra/configure.py","--simple-demo-login"], cwd=ROOT, check=True)
     cfg = dict(line.split("=", 1) for line in (ROOT / ".env").read_text().splitlines() if "=" in line and not line.startswith("#"))
     password = os.environ.get("DEMO_PASSWORD", cfg.get("DEMO_PASSWORD", ""))
     if not password:
@@ -180,7 +221,10 @@ def main():
         subprocess.run(["docker", "compose", "up", "-d", "--build", "--wait"], cwd=ROOT, check=True)
     for tenant in ("voyage", "forest"):
         prepare(Merchant(url, tenant, password))
-    print(f"工作台 {url} · 管理端 {url}/platform · 演示密码见 .env 的 DEMO_PASSWORD")
+    password_hint = "密码 admin0594" if password == "admin0594" else "密码取自 DEMO_PASSWORD"
+    print(f"工作台 {url} · 管理端 {url}/platform · 演示账号 admin · {password_hint}")
+    if os.environ.get("PLATFORM_PASSWORD") or cfg.get("PLATFORM_PASSWORD"):
+        print("平台入口使用单独配置的 PLATFORM_PASSWORD")
 
 
 if __name__ == "__main__":

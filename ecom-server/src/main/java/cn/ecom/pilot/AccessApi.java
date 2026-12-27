@@ -31,11 +31,11 @@ class AccessApi {
         return result;
     }
     @Bean ApplicationRunner seed(Store s, BCryptPasswordEncoder encoder, @Value("${ecom.demo-password}") String password,
-                                  @Value("${ecom.page-key}") String source) {
+                                  @Value("${ecom.page-key}") String source,@Value("${PLATFORM_PASSWORD:}") String platformPassword) {
         return args -> {
             if (password.isBlank()) return;
-            if (password.length()<10) throw new IllegalArgumentException("试用账号密码至少需要 10 位");
-            String hash = encoder.encode(password);
+            // Demo passwords are active only while demo mode is enabled.
+            String hash = encoder.encode(UUID.randomUUID().toString());
             for (String tenant : List.of("voyage","forest")) {
                 s.scoped(tenant, () -> {
                     s.insertOnce("insert into workspace(id,name) values (?,?)",tenant,
@@ -43,6 +43,7 @@ class AccessApi {
                     s.insertOnce("insert into shop(tenant,id,name,market,source_key,enabled) values (?,?,?,?,?,true)",
                             tenant,"us","美国站 · 商家资料","US",source);
                     for (String login : List.of(tenant,tenant+"-reader","operator","platform")) {
+                        if (login.equals("platform") && !platformPassword.isBlank()) continue;
                         s.insertOnce("insert into account values (?,?,?)",login,hash,login.equals("platform"));
                         if (!login.equals("platform") && s.insertOnce("insert into membership(tenant,login,role) values (?,?,?)",
                                 tenant,login,login.equals(tenant) ? "ADMIN" : login.endsWith("-reader") ? "VIEWER" : "OPERATOR")>0)

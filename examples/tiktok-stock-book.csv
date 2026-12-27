@@ -1,0 +1,5 @@
+platform_shop_id,market,observed_at,sku_id,warehouse_id,available_quantity,committed_quantity
+STORE_ID,US,2026-01-01T20:00:00Z,8101,W1,240,12
+STORE_ID,US,2026-01-01T20:00:00Z,8101,W2,18,0
+STORE_ID,US,2026-01-01T20:00:00Z,8102,W1,30,4
+STORE_ID,US,2026-01-01T20:00:00Z,8199,W1,5,0

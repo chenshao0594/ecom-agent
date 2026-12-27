@@ -32,7 +32,15 @@ async function signIn() {
   error.value = ''
   try {
     await session()
-    await api('/api/login', 'POST', new URLSearchParams({ username: login.value, password: password.value }))
+    await api(
+      '/api/login',
+      'POST',
+      new URLSearchParams({
+        username: login.value,
+        password: password.value,
+        entry: platformEntry ? 'platform' : 'workspace',
+      }),
+    )
     password.value = ''
     await load()
   } catch (e) {

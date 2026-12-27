@@ -1,18 +1,32 @@
-"""Add missing local pilot secrets without rotating existing credentials."""
-from pathlib import Path
+"""Prepare local credentials without rotating infrastructure secrets."""
+import argparse
 import os
 import secrets
+import tempfile
+from pathlib import Path
 
-path = Path(__file__).resolve().parents[1] / ".env"
-keys = ("MYSQL_ROOT_PASSWORD", "DATABASE_PASSWORD", "MIGRATION_PASSWORD", "REDIS_PASSWORD",
-        "AGENT_KEY", "COMPUTER_KEY", "DEMO_PASSWORD")
-with os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), "a+") as out:
-    out.seek(0)
-    original = out.read()
-    present = {line.split("=", 1)[0].strip() for line in original.splitlines() if "=" in line}
-    missing = [key for key in keys if key not in present]
-    if missing and original and not original.endswith("\n"):
-        out.write("\n")
-    for key in missing:
-        out.write(f"{key}={secrets.token_urlsafe(32)}\n")
-print("本地配置就绪，演示账号密码见 .env 的 DEMO_PASSWORD")
+parser = argparse.ArgumentParser()
+parser.add_argument("--simple-demo-login", action="store_true", help="将已启用的本机演示登录切换为 admin0594")
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1]
+path = root / ".env"
+original = path.read_text() if path.exists() else ""
+lines = original.splitlines()
+present = {k.strip(): v.strip() for k, v in (line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))}
+for key in ("MYSQL_ROOT_PASSWORD", "DATABASE_PASSWORD", "MIGRATION_PASSWORD", "REDIS_PASSWORD",
+            "AGENT_KEY", "COMPUTER_KEY", "TIKTOK_DEMO_SECRET", "DEMO_PASSWORD"):
+    if key not in present:
+        value = secrets.token_urlsafe(32)
+        if key == "DEMO_PASSWORD":
+            value = "" if os.environ.get("PLATFORM_PASSWORD") or present.get("PLATFORM_PASSWORD") else "admin0594"
+        lines.append(f"{key}={value}")
+if args.simple_demo_login:
+    lines = ["DEMO_PASSWORD=admin0594" if line.startswith("DEMO_PASSWORD=") and line.split("=", 1)[1] else line
+             for line in lines]
+updated = "\n".join(lines) + "\n"
+if updated != original:
+    with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as out:
+        out.write(updated)
+    os.replace(out.name, path)
+(root / ".local/tiktok").mkdir(parents=True, exist_ok=True)
+print("本机环境配置就绪")

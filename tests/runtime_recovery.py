@@ -3,6 +3,9 @@ import argparse
 import os
 import subprocess
 import time
+from datetime import datetime, timedelta
+from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -26,6 +29,21 @@ def main():
     subprocess.run([*compose, "restart", "computer"], check=True)
     stopped = user.wait(task, "PAUSED")
     assert stopped["reserved"] == 0 and "浏览器会话中断" in stopped["message"]
+    endpoint = "/shops/us/tiktok"
+    start = datetime.now(ZoneInfo("America/Los_Angeles")).date() - timedelta(days=2)
+    connection = user.api("PUT", endpoint, json={"mode": "DEMO", "startDate": str(start), "scheduled": False})["id"]
+    sync_path = endpoint + "/" + connection
+    request = {"requestId": str(uuid4())}
+    sync_run = user.api("POST", sync_path + "/runs", json=request)["id"]
+    sync_status = sync_path + "/runs/" + sync_run
+    until = time.monotonic() + 20
+    while time.monotonic() < until:
+        partial = user.api("GET", sync_status)
+        if partial["pages"] > 0:
+            break
+        time.sleep(0.1)
+    assert 0 < partial["pages"] < 4 and partial["state"] == "RUNNING", partial
+    user.api("GET", sync_status + "/orders", status=409)
     subprocess.run([*compose, "restart", "server", "agent"], check=True)
     with httpx.Client(base_url=os.environ["PILOT_URL"], timeout=2, trust_env=False) as client:
         until = time.monotonic() + 60
@@ -40,13 +58,19 @@ def main():
             raise RuntimeError("服务未在预期时间内恢复")
     user = User(tenant, PASSWORD)
     user.base = "/api/w/" + tenant
+    from tiktok_sync import completed as sync_completed
+    assert sync_completed(user, sync_path, sync_run, timeout=125)["pages"] == 4
+    assert user.api("POST", sync_path + "/runs", json=request)["id"] == sync_run
+    assert user.api("GET", sync_status + "/orders")["total"] == 3
+    assert user.api("GET", sync_status + "/stock")["total"] == 4
     restored = user.api("GET", "/tasks/" + task)
     assert restored["status"] == "PAUSED" and restored["events"] == stopped["events"]
     user.api("POST", "/tasks/" + task + "/inputs", json={"quoteId": quote, "evidenceId": evidence, "usePage": False})
     completed = user.wait(task, "DELIVERED")
     assert completed["billed"] == 1 and completed["reserved"] == 0 and len(completed["report"]["items"]) == 2
     assert user.api("GET", "/overview")["usage"]["billed"] == 1
-    print("通过：浏览器执行器重启后任务暂停并释放额度，Java 与 Agent 重启后保留现场记录，恢复同一任务仅结算一次")
+    print("通过：浏览器执行器重启后任务暂停并释放额度；Java 与 Agent 重启后恢复原任务且仅结算一次，"
+          "TikTok 同步在已提交分页处恢复同一批次，3 笔订单及 4 条分仓库存均完整且唯一")
 
 
 if __name__ == "__main__":

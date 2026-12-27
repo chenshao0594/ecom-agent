@@ -25,11 +25,16 @@ import java.util.List;
 @Configuration
 class Security {
     @Bean BCryptPasswordEncoder passwords() { return new BCryptPasswordEncoder(); }
-    @Bean UserDetailsService users(JdbcTemplate db) {
-        return name -> db.query("select * from account where login=?", (rs,i) ->
-                User.withUsername(name).password(rs.getString("password_hash"))
-                        .roles(rs.getBoolean("platform_admin") ? "PLATFORM" : "MEMBER").build(),name)
-                .stream().findFirst().orElseThrow(() -> new UsernameNotFoundException("账号不存在"));
+    static final java.util.Set<String> DEMO_USERS=java.util.Set.of("voyage","forest","voyage-reader","forest-reader","operator","platform");
+    @Bean UserDetailsService users(JdbcTemplate db, BCryptPasswordEncoder encoder,@Value("${ecom.demo-password}") String demo,
+                                   @Value("${PLATFORM_PASSWORD:}") String platformPassword) {
+        String demoHash=demo.isBlank()?null:encoder.encode(demo);
+        return name -> db.query("select * from account where login=?", (rs,i) -> {
+                    String login=rs.getString("login");
+                    boolean useDemo=demoHash!=null && DEMO_USERS.contains(login) && (!login.equals("platform") || platformPassword.isBlank());
+                    return User.withUsername(login).password(useDemo?demoHash:rs.getString("password_hash"))
+                            .roles(rs.getBoolean("platform_admin") ? "PLATFORM" : "MEMBER").build();
+                },name).stream().findFirst().orElseThrow(() -> new UsernameNotFoundException("账号不存在"));
     }
     @Bean @Order(1)
     SecurityFilterChain internal(HttpSecurity http, @Value("${ecom.agent-key}") String agent,
@@ -56,7 +61,18 @@ class Security {
     private static boolean same(String a, String b) {
         return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8),b.getBytes(StandardCharsets.UTF_8));
     }
-    @Bean SecurityFilterChain publicApi(HttpSecurity http) throws Exception {
+    @Bean SecurityFilterChain publicApi(HttpSecurity http,@Value("${ecom.demo-password}") String demo) throws Exception {
+        if (!demo.isBlank()) http.addFilterBefore(new OncePerRequestFilter() {
+            protected boolean shouldNotFilter(HttpServletRequest r) {
+                return !r.getServletPath().equals("/api/login") || !"POST".equals(r.getMethod()) || !"admin".equals(r.getParameter("username"));
+            }
+            protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain) throws IOException,ServletException {
+                String identity="platform".equals(req.getParameter("entry"))?"platform":"voyage";
+                chain.doFilter(new HttpServletRequestWrapper(req) {
+                    @Override public String getParameter(String key) { return key.equals("username")?identity:super.getParameter(key); }
+                },res);
+            }
+        },UsernamePasswordAuthenticationFilter.class);
         return http.authorizeHttpRequests(a -> a.requestMatchers("/api/session","/api/health","/error").permitAll()
                 .requestMatchers("/api/platform/**").hasRole("PLATFORM").requestMatchers("/api/**").authenticated()
                 .anyRequest().permitAll())

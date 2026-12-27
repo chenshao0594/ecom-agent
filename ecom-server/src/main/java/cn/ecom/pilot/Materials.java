@@ -15,9 +15,13 @@ import static cn.ecom.pilot.Store.bad;
 
 @Service
 class Materials {
+    static final Set<String> BOOKS=Set.of("ORDER_BOOK","STOCK_BOOK");
+    static final Set<String> BUSINESS=Set.of("SALES","OBSERVATION","ORDER_BOOK","STOCK_BOOK");
     static final List<String> COST = List.of("price","purchase","freight_low","freight_high","fees","after_sale","ad","target","fx_rate");
     static final List<String> ACTUAL = List.of("net_sales","product_cost","logistics","fees","ads","after_sale");
     private static final Map<String,List<String>> HEADERS = Map.of(
+            "ORDER_BOOK",List.of("platform_shop_id","market","business_date","order_id","currency","total_amount"),
+            "STOCK_BOOK",List.of("platform_shop_id","market","observed_at","sku_id","warehouse_id","available_quantity"),
             "QUOTE",List.of("sku","name","spec","market","currency","purchase_currency","moq","valid_until"),
             "EVIDENCE",List.of("sku","spec","market","source","collected_on","sample","demand","competitor","complaint"),
             "OBSERVATION",List.of("business_date","sku","market"),
@@ -74,7 +78,7 @@ class Materials {
                 var row=rec.toMap();
                 try {
                     if (row.size()>35 || row.values().stream().anyMatch(v -> v.length()>1200)) throw new IllegalArgumentException();
-                    if (row.get("sku").length()>160 || row.getOrDefault("spec","").length()>350 ||
+                    if (row.getOrDefault("sku","").length()>160 || row.getOrDefault("spec","").length()>350 ||
                         row.getOrDefault("order_id","").length()>160 || row.getOrDefault("line_id","").length()>160)
                         throw new IllegalArgumentException();
                     if (!market.equals(row.get("market"))) throw new IllegalArgumentException();
@@ -82,6 +86,19 @@ class Materials {
                         if (row.get(key).isBlank() && !(kind.equals("EVIDENCE") && List.of("demand","complaint","competitor").contains(key)))
                             throw new IllegalArgumentException();
                     switch (kind) {
+                        case "ORDER_BOOK","STOCK_BOOK" -> {
+                            for (String key:List.of("platform_shop_id","order_id","sku_id","warehouse_id"))
+                                if (row.getOrDefault(key,"").length()>80) throw new IllegalArgumentException();
+                            if (kind.equals("ORDER_BOOK")) {
+                                LocalDate.parse(row.get("business_date")); Currency.getInstance(row.get("currency")); decimal(row.get("total_amount"),false);
+                                if (!identities.add(List.of(row.get("order_id")))) throw bad("订单核对表每个订单须唯一");
+                            } else {
+                                Instant.parse(row.get("observed_at"));
+                                for (String key:List.of("available_quantity","committed_quantity"))
+                                    if (!row.getOrDefault(key,"").isBlank() && Long.parseLong(row.get(key))<0) throw new IllegalArgumentException();
+                                if (!identities.add(List.of(row.get("sku_id"),row.get("warehouse_id")))) throw bad("同一 SKU 与仓库在库存核对表中须唯一");
+                            }
+                        }
                         case "QUOTE" -> {
                             for (var field:row.entrySet()) if (field.getKey().matches("(name|spec|use|audience|material|dimensions|test_result)_(en|zh)")
                                     && field.getValue().length()>140) throw new IllegalArgumentException();
@@ -130,7 +147,7 @@ class Materials {
                 result.add(row);
             }
         } catch (IllegalArgumentException | UncheckedIOException e) { throw bad("CSV 表头或引号格式无效"); }
-        if (result.isEmpty()) throw bad("文件中没有数据行");
+        if (result.isEmpty() && !BOOKS.contains(kind)) throw bad("文件中没有数据行");
         return result;
     }
     private static boolean group(Map<String,String> row,List<String> keys) {

@@ -37,6 +37,20 @@ class WorkspaceApi {
                     from workspace w left join task t on t.tenant=w.id where w.id=? group by w.id,w.quota,w.concurrency""",tenant),
                 "resources",s.db.queryForList("select u.kind,sum(u.amount) as amount from usage_event u join task t on t.tenant=u.tenant "
                         +"and t.id=u.task_id where u.tenant=? and t.shop_id in ("+Store.VISIBLE_SHOPS+") group by u.kind",tenant,tenant,actor),
+                "platformChecks",s.entitled(tenant,"diagnosis")?s.db.queryForList("""
+                    with reports as (
+                      select c.shop_id,c.source_mode,c.id as connection_id,p.tenant,p.id,p.created_at,
+                      row_number() over(partition by c.id order by r.seq desc,p.created_at desc,p.id desc) as pos
+                      from platform_connection c join platform_sync r on r.tenant=c.tenant and r.connection_id=c.id
+                      join platform_recon p on p.tenant=r.tenant and p.run_id=r.id where c.tenant=? and c.enabled and c.shop_id in (
+                    """+Store.VISIBLE_SHOPS+"""
+                    ))
+                    select p.shop_id,p.connection_id,p.source_mode,p.created_at,count(*) as pending from reports p
+                    join platform_difference d on d.tenant=p.tenant and d.report_id=p.id and d.result<>'MATCH'
+                    where p.pos=1 and coalesce((select v.state from platform_review v where v.tenant=d.tenant and v.report_id=d.report_id
+                    and v.line_no=d.line_no order by v.revision desc limit 1),'OPEN')<>'REVIEWED'
+                    group by p.shop_id,p.connection_id,p.source_mode,p.created_at order by p.created_at desc
+                    """,tenant,tenant,actor):List.of(),
                 "trialAlerts",s.entitled(tenant,"research") && s.entitled(tenant,"diagnosis")?s.db.queryForList(
                         "select r.id,r.product_id,r.owner_login,r.checked_at,r.tracking,p.sku,p.shop_id from review r join product p "
                         +"on p.tenant=r.tenant and p.id=r.product_id where r.tenant=? and r.alerting and p.shop_id in ("
@@ -45,7 +59,7 @@ class WorkspaceApi {
                             return row;
                         }).toList():List.of(),
                 "materials",s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count from material where tenant=? and shop_id in ("
-                        +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION') and ?) or (kind not in ('SALES','OBSERVATION') and ?)) order by created_at desc",
+                        +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK') and ?) or (kind not in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK') and ?)) order by created_at desc",
                         tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research")),
                 "tasks",s.entitled(tenant,"research")?s.db.queryForList("select "+Tasks.SUMMARY+" from task where tenant=? and shop_id in ("
                         +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of()));
@@ -56,13 +70,13 @@ class WorkspaceApi {
     }
     @PostMapping("/materials") Object upload(@PathVariable String tenant,Principal user,@RequestParam String kind,
                                              @RequestParam String shop,@RequestParam MultipartFile file) {
-        return s.feature(tenant,user.getName(),"materials",true,Set.of("SALES","OBSERVATION").contains(kind)?"diagnosis":"research",() -> { s.checkShop(user.getName(),shop); return materials.upload(tenant,shop,kind,file); });
+        return s.feature(tenant,user.getName(),"materials",true,Materials.BUSINESS.contains(kind)?"diagnosis":"research",() -> { s.checkShop(user.getName(),shop); return materials.upload(tenant,shop,kind,file); });
     }
     @GetMapping("/materials/{id}/file") ResponseEntity<byte[]> download(@PathVariable String tenant,Principal user,@PathVariable String id) {
         return s.member(tenant,user.getName(),id,false,() -> {
             var row=s.one("select filename,kind,raw_file,shop_id from material where tenant=? and id=?",tenant,id);
             s.checkShop(user.getName(),(String)row.get("shop_id"));
-            s.require(tenant,user.getName(),Set.of("SALES","OBSERVATION").contains(row.get("kind"))?"diagnosis":"research");
+            s.require(tenant,user.getName(),Materials.BUSINESS.contains(row.get("kind"))?"diagnosis":"research");
             return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).cacheControl(CacheControl.noStore())
                     .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename((String)row.get("filename"),StandardCharsets.UTF_8).build().toString())
                     .body((byte[])row.get("raw_file"));

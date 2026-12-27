@@ -49,6 +49,13 @@ export interface Tracking {
   alerts: string[]
 }
 export interface Overview {
+  platformChecks: {
+    shop_id: string
+    connection_id: string
+    source_mode: string
+    created_at: string
+    pending: number
+  }[]
   trialAlerts: {
     id: string
     product_id: string
@@ -254,6 +261,8 @@ export const kindNames: Record<string, string> = {
   QUOTE: '供应商报价',
   EVIDENCE: '市场证据',
   SALES: '经营报表',
+  ORDER_BOOK: 'TikTok 订单核对表',
+  STOCK_BOOK: 'TikTok 库存核对表',
   OBSERVATION: '库存与买家反馈',
 }
 export const time = (v: string) =>

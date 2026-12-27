@@ -2,6 +2,7 @@
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -31,10 +32,16 @@ def stop(*_):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, stop)
     try:
+        demo_secret = config.get("TIKTOK_DEMO_SECRET", "") if config.get("DEMO_PASSWORD") else ""
+        if demo_secret:
+            start([sys.executable, "server.py"], "infra/tiktok-demo", TIKTOK_DEMO_SECRET=demo_secret,
+                  DEMO_LISTEN="127.0.0.1", DEMO_PORT="18090")
         start([java, "-jar", "target/ecom-server-0.1.0.jar"], "ecom-server",
               ("DATABASE_PASSWORD","REDIS_PASSWORD","MIGRATION_PASSWORD","DEMO_PASSWORD","PLATFORM_PASSWORD","AGENT_KEY","COMPUTER_KEY","RESEARCH_SOURCE"),
               DATABASE_URL="jdbc:mysql://127.0.0.1:" + config.get("DB_DEV_PORT","53306") + "/ecom?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&sslMode=DISABLED",
               REDIS_PORT=config.get("REDIS_DEV_PORT","56379"),
+              TIKTOK_ACCOUNTS_DIR=str(root / config.get("TIKTOK_ACCOUNTS_DIR",".local/tiktok")),
+              TIKTOK_DEMO_URL="http://127.0.0.1:18090", TIKTOK_DEMO_SECRET=demo_secret,
               SERVER_PORT="18780", SERVER_ADDRESS="127.0.0.1", AGENT_URL=agent)
         start([uvicorn,"main:app","--host","127.0.0.1","--port","18101","--no-access-log"], "ecom-agent",
               ("AGENT_KEY","OPENAI_MODEL","OPENAI_API_KEY"), SERVER_URL=server, COMPUTER_URL=computer)

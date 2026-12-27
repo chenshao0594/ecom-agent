@@ -13,6 +13,7 @@ import {
   type Workspace,
 } from './api'
 import { samples, sampleFile, upload } from './samples'
+import ShopSync from './ShopSync.vue'
 import Products from './Products.vue'
 import DailyBrief from './DailyBrief.vue'
 const p = defineProps<{
@@ -27,7 +28,9 @@ const p = defineProps<{
 const emit = defineEmits<{ changed: []; go: [page: string, id?: string] }>()
 const caps = p.org.capabilities.split(','),
   kinds = Object.keys(kindNames).filter((k) =>
-    caps.includes(['SALES', 'OBSERVATION'].includes(k) ? 'diagnosis' : 'research'),
+    caps.includes(
+      ['SALES', 'OBSERVATION', 'ORDER_BOOK', 'STOCK_BOOK'].includes(k) ? 'diagnosis' : 'research',
+    ),
   )
 const kind = ref(kinds[0]),
   file = ref<File>(),
@@ -156,6 +159,15 @@ onMounted(() => {
     :org="org"
     @go="(p, id) => emit('go', p, id)"
   />
+  <ShopSync
+    v-else-if="page === 'sync'"
+    :base="base"
+    :shop="shop"
+    :org="org"
+    :materials="data.materials"
+    :initial-connection="id"
+    @materials="emit('go', 'materials')"
+  />
   <template v-else-if="page === 'materials'">
     <div class="page-heading">
       <div>
@@ -194,7 +206,10 @@ onMounted(() => {
           <Download :size="15" />
           下载格式样例
         </a>
-        <button class="link" @click="save(sampleFile(kind))" :disabled="busy || !shop.enabled">
+        <small v-if="kind.endsWith('_BOOK')">
+          将样例中的 STORE_ID 换成连接显示的平台店铺编号，并填写实际经营日或库存快照时点。
+        </small>
+        <button v-else class="link" @click="save(sampleFile(kind))" :disabled="busy || !shop.enabled">
           导入该类型合成样例
         </button>
       </div>
@@ -222,6 +237,15 @@ onMounted(() => {
         <p>按订单日期汇总当前已知的最新修订，各币种单独核算。</p>
       </div>
     </div>
+    <section v-if="data.platformChecks?.some((c) => c.shop_id === shop.id)" class="panel">
+      <h2>平台对账待复查</h2>
+      <p v-for="c in data.platformChecks.filter((c) => c.shop_id === shop.id)" :key="c.connection_id">
+        <a href="#" @click.prevent="emit('go', 'sync', c.connection_id)">
+          查看 {{ c.pending }} 项 TikTok Shop 差异
+        </a>
+        <small>{{ c.source_mode === 'DEMO' ? '合成演示' : '卖家授权' }} · {{ time(c.created_at) }}</small>
+      </p>
+    </section>
     <DailyBrief :base="base" :shop="shop" :writable="org.role !== 'VIEWER'" />
     <section class="panel">
       <form class="fields" @submit.prevent="query">
