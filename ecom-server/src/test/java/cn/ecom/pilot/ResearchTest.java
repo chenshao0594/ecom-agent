@@ -2,6 +2,7 @@ package cn.ecom.pilot;
 
 import org.junit.jupiter.api.Test;
 import java.time.LocalDate;
+import java.math.BigDecimal;
 import java.util.*;
 import static org.assertj.core.api.Assertions.*;
 
@@ -31,6 +32,35 @@ class ResearchTest {
         var f=Research.forecast(q,date);
         assertThat(f.profitHigh()).isEqualByComparingTo("4.00"); assertThat(f.profitLow()).isEqualByComparingTo("2.77");
         assertThat(f.maxAd()).isEqualByComparingTo("4.76");
+    }
+    @Test void firstBatchUsesMoqAndRoundsAfterCurrencyConversionAndMultiplication() {
+        var q=quote(); q.put("moq","100"); q.put("purchase_currency","CNY"); q.put("purchase","50");
+        q.put("fx_rate","0.16009"); q.put("fx_date",date.toString()); q.put("freight_high","7.5");
+        var first=Research.investment(q,date,null,null,new BigDecimal("2000"),"USD");
+        assertThat(first.quantity()).isEqualTo(100);
+        assertThat(first.purchaseTotal()).isEqualByComparingTo("800.45");
+        assertThat(first.totalLow()).isEqualByComparingTo("1900.45");
+        assertThat(first.totalHigh()).isEqualByComparingTo("2050.45"); assertThat(first.status()).isEqualTo("可能超出预算");
+        var custom=Research.investment(q,date,120,new BigDecimal("75"),new BigDecimal("2000"),"USD");
+        assertThat(custom.totalHigh()).isEqualByComparingTo("1935.54"); assertThat(custom.status()).isEqualTo("预算内");
+        assertThatThrownBy(()->Research.investment(q,date,99,null,null,null)).hasMessageContaining("起订量");
+        assertThat(Research.investment(q,date,null,null,BigDecimal.TEN,"EUR").status()).contains("币种");
+    }
+    @Test void missingCashInputsStayUnknownIndependentlyOfUnitMargin() {
+        var q=quote(); q.put("moq","12"); q.remove("freight_high"); q.remove("fees");
+        var i=Research.investment(q,date,null,null,BigDecimal.TEN,"USD");
+        assertThat(i.totalHigh()).isNull(); assertThat(i.totalLow()).isEqualByComparingTo("228");
+        assertThat(i.status()).isEqualTo("超出预算"); assertThat(i.missing()).containsExactly("物流及关税上限");
+        q.put("purchase_currency","JPY"); q.put("fx_rate","0.01"); q.put("fx_date",date.plusDays(1).toString());
+        q.remove("ad");
+        i=Research.investment(q,date,null,null,null,null);
+        assertThat(i.purchaseTotal()).isNull(); assertThat(i.totalLow()).isNull(); assertThat(i.adReserve()).isNull();
+        assertThat(Research.forecast(quote(),date).marginLow()).isEqualByComparingTo("13.33");
+    }
+    @Test void incompleteObservationGroupsAndInvalidRefundFlagsAreRejected() {
+        assertThatThrownBy(()->Materials.parse("OBSERVATION","business_date,sku,market,available_units\n2025-01-01,A,US,3","US")).hasMessageContaining("同组");
+        assertThatThrownBy(()->Materials.parse("OBSERVATION","business_date,sku,market,feedback_sample,issue_count,issue_reason\n2025-01-01,A,US,3,4,尺寸","US")).hasMessageContaining("第 2 行");
+        assertThatThrownBy(()->Materials.parse("SALES",OperationsTest.HEADER.strip()+",refunded\nO,A,US,USD,2025-01-01,2025-01-02T00:00:00Z,12,1,1,1,1,0,1,2","US")).hasMessageContaining("第 2 行");
     }
     @Test void duplicateQuoteIdentityAndMalformedRecordsAreRejected() {
         String header="sku,name,spec,market,currency,purchase_currency,moq,valid_until\n";

@@ -12,25 +12,33 @@ import static cn.ecom.pilot.Store.*;
 @Service
 class Operations {
     record Draft(@NotBlank @Size(max=180) String title,@NotBlank @Size(max=3000) String description,
-                 @Size(max=600) String checks) {}
+                 @Size(max=600) String checks,@PositiveOrZero Integer expectedVersion) {
+        Draft(String title,String description,String checks) { this(title,description,checks,null); }
+    }
     record Review(@NotNull LocalDate dueOn,@NotBlank @Size(max=600) String criteria,LocalDate startOn,
                   @Positive @Digits(integer=10,fraction=6) BigDecimal adBudget,
                   @PositiveOrZero @Digits(integer=10,fraction=6) BigDecimal targetProfit) {}
     record Price(@NotBlank String sourceTask,@NotNull @DecimalMin("0.000001") @Digits(integer=10,fraction=6) BigDecimal price,
                  @NotNull @PositiveOrZero @Digits(integer=10,fraction=6) BigDecimal ad,
-                 @NotNull @PositiveOrZero @Digits(integer=10,fraction=6) BigDecimal target) {}
+                 @NotNull @PositiveOrZero @Digits(integer=10,fraction=6) BigDecimal target,
+                 @Min(1) @Max(10_000_000) Integer quantity,@PositiveOrZero @Digits(integer=10,fraction=6) BigDecimal adReserve,
+                 @PositiveOrZero @Digits(integer=10,fraction=6) BigDecimal capitalLimit) {}
     record Basis(Research.Candidate candidate,String reason,String quoteBatch) {}
     private static final TypeReference<Map<String,Object>> OBJECT=new TypeReference<>(){};
     private final Store s;
-    Operations(Store s) { this.s=s; }
+    private final DailyBriefs briefs;
+    private final SalesLedger ledger;
+    Operations(Store s,DailyBriefs briefs,SalesLedger ledger) { this.s=s; this.briefs=briefs; this.ledger=ledger; }
 
     List<Map<String,Object>> products(String actor) {
         String tenant=s.tenant();
-        var products=s.db.queryForList("select id,shop_id,sku,spec,task_id,candidate,draft,pricing,(select time_zone from shop sh where sh.tenant=p.tenant and sh.id=p.shop_id) as time_zone from product p where tenant=? and shop_id in ("
+        var products=s.db.queryForList("select id,shop_id,sku,spec,task_id,candidate,draft,draft_version,pricing,(select updated_at from task t where t.tenant=p.tenant and t.id=p.task_id) as assessed_at,(select time_zone from shop sh where sh.tenant=p.tenant and sh.id=p.shop_id) as time_zone from product p where tenant=? and shop_id in ("
                 +VISIBLE_SHOPS+") order by sku,spec",tenant,tenant,actor);
         boolean diagnosis=s.entitled(tenant,"diagnosis");
         for (var p:products) {
             for (String field:List.of("candidate","draft","pricing")) if (p.get(field)!=null) p.put(field,s.decode(p.get(field),OBJECT));
+            @SuppressWarnings("unchecked") var stored=(Map<String,Object>)p.get("candidate");
+            Research.enrichLegacy(stored,((Timestamp)p.remove("assessed_at")).toInstant().atZone(ZoneOffset.UTC).toLocalDate(),s);
             var reviews=diagnosis?s.db.queryForList("""
                 select id,due_on,criteria,result,completed_at,start_on,ad_budget,target_profit,currency,checked_at from review
                 where tenant=? and product_id=? order by due_on desc,id
@@ -41,7 +49,7 @@ class Operations {
                     var from=day(review,"start_on"); var end=day(review,"due_on");
                     var today=LocalDate.now(ZoneId.of((String)p.get("time_zone")));
                     if (from.isAfter(today)) review.put("scheduled",true);
-                    else review.put("tracking",trialTracking(review,productMetrics(p,Instant.now(),from,end.isBefore(today)?end:today)));
+                    else review.put("tracking",trialTracking(review,ledger.productMetrics(p,Instant.now(),from,end.isBefore(today)?end:today)));
                 }
             }
             p.put("reviews",reviews);
@@ -51,29 +59,64 @@ class Operations {
     private LocalDate day(Map<String,Object> row,String key) {
         return ((java.sql.Date)row.get(key)).toLocalDate();
     }
-    private Map<String,Object> product(String actor,String id) {
-        var p=s.one("select shop_id,task_id,sku,candidate,pricing from product where tenant=? and id=? for update",s.tenant(),id);
+    private Map<String,Object> product(String actor,String id,boolean write) {
+        var p=s.one("select shop_id,task_id,sku,candidate,pricing,draft,draft_version from product where tenant=? and id=? for update",s.tenant(),id);
         s.checkShop(actor,(String)p.get("shop_id"));
+        if (write && !Boolean.TRUE.equals(s.one("select enabled from shop where tenant=? and id=?",s.tenant(),p.get("shop_id")).get("enabled")))
+            throw conflict("店铺已停用");
         return p;
     }
     void draft(String actor,String id,Draft draft) {
-        product(actor,id);
-        s.db.update("update product set draft=? where tenant=? and id=?",s.encode(draft),s.tenant(),id);
+        var p=product(actor,id,true);
+        checkVersion(p,draft.expectedVersion);
+        Map<String,Object> data=p.get("draft")==null?new LinkedHashMap<>():s.decode(p.get("draft"),OBJECT);
+        data.put("title",draft.title); data.put("description",draft.description); data.put("checks",draft.checks);
+        saveDraft(id,data);
+    }
+    private void checkVersion(Map<String,Object> product,Integer expected) {
+        if (expected!=null && expected.intValue()!=((Number)product.get("draft_version")).intValue())
+            throw conflict("草案已被修改，请刷新并重新预览");
+    }
+    private void saveDraft(String id,Map<String,Object> data) {
+        s.db.update("update product set draft=?,draft_version=draft_version+1 where tenant=? and id=?",s.encode(data),s.tenant(),id);
+    }
+    Object listing(String actor,String id,Listing.Request input,boolean save) {
+        var p=product(actor,id,save);
+        if (!input.sourceTask().equals(p.get("task_id"))) throw conflict("商品依据已更新，请刷新后重新预览");
+        checkVersion(p,input.expectedVersion());
+        Basis basis=s.decode(p.get("candidate"),new TypeReference<>(){});
+        var shop=s.one("select time_zone from shop where tenant=? and id=?",s.tenant(),p.get("shop_id"));
+        var date=LocalDate.now(ZoneId.of((String)shop.get("time_zone")));
+        var pricing=s.json.valueToTree(p.get("pricing")==null?Map.of():s.decode(p.get("pricing"),OBJECT));
+        if (!input.sourceTask().equals(pricing.path("inputs").path("sourceTask").asText())) pricing=s.json.createObjectNode();
+        var trials=s.entitled(s.tenant(),"diagnosis")?s.db.queryForList("""
+            select start_on,due_on,ad_budget,target_profit,criteria from review where tenant=? and product_id=? and start_on is not null
+            and due_on>=? and currency=? order by start_on limit 1
+            """,s.tenant(),id,date,basis.candidate.forecast().currency()):List.<Map<String,Object>>of();
+        var pack=Listing.generate(input,basis,pricing,trials.isEmpty()?Map.of():trials.getFirst(),date);
+        var key=UUID.nameUUIDFromBytes(s.encode(pack).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
+        if (save) {
+            if (!key.equals(input.previewKey())) throw conflict("生成依据已变化，请重新预览后采用");
+            saveDraft(id,Map.of("title",pack.title(),"description",pack.description(),"checks",String.join("；",pack.checks()),
+                    "pack",pack,"adoptedBy",actor,"adoptedAt",Instant.now().toString()));
+        }
+        return Map.of("pack",pack,"previewKey",key);
     }
     Object price(String actor,String id,Price input,boolean save) {
-        var product=product(actor,id);
+        var product=product(actor,id,save);
         if (!input.sourceTask.equals(product.get("task_id"))) throw conflict("商品的报价基准已更新，请刷新档案后复算");
         Basis basis=s.decode(product.get("candidate"),new TypeReference<>(){});
         var quote=new LinkedHashMap<>(basis.candidate.quote());
         quote.put("price",input.price.toPlainString()); quote.put("ad",input.ad.toPlainString()); quote.put("target",input.target.toPlainString());
         var day=LocalDate.now(ZoneOffset.UTC);
         if (LocalDate.parse(quote.get("valid_until")).isBefore(day)) throw conflict("基准报价已过期，请用新报价重新评估");
-        var proposal=Map.of("inputs",input,"forecast",Research.forecast(quote,day),"quoteBatch",basis.quoteBatch,"asOf",Instant.now().toString());
+        var proposal=Map.of("inputs",input,"forecast",Research.forecast(quote,day),
+                "investment",Research.investment(quote,day,input.quantity,input.adReserve,input.capitalLimit,quote.get("currency")),"quoteBatch",basis.quoteBatch,"asOf",Instant.now().toString());
         if (save) s.db.update("update product set pricing=? where tenant=? and id=?",s.encode(proposal),s.tenant(),id);
         return proposal;
     }
     void review(String tenant,String id,String actor,Review review) {
-        var p=product(actor,id);
+        var p=product(actor,id,true);
         var candidate=s.json.valueToTree(s.decode(p.get("candidate"),OBJECT));
         var forecast=candidate.path("candidate").path("forecast");
         if (p.get("pricing")!=null) {
@@ -98,39 +141,6 @@ class Operations {
             values (?,?,?,?,?,?,?,?,?,?,?)
             """,tenant,id(),id,review.dueOn,review.criteria,actor,s.encode(candidate),review.startOn,review.adBudget,review.targetProfit,
                 forecast.path("currency").asText());
-    }
-    List<Map<String,Object>> metrics(String shop,String sku,Instant asOf,LocalDate from,LocalDate to) {
-        return metrics(shop,sku,"",true,asOf,from,to);
-    }
-    private List<Map<String,Object>> productMetrics(Map<String,Object> p,Instant asOf,LocalDate from,LocalDate to) {
-        String shop=(String)p.get("shop_id"), sku=(String)p.get("sku"), spec=(String)p.get("spec");
-        boolean single=s.db.queryForObject("select count(*) from product where tenant=? and shop_id=? and sku=?",Integer.class,
-                s.tenant(),shop,sku)==1;
-        return metrics(shop,sku,spec,single,asOf,from,to);
-    }
-    private List<Map<String,Object>> metrics(String shop,String sku,String spec,boolean includeUnspecified,
-                                             Instant asOf,LocalDate from,LocalDate to) {
-        if (from.isAfter(to)) throw bad("开始日期不能晚于结束日期");
-        var rows=s.db.queryForList("""
-            with known as (
-                select o.*,row_number() over(partition by tenant,shop_id,order_id,line_id order by revision_at desc) as revision_rank
-                from order_revision o where tenant=? and shop_id=? and imported_at<=? and revision_at<=?
-            )
-            select currency,count(distinct order_id) as orders,sum(net_sales) as sales,
-                case when count(quantity)=count(*) then sum(quantity) end as units,sum(ads) as ads,
-                sum(net_sales-product_cost-logistics-fees-ads-after_sale) as profit from known
-                where revision_rank=1 and business_date between ? and ? and (?='' or sku=?) and (?='' or spec=? or (spec='' and ?))
-                group by currency order by currency
-            """,s.tenant(),shop,Timestamp.from(asOf),Timestamp.from(asOf),from,to,sku,sku,spec,spec,includeUnspecified);
-        for (var row:rows) {
-            BigDecimal profit=(BigDecimal)row.get("profit");
-            row.put("diagnosis",profit.signum()<0?"贡献利润为负，优先复核广告、履约成本和退款修订":"贡献利润为非负，仍需核对费用是否结清");
-            if (row.get("units") instanceof Number units) {
-                int scale=Math.max(0,Currency.getInstance(row.get("currency").toString()).getDefaultFractionDigits());
-                row.put("perUnitProfit",profit.divide(BigDecimal.valueOf(units.longValue()),scale,RoundingMode.HALF_UP));
-            }
-        }
-        return rows;
     }
     private Map<String,Object> trialTracking(Map<String,Object> review,List<Map<String,Object>> actual) {
         String currency=(String)review.get("currency");
@@ -166,10 +176,12 @@ class Operations {
             for (var sh:shops) {
                 String shop=(String)sh.get("id"), owner=(String)sh.get("daily_owner");
                 LocalDate day=LocalDate.now(ZoneId.of((String)sh.get("time_zone"))).minusDays(1);
-                if (!s.hasShop(owner,shop) || !s.db.queryForList("select 1 from daily_report where tenant=? and shop_id=? and business_date=?",
+                if (!s.hasShop(owner,shop)) continue;
+                briefs.generate(shop,day,owner);
+                if (!s.db.queryForList("select 1 from daily_report where tenant=? and shop_id=? and business_date=?",
                         tenant,shop,day).isEmpty()) continue;
                 Instant known=Instant.now();
-                s.db.update("insert into daily_report values (?,?,?,?,?,?)",tenant,shop,day,owner,Timestamp.from(known),s.encode(metrics(shop,"",known,day,day)));
+                s.db.update("insert into daily_report values (?,?,?,?,?,?)",tenant,shop,day,owner,Timestamp.from(known),s.encode(ledger.metrics(shop,"",known,day,day)));
             }
             if (!s.entitled(tenant,"research")) return null;
             var pending=s.db.queryForList("""
@@ -192,7 +204,7 @@ class Operations {
                         "select 1 from order_revision where tenant=? and shop_id=? and imported_at>? limit 1",
                         tenant,shop,r.get("checked_at")).isEmpty()) continue;
                 var known=Instant.now();
-                var actual=productMetrics(r,known,from,monitoring?today:end);
+                var actual=ledger.productMetrics(r,known,from,monitoring?today:end);
                 if (monitoring) {
                     var tracking=trialTracking(r,actual);
                     boolean alerting=!((List<?>)tracking.get("alerts")).isEmpty();

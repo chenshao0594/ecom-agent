@@ -851,3 +851,17 @@ blockquote p {
 .trial-stats strong { margin-top: .3rem; font-variant-numeric: tabular-nums; }
 .trial-warning { color: #92400e; }
 details.inputs summary { cursor: pointer; }
+
+.brief-metrics {
+  width: 100%;
+  margin: .8rem 0;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.brief-metrics th, .brief-metrics td {
+  text-align: right;
+  padding: .45rem .2rem;
+  border-bottom: 1px solid #e5e9ef;
+  overflow-wrap: anywhere;
+}
+.brief-metrics th:first-child { text-align: left; }

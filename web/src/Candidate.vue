@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { FileText, Quote } from 'lucide-vue-next'
+import Investment from './Investment.vue'
 import { money, type Item } from './api'
 defineProps<{ item: Item; base: string }>()
 const costs: Record<string, string> = {
@@ -43,6 +44,11 @@ const costs: Record<string, string> = {
         <b>{{ money(item.candidate.forecast.breakEvenAd, item.candidate.forecast.currency) }}</b>
       </div>
     </div>
+    <p v-if="item.candidate.forecast.marginLow != null || item.candidate.forecast.marginHigh != null">
+      预计贡献利润率（含广告费） · {{ item.candidate.forecast.marginLow ?? '待补' }}% ～
+      {{ item.candidate.forecast.marginHigh ?? '待补' }}%
+    </p>
+    <Investment v-if="item.candidate.investment" :value="item.candidate.investment" />
     <p class="alert" v-if="item.candidate.forecast.missing.length">
       待核实费用 · {{ item.candidate.forecast.missing.join('、') }}
     </p>

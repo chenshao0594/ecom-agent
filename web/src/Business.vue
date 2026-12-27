@@ -14,6 +14,7 @@ import {
 } from './api'
 import { samples, sampleFile, upload } from './samples'
 import Products from './Products.vue'
+import DailyBrief from './DailyBrief.vue'
 const p = defineProps<{
   page: string
   id: string
@@ -25,7 +26,9 @@ const p = defineProps<{
 }>()
 const emit = defineEmits<{ changed: []; go: [page: string, id?: string] }>()
 const caps = p.org.capabilities.split(','),
-  kinds = Object.keys(kindNames).filter((k) => caps.includes(k === 'SALES' ? 'diagnosis' : 'research'))
+  kinds = Object.keys(kindNames).filter((k) =>
+    caps.includes(['SALES', 'OBSERVATION'].includes(k) ? 'diagnosis' : 'research'),
+  )
 const kind = ref(kinds[0]),
   file = ref<File>(),
   busy = ref(false),
@@ -219,6 +222,7 @@ onMounted(() => {
         <p>按订单日期汇总当前已知的最新修订，各币种单独核算。</p>
       </div>
     </div>
+    <DailyBrief :base="base" :shop="shop" :writable="org.role !== 'VIEWER'" />
     <section class="panel">
       <form class="fields" @submit.prevent="query">
         <label>

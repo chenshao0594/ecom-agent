@@ -18,6 +18,8 @@ class OperationsTest {
     @Autowired Operations ops;
     @Autowired Materials materials;
     @Autowired Tasks tasks;
+    @Autowired DailyBriefs briefs;
+    @Autowired SalesLedger ledger;
 
     String company() {
         String tenant=Store.id();
@@ -64,14 +66,124 @@ class OperationsTest {
         ops.due(tenant);
         s.scoped(tenant,()->{
             assertThat(s.one("select result from review where tenant=? and product_id=?",tenant,product).get("result")).isEqualTo(saved);
-            assertThat((BigDecimal)ops.metrics("us","A",before,end,end).getFirst().get("profit")).isEqualByComparingTo("8");
-            assertThat((BigDecimal)ops.metrics("us","A",Instant.now(),end,end).getFirst().get("profit")).isEqualByComparingTo("0");
+            assertThat((BigDecimal)ledger.metrics("us","A",before,end,end).getFirst().get("profit")).isEqualByComparingTo("8");
+            assertThat((BigDecimal)ledger.metrics("us","A",Instant.now(),end,end).getFirst().get("profit")).isEqualByComparingTo("0");
             return null;
         });
         s.scoped(other,()->{
             assertThat(ops.products(other)).isEmpty();
-            assertThat(ops.metrics("us","A",Instant.now(),end,end)).isEmpty();
+            assertThat(ledger.metrics("us","A",Instant.now(),end,end)).isEmpty();
             assertThatThrownBy(()->ops.draft(other,product,new Operations.Draft("x","y",""))).hasMessageContaining("资源不存在");
+            return null;
+        });
+    }
+    @Test void listingPreviewUsesTheSelectedQuoteAndSavedPlanAndProtectsManualChanges() {
+        String tenant=company(), id=product(tenant);
+        s.scoped(tenant,()->{
+            String task=(String)ops.products(tenant).getFirst().get("task_id");
+            var request=new Listing.Request(task,"en","Camera Strap","Medium",0,null);
+            var initial=s.json.valueToTree(ops.listing(tenant,id,request,false));
+            assertThat(initial.at("/pack/title").asText()).isEqualTo("Camera Strap – Medium");
+            assertThat(initial.at("/pack/description").asText()).doesNotContain("竞品","拉链");
+            assertThat(initial.at("/pack/checks").toString()).contains("材质","实测尺寸");
+            assertThat(initial.at("/pack/line").asInt()).isEqualTo(2);
+            assertThat(ops.products(tenant).getFirst().get("draft")).isNull();
+            var date=LocalDate.now().plusDays(1);
+            ops.price(tenant,id,new Operations.Price(task,new BigDecimal("34"),BigDecimal.ONE,BigDecimal.TEN,16,new BigDecimal("77"),null),true);
+            ops.review(tenant,id,tenant,new Operations.Review(date.plusDays(6),"核对日销量",date,new BigDecimal("100"),new BigDecimal("2.5")));
+            var stale=new Listing.Request(task,"en","Camera Strap","Medium",0,initial.path("previewKey").asText());
+            assertThatThrownBy(()->ops.listing(tenant,id,stale,true)).hasMessageContaining("依据已变化");
+            var fresh=s.json.valueToTree(ops.listing(tenant,id,request,false));
+            assertThat(fresh.at("/pack/launch/stock").asInt()).isEqualTo(16);
+            assertThat(fresh.at("/pack/launch/price").decimalValue()).isEqualByComparingTo("34");
+            assertThat(fresh.at("/pack/launch/adBudget").decimalValue()).isEqualByComparingTo("100");
+            assertThat(fresh.at("/pack/launch/period").asText()).contains(date.toString());
+            var adopt=new Listing.Request(task,"en","Camera Strap","Medium",0,fresh.path("previewKey").asText());
+            ops.listing(tenant,id,adopt,true);
+            ops.draft(tenant,id,new Operations.Draft("Final title","Final description","已复核",1));
+            assertThatThrownBy(()->ops.listing(tenant,id,adopt,true)).hasMessageContaining("草案已被修改");
+            var saved=s.json.valueToTree(ops.products(tenant).getFirst());
+            assertThat(saved.at("/draft/adoptedBy").asText()).isEqualTo(tenant);
+            assertThat(saved.at("/draft/pack/confirmedFields").toString()).contains("本地品名","本地规格");
+            assertThat(saved.at("/draft/title").asText()).isEqualTo("Final title");
+            assertThat(saved.at("/draft/pack/title").asText()).isEqualTo("Camera Strap – Medium");
+            var noTranslation=s.json.valueToTree(ops.listing(tenant,id,new Listing.Request(task,"en",null,null,2,null),false));
+            assertThat(noTranslation.at("/pack/title").asText()).isEqualTo("A – M");
+            assertThat(noTranslation.at("/pack/checks").toString()).contains("目标语言品名");
+            return null;
+        });
+    }
+    @Test void legacyCandidateCanBeReadAndRepricedFromTheImmutableQuote() {
+        String tenant=company(), id=product(tenant);
+        s.scoped(tenant,()->{
+            var p=ops.products(tenant).getFirst();
+            var basis=(com.fasterxml.jackson.databind.node.ObjectNode)s.json.valueToTree(p.get("candidate"));
+            ((com.fasterxml.jackson.databind.node.ObjectNode)basis.path("candidate")).remove("investment");
+            s.db.update("update product set candidate=? where tenant=? and id=?",basis.toString(),tenant,id);
+            var report=(com.fasterxml.jackson.databind.node.ObjectNode)s.json.valueToTree(tasks.snapshot((String)p.get("task_id")).get("report"));
+            ((com.fasterxml.jackson.databind.node.ObjectNode)report.at("/items/0/candidate")).remove("investment");
+            s.db.update("update task set report=? where tenant=? and id=?",report.toString(),tenant,p.get("task_id"));
+            var old=s.json.valueToTree(tasks.snapshot((String)p.get("task_id")));
+            assertThat(old.at("/report/items/0/candidate/investment/totalLow").decimalValue()).isEqualByComparingTo("19");
+            assertThat(s.json.valueToTree(ops.products(tenant).getFirst()).at("/candidate/candidate/investment/totalLow").decimalValue()).isEqualByComparingTo("19");
+            var repriced=s.json.valueToTree(ops.price(tenant,id,new Operations.Price((String)p.get("task_id"),new BigDecimal("30"),BigDecimal.ZERO,
+                    new BigDecimal("3"),10,new BigDecimal("0"),new BigDecimal("150")),false));
+            assertThat(repriced.at("/investment/totalHigh").decimalValue()).isEqualByComparingTo("140");
+            assertThat(repriced.at("/investment/status").asText()).isEqualTo("预算内");
+            assertThat(s.one("select report from task where tenant=? and id=?",tenant,p.get("task_id")).get("report").toString()).doesNotContain("investment");
+            return null;
+        });
+    }
+
+    @Test void dailyBriefRanksOnlySupportedActionsAndVersionsLateInputsAndDecisions() {
+        String tenant=company(), other=company();
+        var day=LocalDate.of(2025,8,11); var prev=day.minusDays(1);
+        String obs="business_date,sku,market,available_units,avg_daily_units,replenishment_days,feedback_sample,issue_count,issue_reason\n";
+        upload(tenant,"OBSERVATION",obs+day+",A,US,240,20,16,25,4,尺寸不符\n"+day+",B,US,90,4,8,40,2,包装");
+        String csv=HEADER.strip()+",line_id,refunded\n";
+        String current="Y,A,US,USD,"+day+","+day+"T10:00:00Z,70,20,10,5,20,0,1,L1,0";
+        upload(tenant,"SALES",csv+"P,A,US,USD,"+prev+","+prev+"T10:00:00Z,80,20,10,5,0,0,1,L1,0\n"+current);
+        s.scoped(tenant,()->{
+            briefs.generate("us",day,tenant); briefs.generate("us",day,tenant);
+            var versions=briefs.read("us",day); assertThat(versions).hasSize(1);
+            String brief=(String)versions.getFirst().get("id");
+            var facts=s.json.valueToTree(versions.getFirst().get("payload"));
+            assertThat(facts.path("actions").size()).isEqualTo(3);
+            assertThat(facts.at("/actions/0/finding").asText()).contains("12.0 天","80 件");
+            assertThat(facts.at("/actions/1/kind").asText()).isEqualTo("PROFIT");
+            assertThat(facts.at("/actions/2/kind").asText()).isEqualTo("FEEDBACK");
+            assertThat(facts.at("/actions/0/sources/0/line").asInt()).isEqualTo(2);
+            assertThat(facts.at("/changes/USD/profit").decimalValue()).isEqualByComparingTo("-30");
+            var invalid=new DailyBriefs.Decision(0,"DEFERRED","核对在途",tenant,day.plusDays(2),"库存覆盖"," ");
+            assertThatThrownBy(()->briefs.decide("us",brief,0,tenant,invalid)).hasMessageContaining("暂缓原因");
+            var decision=new DailyBriefs.Decision(0,"DEFERRED","核对在途",tenant,day.plusDays(2),"库存覆盖","等待供应商交期");
+            briefs.decide("us",brief,0,tenant,decision);
+            assertThatThrownBy(()->briefs.decide("us",brief,0,tenant,decision)).hasMessageContaining("行动已被修改");
+            return null;
+        });
+        // Same order has two lines, only one refunded. Count the order once.
+        upload(tenant,"SALES",csv+current.replace("10:00:00","11:00:00").replace("1,L1,0","1,L1,1")+"\n"+
+                current.replace("70,20,10,5,20,0","0,0,0,0,0,0").replace("L1,0","L2,0"));
+        s.scoped(tenant,()->{
+            briefs.generate("us",day,tenant);
+            var all=briefs.read("us",day); assertThat(all).hasSize(2);
+            var now=s.json.valueToTree(all.getFirst()); var before=s.json.valueToTree(all.getLast());
+            assertThat(now.at("/payload/current/0/orders").asInt()).isOne();
+            assertThat(now.at("/payload/current/0/refundRate").decimalValue()).isEqualByComparingTo("100");
+            assertThat(before.at("/payload/current/0/refundRate").decimalValue()).isEqualByComparingTo("0");
+            assertThat(now.at("/history/0/decision/reason").asText()).isEqualTo("等待供应商交期");
+            assertThatThrownBy(()->briefs.decide("us",before.path("id").asText(),0,tenant,null)).hasMessageContaining("新版本");
+            return null;
+        });
+        s.scoped(other,()->{
+            assertThat(briefs.read("us",day)).isEmpty(); briefs.generate("us",day,other);
+            assertThat(s.json.valueToTree(briefs.read("us",day)).at("/0/payload/actions").size()).isZero();
+            return null;
+        });
+        upload(tenant,"SALES",HEADER+"OLD,A,US,USD,"+day+","+day+"T12:00:00Z,0,0,0,0,0,0,1");
+        s.scoped(tenant,()->{
+            briefs.generate("us",day,tenant);
+            assertThat(s.json.valueToTree(briefs.read("us",day)).at("/0/payload/current/0/refundRate").isMissingNode()).isTrue();
             return null;
         });
     }
@@ -93,7 +205,7 @@ class OperationsTest {
             var result=s.json.valueToTree(s.decode(s.one("select result from review where tenant=? and product_id=?",tenant,product).get("result"),
                     new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){}));
             assertThat(result.at("/actual/0/orders").asInt()).isEqualTo(1);
-            assertThat(ops.metrics("us","",Instant.now(),end,end).getFirst().get("orders")).isEqualTo(3L);
+            assertThat(ledger.metrics("us","",Instant.now(),end,end).getFirst().get("orders")).isEqualTo(3L);
             return null;
         });
     }

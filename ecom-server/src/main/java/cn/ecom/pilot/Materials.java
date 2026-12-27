@@ -20,6 +20,7 @@ class Materials {
     private static final Map<String,List<String>> HEADERS = Map.of(
             "QUOTE",List.of("sku","name","spec","market","currency","purchase_currency","moq","valid_until"),
             "EVIDENCE",List.of("sku","spec","market","source","collected_on","sample","demand","competitor","complaint"),
+            "OBSERVATION",List.of("business_date","sku","market"),
             "SALES",List.of("order_id","sku","market","currency","order_date","revision_at","net_sales","product_cost","logistics","fees","ads","after_sale"));
     private final Store s;
     private final org.springframework.data.redis.core.StringRedisTemplate cache;
@@ -51,6 +52,11 @@ class Materials {
                 values (?,?,?,?,?,?,?,?,?)
                 """,tenant,id,shop,kind,filename,digest,raw,s.encode(rows),rows.size());
             if (kind.equals("SALES")) for (int i=0;i<rows.size();i++) saveOrder(tenant,shop,id,i+2,rows.get(i));
+            if (kind.equals("OBSERVATION")) for (int i=0;i<rows.size();i++) {
+                var row=rows.get(i);
+                s.db.update("insert into daily_observation(tenant,shop_id,business_date,sku,material_id,line,data) values (?,?,?,?,?,?,?)",
+                        tenant,shop,LocalDate.parse(row.get("business_date")),row.get("sku"),id,i+2,s.encode(row));
+            }
             return Map.of("id",id,"duplicate",false,"count",rows.size());
         } catch (CharacterCodingException e) { throw bad("CSV 编码须为 UTF-8"); }
         catch (IOException e) { throw bad("无法读取资料文件"); }
@@ -77,6 +83,8 @@ class Materials {
                             throw new IllegalArgumentException();
                     switch (kind) {
                         case "QUOTE" -> {
+                            for (var field:row.entrySet()) if (field.getKey().matches("(name|spec|use|audience|material|dimensions|test_result)_(en|zh)")
+                                    && field.getValue().length()>140) throw new IllegalArgumentException();
                             Currency.getInstance(row.get("currency")); Currency.getInstance(row.get("purchase_currency"));
                             LocalDate.parse(row.get("valid_until")); positiveInt(row.get("moq"));
                             for (String key:COST) if (!row.getOrDefault(key,"").isBlank()) decimal(row.get(key),false);
@@ -87,7 +95,27 @@ class Materials {
                             if (!identities.add(List.of(row.get("sku"),row.get("spec")))) throw bad("同一报价批次的 SKU 与规格须唯一");
                         }
                         case "EVIDENCE" -> { positiveInt(row.get("sample")); LocalDate.parse(row.get("collected_on")); }
+                        case "OBSERVATION" -> {
+                            LocalDate.parse(row.get("business_date"));
+                            if (!identities.add(List.of(row.get("business_date"),row.get("sku")))) throw bad("同批次同日同 SKU 的经营观察须合并为一行");
+                            boolean stock=group(row,List.of("available_units","avg_daily_units","replenishment_days"));
+                            boolean feedback=group(row,List.of("feedback_sample","issue_count","issue_reason"));
+                            if (!stock && !feedback) throw new IllegalArgumentException();
+                            if (stock) {
+                                for (String key:List.of("available_units","replenishment_days")) {
+                                    int n=Integer.parseInt(row.get(key));
+                                    if (n<0 || n>10_000_000) throw new IllegalArgumentException();
+                                }
+                                decimal(row.get("avg_daily_units"),false);
+                            }
+                            if (feedback) {
+                                positiveInt(row.get("feedback_sample"));
+                                int count=Integer.parseInt(row.get("issue_count"));
+                                if (count<0 || count>Integer.parseInt(row.get("feedback_sample"))) throw new IllegalArgumentException();
+                            }
+                        }
                         case "SALES" -> {
+                            if (!List.of("","0","1").contains(row.getOrDefault("refunded",""))) throw new IllegalArgumentException();
                             Currency.getInstance(row.get("currency")); LocalDate.parse(row.get("order_date"));
                             if (!row.getOrDefault("quantity","").isBlank()) positiveInt(row.get("quantity"));
                             Instant revised=Instant.parse(row.get("revision_at"));
@@ -104,6 +132,11 @@ class Materials {
         } catch (IllegalArgumentException | UncheckedIOException e) { throw bad("CSV 表头或引号格式无效"); }
         if (result.isEmpty()) throw bad("文件中没有数据行");
         return result;
+    }
+    private static boolean group(Map<String,String> row,List<String> keys) {
+        long present=keys.stream().filter(k->!row.getOrDefault(k,"").isBlank()).count();
+        if (present!=0 && present!=keys.size()) throw bad("库存或反馈观察所需的同组字段未填齐");
+        return present!=0;
     }
     private static void positiveInt(String value) {
         int n=Integer.parseInt(value);
@@ -129,12 +162,13 @@ class Materials {
         String units=row.getOrDefault("quantity","");
         s.db.update("""
             insert into order_revision(tenant,shop_id,order_id,line_id,revision_at,material_id,line,data,business_date,
-            sku,currency,quantity,net_sales,product_cost,logistics,fees,ads,after_sale,spec)
-            values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            sku,currency,quantity,net_sales,product_cost,logistics,fees,ads,after_sale,spec,refunded)
+            values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,tenant,shop,row.get("order_id"),lineId,revision,batch,line,body,LocalDate.parse(row.get("order_date")),
                 row.get("sku"),row.get("currency"),units.isBlank()?null:Integer.valueOf(units),
                 new BigDecimal(row.get("net_sales")),new BigDecimal(row.get("product_cost")),new BigDecimal(row.get("logistics")),
-                new BigDecimal(row.get("fees")),new BigDecimal(row.get("ads")),new BigDecimal(row.get("after_sale")),row.getOrDefault("spec",""));
+                new BigDecimal(row.get("fees")),new BigDecimal(row.get("ads")),new BigDecimal(row.get("after_sale")),row.getOrDefault("spec",""),
+                row.getOrDefault("refunded","").isEmpty()?null:"1".equals(row.get("refunded")));
     }
     List<Map<String,String>> rows(String id,String kind,String shop) {
         if (id==null) return List.of();

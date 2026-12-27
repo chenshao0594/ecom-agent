@@ -4,6 +4,8 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import jakarta.validation.constraints.*;
 import org.springframework.stereotype.Service;
 import java.sql.Timestamp;
+import java.math.BigDecimal;
+import java.time.ZoneOffset;
 import java.time.Instant;
 import java.util.*;
 import static cn.ecom.pilot.Store.*;
@@ -11,7 +13,12 @@ import static cn.ecom.pilot.Store.*;
 @Service
 class Tasks {
     record Request(@NotNull UUID requestId,@NotBlank @Size(max=1200) String goal,@NotBlank String shop,
-                   @Min(1) @Max(3) int wanted,String quoteId,String evidenceId,boolean usePage,boolean manualReview) {}
+                   @Min(1) @Max(3) int wanted,String quoteId,String evidenceId,boolean usePage,boolean manualReview,
+                   @PositiveOrZero @Digits(integer=10,fraction=6) BigDecimal capitalLimit,String budgetCurrency) {
+        Request(UUID requestId,String goal,String shop,int wanted,String quoteId,String evidenceId,boolean usePage,boolean manualReview) {
+            this(requestId,goal,shop,wanted,quoteId,evidenceId,usePage,manualReview,null,null);
+        }
+    }
     record Inputs(String quoteId,String evidenceId,Boolean usePage,Boolean manualReview) {}
     record Pick(int line,@NotBlank @Size(max=600) String reason) {}
     record Result(@NotBlank @Size(max=100) String method,@NotNull @Size(max=3) List<@jakarta.validation.Valid Pick> picks) {}
@@ -40,11 +47,15 @@ class Tasks {
         if (!Boolean.TRUE.equals(shop.get("enabled"))) throw conflict("店铺授权已撤销");
         materials.rows(r.quoteId,"QUOTE",r.shop); materials.rows(r.evidenceId,"EVIDENCE",r.shop);
         if (r.usePage && Objects.toString(shop.get("source_key"),"").isBlank()) throw bad("此店铺未配置网页来源");
+        if ((r.capitalLimit==null)!=(r.budgetCurrency==null)) throw bad("请同时填写首批资金上限和预算币种");
+        if (r.budgetCurrency!=null) {
+            try { Currency.getInstance(r.budgetCurrency); } catch (IllegalArgumentException e) { throw bad("预算币种无效"); }
+        }
         String task=id();
         s.db.update("""
                 insert into task(tenant,id,owner_login,request_id,goal,shop_id,market,wanted,quote_id,evidence_id,
-                use_page,manual_review,status,message,reserved) values (?,?,?,?,?,?,?,?,?,?,?,?,'WAITING_INPUT','',0)
-                """,tenant,task,actor,r.requestId.toString(),r.goal.strip(),r.shop,shop.get("market"),r.wanted,r.quoteId,r.evidenceId,r.usePage,r.usePage && r.manualReview);
+                use_page,manual_review,capital_limit,budget_currency,status,message,reserved) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'WAITING_INPUT','',0)
+                """,tenant,task,actor,r.requestId.toString(),r.goal.strip(),r.shop,shop.get("market"),r.wanted,r.quoteId,r.evidenceId,r.usePage,r.usePage && r.manualReview,r.capitalLimit,r.budgetCurrency);
         enqueue(tenant,locked(task));
         return snapshot(task);
     }
@@ -127,15 +138,25 @@ class Tasks {
         event(tenant,task,status,reason);
     }
     Map<String,Object> snapshot(String task) {
-        var t=s.one("select "+SUMMARY+",quote_id,evidence_id,use_page,manual_review,controller,report from task where tenant=? and id=?",s.tenant(),task);
-        if (t.get("report")!=null) t.put("report",s.decode(t.get("report"),new TypeReference<Map<String,Object>>(){}));
+        var t=s.one("select "+SUMMARY+",capital_limit,budget_currency,quote_id,evidence_id,use_page,manual_review,controller,report from task where tenant=? and id=?",s.tenant(),task);
+        if (t.get("report")!=null) {
+            Map<String,Object> report=s.decode(t.get("report"),new TypeReference<>(){});
+            if (report.get("items") instanceof List<?> items && report.get("generatedAt") instanceof String generated) {
+                var date=Instant.parse(generated).atZone(ZoneOffset.UTC).toLocalDate();
+                for (Object item:items) if (item instanceof Map<?,?> m) {
+                    @SuppressWarnings("unchecked") var mutable=(Map<String,Object>)m;
+                    Research.enrichLegacy(mutable,date,s);
+                }
+            }
+            t.put("report",report);
+        }
         var plan=new ArrayList<String>();
         plan.add("核对 "+t.get("shop_id")+" 店铺、"+t.get("market")+" 站点的资料和可用额度");
         if (Boolean.TRUE.equals(t.get("use_page"))) {
             plan.add(Boolean.TRUE.equals(t.get("manual_review"))?"打开授权资料页，等待成员核对并交还":"采集授权资料页并保存样本来源");
         }
         plan.add("按 SKU、规格和站点匹配报价及市场证据");
-        plan.add("复算到岸成本、贡献利润和广告费上限，目标 "+t.get("wanted")+" 款");
+        plan.add("复算到岸成本、贡献利润、广告费上限及首批投入，目标 "+t.get("wanted")+" 款");
         plan.add("保存报告、来源引用及候选商品，结算 1 次交付额度");
         t.put("plan",plan);
         t.put("events",s.db.queryForList("select seq,code,message,created_at from task_event where tenant=? and task_id=? order by seq",s.tenant(),task));
@@ -215,7 +236,7 @@ class Tasks {
         }
         var gaps=new ArrayList<>(dossier.gaps());
         if (selected.size()<wanted) gaps.add("计划筛选 "+wanted+" 款，本次可交付 "+selected.size()+" 款，请补充同规格报价和市场样本再评估");
-        var report=Map.of("items",selected,"gaps",gaps,"method",result.method,"version","选品预测 v1",
+        var report=Map.of("items",selected,"gaps",gaps,"method",result.method,"version","选品预测 v2",
                 "generatedAt",Instant.now().toString());
         String msg="选品报告已交付，"+selected.size()+" 款候选商品已归档";
         s.db.update("""

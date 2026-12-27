@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { Boxes, ChevronLeft } from 'lucide-vue-next'
 import Candidate from './Candidate.vue'
+import Investment from './Investment.vue'
+import ListingPanel from './ListingPanel.vue'
 import TrialSummary from './TrialSummary.vue'
 import { api, money, today, type Product, type Pricing, type Workspace } from './api'
 const p = defineProps<{ base: string; id: string; shopId: string; org: Workspace }>()
@@ -29,6 +31,9 @@ const item = computed(() => items.value.find((i) => i.id === p.id))
 const price = ref(''),
   ad = ref(''),
   target = ref(''),
+  quantity = ref(''),
+  reserve = ref(''),
+  capital = ref(''),
   projection = ref<Pricing>()
 async function load() {
   items.value = await api(p.base + '/products')
@@ -39,6 +44,15 @@ async function load() {
     checks.value = i.draft?.checks ?? '确认尺寸、材质、本地化文案和图片授权后再审阅。'
     const pricing = i.pricing?.inputs.sourceTask === i.task_id ? i.pricing : null
     projection.value = pricing ?? undefined
+    quantity.value = String(pricing?.inputs.quantity ?? i.candidate.candidate.quote.moq)
+    reserve.value = String(pricing?.inputs.adReserve ?? '')
+    capital.value = String(
+      pricing?.inputs.capitalLimit ??
+        (i.candidate.candidate.investment?.budgetCurrency === i.candidate.candidate.forecast.currency
+          ? i.candidate.candidate.investment.capitalLimit
+          : '') ??
+        '',
+    )
     price.value = String(pricing?.inputs.price ?? i.candidate.candidate.quote.price ?? '')
     ad.value = String(pricing?.inputs.ad ?? i.candidate.candidate.quote.ad ?? '')
     target.value = String(pricing?.inputs.target ?? i.candidate.candidate.quote.target ?? '')
@@ -56,6 +70,9 @@ async function calculate(event: SubmitEvent) {
       price: price.value,
       ad: ad.value,
       target: target.value,
+      quantity: Number(quantity.value),
+      adReserve: reserve.value === '' ? null : reserve.value,
+      capitalLimit: capital.value === '' ? null : capital.value,
     })
     if (save) message.value = '内部定价草案已保存'
   } catch (e) {
@@ -73,7 +90,12 @@ async function act(type: string) {
       p.base + '/products/' + p.id + '/' + type,
       type === 'draft' ? 'PUT' : 'POST',
       type === 'draft'
-        ? { title: title.value, description: description.value, checks: checks.value }
+        ? {
+            title: title.value,
+            description: description.value,
+            checks: checks.value,
+            expectedVersion: item.value?.draft_version,
+          }
         : {
             dueOn: due.value,
             criteria: criteria.value,
@@ -151,6 +173,26 @@ onMounted(() =>
             <input v-model="target" inputmode="decimal" required />
           </label>
         </div>
+        <div class="fields">
+          <label>
+            首批备货数量
+            <input
+              v-model="quantity"
+              type="number"
+              :min="item.candidate.candidate.quote.moq"
+              step="1"
+              required
+            />
+          </label>
+          <label>
+            首轮广告预留
+            <input v-model="reserve" type="number" min="0" step="any" placeholder="默认每件广告费 × 数量" />
+          </label>
+          <label>
+            单款资金上限
+            <input v-model="capital" type="number" min="0" step="any" placeholder="可选，按报价币种" />
+          </label>
+        </div>
         <div class="actions">
           <button :disabled="busy" value="preview">重新测算</button>
           <button v-if="org.role !== 'VIEWER'" class="primary" :disabled="busy" value="save">
@@ -158,6 +200,7 @@ onMounted(() =>
           </button>
         </div>
       </form>
+      <Investment v-if="projection?.investment" :value="projection.investment" />
       <div v-if="projection" class="inset">
         <p>
           预计每件贡献利润 {{ money(projection.forecast.profitLow, projection.forecast.currency) }} ～
@@ -174,6 +217,7 @@ onMounted(() =>
         </small>
       </div>
     </section>
+    <ListingPanel :base="base" :item="item" :writable="org.role !== 'VIEWER'" @adopted="load" />
     <section class="panel">
       <h2>内部刊登草案</h2>
       <form class="form-stack" @submit.prevent="act('draft')">

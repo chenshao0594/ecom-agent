@@ -90,13 +90,37 @@ def sales(anchor, tenant):
     return output.getvalue()
 
 
+def daily_samples(merchant, anchor):
+    zone = ZoneInfo("America/Los_Angeles")
+    today = datetime.now(zone).date()
+    day, previous = today - timedelta(days=1), today - timedelta(days=2)
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow("order_id sku market currency order_date revision_at net_sales product_cost logistics fees ads after_sale quantity refunded".split())
+    # Also qualify the generated trial orders for the refund-rate denominator. Keep older source batches readable.
+    for row in csv.reader(io.StringIO(sales(anchor, merchant.tenant))):
+        if row[0].startswith("DEMO-"):
+            row[5] = row[5].replace("12:00:00", "12:00:01")
+            writer.writerow(row + [0])
+    for offset, on, revenue, ads in [(2, previous, 980, 120), (1, day, 1250, 580)]:
+        for n in range(4):
+            writer.writerow([f"BRIEF-{today}-{offset}-{n}", "TR-112", "US", "USD", on, f"{on}T10:00:00Z",
+                             revenue//2, 145, 90, 55, ads//2, 22, 10, int(offset == 1 and n == 0)])
+    merchant.upload("SALES", "demo-daily-orders.csv", output.getvalue())
+    observation = (ROOT / "examples/observations.csv").read_text().replace("2026-10-21", str(day))
+    merchant.upload("OBSERVATION", "demo-inventory-feedback.csv", observation)
+    brief = merchant.api(f"/shops/us/briefs?day={day}", "POST")["versions"][0]
+    return brief
+
+
 def prepare(merchant):
     tenant = merchant.tenant
     q = merchant.upload("QUOTE", "demo-quotes.csv", (ROOT / "examples/quotes.csv").read_text())
     e = merchant.upload("EVIDENCE", "demo-evidence.csv", (ROOT / "examples/evidence.csv").read_text())
     request_id = str(uuid5(NAMESPACE_URL, "ecom-pilot/research-demo-v1/" + tenant))
     task = merchant.api("/tasks", "POST", {"requestId": request_id, "goal": GOAL, "shop": SHOP, "wanted": 3,
-                        "quoteId": q, "evidenceId": e, "usePage": True, "manualReview": False})
+                        "quoteId": q, "evidenceId": e, "usePage": True, "manualReview": False,
+                        "capitalLimit": 2200, "budgetCurrency": "USD"})
     task = wait_for(lambda: merchant.api("/tasks/" + task["id"]), lambda t: t["status"] == "DELIVERED", "选品报告")
     bag = next(item for item in task["report"]["items"] if item["candidate"]["sku"] == "TR-080")
     product_id = bag["productId"]
@@ -108,10 +132,6 @@ def prepare(merchant):
     record = product()
     if not record["pricing"]:
         merchant.api(path + "/pricing", "PUT", {"sourceTask": record["task_id"], "price": 30, "ad": 5, "target": 3})
-    if not record["draft"]:
-        merchant.api(path + "/draft", "PUT", {"title": "Travel Compression Packing Cubes · Set of 6",
-                     "description": "演示草案 · 六件套旅行压缩收纳袋，按行李尺寸分类收纳。",
-                     "checks": "发布前需确认尺寸、拉链测试结果及图片使用权。"})
     anchor = datetime.fromisoformat(task["created_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("America/Los_Angeles")).date()
     merchant.upload("SALES", "demo-trial-orders.csv", sales(anchor, tenant))
     shop = next(s for s in merchant.api("/overview")["shops"] if s["id"] == SHOP)
@@ -122,10 +142,25 @@ def prepare(merchant):
         if not any(r["start_on"] == str(start) and r["due_on"] == str(end) for r in record["reviews"]):
             merchant.api(path + "/reviews", "POST", {"startOn": str(start), "dueOn": str(end), "criteria": criteria,
                          "adBudget": 500, "targetProfit": 3})
+    draft = record["draft"]
+    # Upgrade only the unmodified draft written by the original demo. Preserve operator edits.
+    legacy = {"title": "Travel Compression Packing Cubes · Set of 6",
+              "description": "演示草案 · 六件套旅行压缩收纳袋，按行李尺寸分类收纳。",
+              "checks": "发布前需确认尺寸、拉链测试结果及图片使用权。"}
+    if not draft or (record["draft_version"] == 0 and draft == legacy):
+        supplier = next(r for r in csv.DictReader((ROOT / "examples/quotes.csv").read_text().splitlines())
+                        if r["sku"] == bag["candidate"]["sku"] and r["spec"] == bag["candidate"]["spec"])
+        fields = {"sourceTask": record["task_id"], "language": "en", "expectedVersion": record["draft_version"],
+                  "localName": supplier["name_en"], "localSpec": supplier["spec_en"]}
+        preview = merchant.api(path + "/listing", "POST", fields)
+        merchant.api(path + "/listing", "PUT", {**fields, "previewKey": preview["previewKey"]})
+    brief = daily_samples(merchant, anchor)
     ready = wait_for(product, lambda p: any(r["result"] and r["criteria"] == "演示 · 首轮试卖复盘" for r in p["reviews"]), "试卖复盘")
     initial = next(r["result"]["tracking"] for r in ready["reviews"] if r["criteria"] == "演示 · 首轮试卖复盘")
     print(f"{tenant} · {len(task['report']['items'])} 款候选 · 首轮每件贡献利润 {initial['perUnitProfit']:.2f} USD")
-    print(f"{merchant.url}/#/{tenant}/products/{product_id}")
+    first = bag["candidate"]["investment"]
+    print(f"首批 {first['quantity']} 件 · {first['totalLow']} ～ {first['totalHigh']} {first['currency']} · {merchant.url}/#/{tenant}/products/{product_id}")
+    print(f"{brief['business_date']} 行动 {len(brief['payload']['actions'])} 项 · {merchant.url}/#/{tenant}/diagnosis")
 
 
 def main():

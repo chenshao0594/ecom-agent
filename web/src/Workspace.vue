@@ -21,6 +21,7 @@ import { api, states, time, wsPath, type Overview, type Workspace } from './api'
 import ResearchForm from './ResearchForm.vue'
 import TaskDetail from './TaskDetail.vue'
 import Business from './Business.vue'
+import DailyBrief from './DailyBrief.vue'
 import logo from './assets/logo.svg'
 import plane from './assets/plane.svg'
 const props = defineProps<{
@@ -173,6 +174,15 @@ const metrics = computed(() => [
                 <b>{{ m.value }}</b>
               </div>
             </div>
+            <DailyBrief
+              v-if="caps.includes('diagnosis')"
+              :key="shop.id"
+              :base="base"
+              :shop="shop"
+              :writable="canWrite"
+              compact
+              @open="go('diagnosis')"
+            />
             <section v-if="alerts.length" class="panel">
               <h2>试卖提醒</h2>
               <div class="record" v-for="a in alerts" :key="a.id">

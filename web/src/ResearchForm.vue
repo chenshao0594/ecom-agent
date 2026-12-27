@@ -9,6 +9,8 @@ const goal = ref(''),
   quote = ref(''),
   evidence = ref(''),
   wanted = ref(3),
+  capital = ref(''),
+  currency = ref('USD'),
   page = ref(false),
   review = ref(false),
   expanded = ref(false),
@@ -24,7 +26,7 @@ watch(
     page.value = false
   },
 )
-watch([goal, quote, evidence, wanted, page, review, () => p.shop.id], () => {
+watch([goal, quote, evidence, wanted, capital, currency, page, review, () => p.shop.id], () => {
   requestId.value = crypto.randomUUID()
 })
 async function example() {
@@ -51,6 +53,8 @@ async function submit() {
       goal: goal.value,
       shop: p.shop.id,
       wanted: wanted.value,
+      capitalLimit: capital.value === '' ? null : capital.value,
+      budgetCurrency: capital.value === '' ? null : currency.value,
       quoteId: quote.value || null,
       evidenceId: evidence.value || null,
       usePage: page.value,
@@ -124,6 +128,14 @@ async function submit() {
           <select v-model="wanted">
             <option v-for="n in 3" :value="n" :key="n">{{ n }} 款</option>
           </select>
+        </label>
+        <label>
+          单款首批资金上限（可选）
+          <input v-model="capital" type="number" min="0" step="any" />
+        </label>
+        <label v-if="capital !== ''">
+          预算币种
+          <input v-model="currency" required pattern="[A-Z]{3}" maxlength="3" />
         </label>
       </div>
       <label v-if="browser && shop.source_key" class="check">

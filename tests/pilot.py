@@ -129,10 +129,12 @@ def main():
     assert bag["candidate"]["evidence"][0]["batch"] == ae and bag["quoteBatch"] == aq
     assert len(a.api("GET", "/products")) == 2 and not b.api("GET", "/products")
     b.api("GET", "/tasks/" + wait["id"], status=404)
+    assert bag["candidate"]["investment"]["totalLow"] == bag["candidate"]["investment"]["totalHigh"] == 1900
     req = str(uuid4())
-    single = a.task(requestId=req, quoteId=aq, evidenceId=ae)
+    single = a.task(requestId=req, quoteId=aq, evidenceId=ae, capitalLimit=1700, budgetCurrency="USD")
     assert a.task(requestId=req, quoteId=aq, evidenceId=ae)["id"] == single["id"]
-    a.wait(single["id"], "DELIVERED")
+    chosen = a.wait(single["id"], "DELIVERED")["report"]["items"]
+    assert [i["candidate"]["investment"]["status"] for i in chosen] == ["预算内", "超出预算"]
     assert a.api("GET", "/overview")["usage"]["billed"] == 2 and len(a.api("GET", "/products")) == 2
     print("通过：两个企业隔离、资料去重、资料补充、候选不足、成本复算、创建与商品去重", flush=True)
 
@@ -208,8 +210,37 @@ def main():
     scoped.api("GET", "/tasks/" + wait["id"] + "/events", status=404)
     scoped.api("GET", "/materials/" + aq + "/file", status=404)
     scoped.api("GET", diag, status=404)
+    scoped.api("GET", "/shops/us/briefs", status=404)
+    scoped.api("POST", product + "/listing", json={"sourceTask":latest["task_id"], "language":"en", "expectedVersion":1}, status=404)
+    ro.api("POST", "/shops/us/briefs", status=403)
+    ro.api("PUT", "/products/"+report["items"][0]["productId"]+"/listing",json={
+           "sourceTask":task["id"],"language":"en","expectedVersion":0},status=403)
+    a.upload("OBSERVATION", "observations.csv")
+    brief=a.api("POST", "/shops/us/briefs?day=2026-10-21")["versions"][0]
+    assert len(brief["payload"]["actions"]) <= 3
+    action=next(i for i in brief["payload"]["actions"] if i["kind"]=="STOCK")
+    assert "80 件" in action["finding"] and action["sources"][0]["line"]==2
+    assert not b.api("GET", "/shops/us/briefs?day=2026-10-21")["versions"]
+    scoped.api("GET", "/materials/"+action["sources"][0]["batch"]+"/file",status=404)
+    scoped.api("PUT", "/shops/us/briefs/"+brief["id"]+"/actions/0",json={"version":0,"status":"APPROVED","owner":limited,
+               "proposal":"核对在途","criteria":"补货前库存足够","reviewOn":"2026-10-23"},status=404)
     scoped.api("POST", "/tasks", json={"requestId":str(uuid4()),"goal":"核对","shop":"us","wanted":1,
                "quoteId":aq,"evidenceId":ae,"usePage":False,"manualReview":False}, status=404)
+    position=brief["payload"]["actions"].index(action)
+    decision_path=f"/shops/us/briefs/{brief['id']}/actions/{position}"
+    decision={"version":0,"status":"APPROVED","owner":aid,"proposal":"核对现有在途","criteria":"库存覆盖到货窗口","reviewOn":"2026-10-23"}
+    a.api("PUT",decision_path,json=decision)
+    a.api("PUT",decision_path,json=decision,status=409)
+    # Change a financial input while preserving the stock observation. Its approved decision carries over.
+    late=(ROOT/"examples/orders.csv").read_text().splitlines()
+    revised=late[-1].replace("2026-10-22T08:00:00Z","2026-10-24T08:00:00Z").replace(",25,7,",",23,7,")
+    a.api("POST","/materials",data={"shop":"us","kind":"SALES"},files={"file":("late.csv",late[0]+"\n"+revised,"text/csv")})
+    history=a.api("POST","/shops/us/briefs?day=2026-10-21")["versions"]
+    assert history[0]["id"]!=brief["id"] and history[1]["id"]==brief["id"]
+    assert history[0]["history"][0]["decision"]["status"]=="APPROVED"
+    assert history[0]["payload"]["current"][0]["profit"]==history[1]["payload"]["current"][0]["profit"]-2
+    revised_profit=after["profit"]-2
+    a.api("PUT",decision_path,json={**decision,"version":1},status=409)
     scoped.api("PUT", "/members/" + limited + "/shops", json={"shops":["us"]}, status=403)
     a.api("PUT", "/members/" + limited + "/shops", json={"shops":["us"]})
     assigned = scoped.task(quoteId=aq, usePage=True, manualReview=True)
@@ -252,7 +283,7 @@ def main():
     platform.call("PUT","/api/platform/workspaces/"+aid,json=subscription(aid,packageId="analysis"))
     a.api("GET","/products",status=403)
     a.api("GET","/materials/"+aq+"/file",status=403)
-    assert a.api("GET",diag)[0]["profit"]==0
+    assert a.api("GET",diag)[0]["profit"]==revised_profit
     platform.call("PUT","/api/platform/workspaces/"+aid,json=subscription(aid,expiresAt="2020-01-01T00:00:00Z"))
     a.api("GET","/overview",status=403)
     audit=platform.call("GET","/api/platform/audit")

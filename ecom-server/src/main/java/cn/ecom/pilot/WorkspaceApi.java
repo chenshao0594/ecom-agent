@@ -20,8 +20,11 @@ class WorkspaceApi {
     private final Materials materials;
     private final Operations ops;
     private final Workers workers;
+    private final DailyBriefs briefs;
+    private final SalesLedger ledger;
     private final Tenancy tenancy;
-    WorkspaceApi(Store s,Tasks tasks,Materials materials,Operations ops,Workers workers,Tenancy tenancy) {
+    WorkspaceApi(Store s,Tasks tasks,Materials materials,Operations ops,Workers workers,Tenancy tenancy,DailyBriefs briefs,SalesLedger ledger) {
+        this.briefs=briefs; this.ledger=ledger;
         this.s=s; this.tasks=tasks; this.materials=materials; this.ops=ops; this.workers=workers; this.tenancy=tenancy;
     }
     @GetMapping("/overview") Object overview(@PathVariable String tenant,Principal user) {
@@ -42,7 +45,7 @@ class WorkspaceApi {
                             return row;
                         }).toList():List.of(),
                 "materials",s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count from material where tenant=? and shop_id in ("
-                        +Store.VISIBLE_SHOPS+") and ((kind='SALES' and ?) or (kind<>'SALES' and ?)) order by created_at desc",
+                        +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION') and ?) or (kind not in ('SALES','OBSERVATION') and ?)) order by created_at desc",
                         tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research")),
                 "tasks",s.entitled(tenant,"research")?s.db.queryForList("select "+Tasks.SUMMARY+" from task where tenant=? and shop_id in ("
                         +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of()));
@@ -53,13 +56,13 @@ class WorkspaceApi {
     }
     @PostMapping("/materials") Object upload(@PathVariable String tenant,Principal user,@RequestParam String kind,
                                              @RequestParam String shop,@RequestParam MultipartFile file) {
-        return s.feature(tenant,user.getName(),"materials",true,kind.equals("SALES")?"diagnosis":"research",() -> { s.checkShop(user.getName(),shop); return materials.upload(tenant,shop,kind,file); });
+        return s.feature(tenant,user.getName(),"materials",true,Set.of("SALES","OBSERVATION").contains(kind)?"diagnosis":"research",() -> { s.checkShop(user.getName(),shop); return materials.upload(tenant,shop,kind,file); });
     }
     @GetMapping("/materials/{id}/file") ResponseEntity<byte[]> download(@PathVariable String tenant,Principal user,@PathVariable String id) {
         return s.member(tenant,user.getName(),id,false,() -> {
             var row=s.one("select filename,kind,raw_file,shop_id from material where tenant=? and id=?",tenant,id);
             s.checkShop(user.getName(),(String)row.get("shop_id"));
-            s.require(tenant,user.getName(),"SALES".equals(row.get("kind"))?"diagnosis":"research");
+            s.require(tenant,user.getName(),Set.of("SALES","OBSERVATION").contains(row.get("kind"))?"diagnosis":"research");
             return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).cacheControl(CacheControl.noStore())
                     .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename((String)row.get("filename"),StandardCharsets.UTF_8).build().toString())
                     .body((byte[])row.get("raw_file"));
@@ -115,6 +118,12 @@ class WorkspaceApi {
     @PutMapping("/products/{id}/draft") void draft(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Operations.Draft draft) {
         s.feature(tenant,user.getName(),id,true,"research",() -> { ops.draft(user.getName(),id,draft); return null; });
     }
+    @RequestMapping(value="/products/{id}/listing",method={RequestMethod.POST,RequestMethod.PUT})
+    Object listing(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Listing.Request input,
+                   jakarta.servlet.http.HttpServletRequest request) {
+        boolean save="PUT".equals(request.getMethod());
+        return s.feature(tenant,user.getName(),id,save,"research",() -> ops.listing(user.getName(),id,input,save));
+    }
     @RequestMapping(value="/products/{id}/pricing",method={RequestMethod.POST,RequestMethod.PUT})
     Object price(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Operations.Price input,
                  jakarta.servlet.http.HttpServletRequest request) {
@@ -128,7 +137,7 @@ class WorkspaceApi {
     }
     @GetMapping("/diagnosis") Object diagnosis(@PathVariable String tenant,Principal user,@RequestParam String shop,
                                               @RequestParam LocalDate from,@RequestParam LocalDate to,@RequestParam(required=false) Instant asOf) {
-        return s.feature(tenant,user.getName(),"diagnosis",false,"diagnosis",() -> { s.checkShop(user.getName(),shop); return ops.metrics(shop,"",asOf==null?Instant.now():asOf,from,to); });
+        return s.feature(tenant,user.getName(),"diagnosis",false,"diagnosis",() -> { s.checkShop(user.getName(),shop); return ledger.metrics(shop,"",asOf==null?Instant.now():asOf,from,to); });
     }
     record Access(boolean enabled) {}
     @GetMapping("/shops/{shop}/daily") Object daily(@PathVariable String tenant,Principal user,@PathVariable String shop) {
@@ -137,6 +146,34 @@ class WorkspaceApi {
             var rows=s.db.queryForList("select business_date,known_at,metrics from daily_report where tenant=? and shop_id=? order by business_date desc limit 14",tenant,shop);
             for (var row:rows) row.put("metrics",s.decode(row.get("metrics"),new com.fasterxml.jackson.core.type.TypeReference<List<Map<String,Object>>>(){}));
             return rows;
+        });
+    }
+    @RequestMapping(value="/shops/{shop}/briefs",method={RequestMethod.GET,RequestMethod.POST})
+    Object briefs(@PathVariable String tenant,Principal user,@PathVariable String shop,@RequestParam(required=false) LocalDate day,
+                  jakarta.servlet.http.HttpServletRequest request) {
+        boolean generate="POST".equals(request.getMethod());
+        return s.feature(tenant,user.getName(),shop,generate,"diagnosis",() -> {
+            s.checkShop(user.getName(),shop);
+            var sh=s.one("select enabled,time_zone,daily_owner from shop where tenant=? and id=?",tenant,shop);
+            var yesterday=briefs.yesterday(sh);
+            var date=day==null?yesterday:day;
+            if (generate) {
+                if (!Boolean.TRUE.equals(sh.get("enabled"))) throw Store.conflict("店铺已停用");
+                if (date.isAfter(yesterday)) throw Store.bad("请选择店铺时区内已结束的经营日");
+                String owner=(String)sh.get("daily_owner");
+                boolean eligible=owner!=null && s.hasShop(owner,shop) && !s.db.queryForList(
+                        "select 1 from membership where tenant=? and login=? and role<>'VIEWER'",tenant,owner).isEmpty();
+                briefs.generate(shop,date,eligible?owner:user.getName());
+            }
+            return Map.of("date",date,"versions",briefs.read(shop,date));
+        });
+    }
+    @PutMapping("/shops/{shop}/briefs/{brief}/actions/{index}") void decide(@PathVariable String tenant,Principal user,@PathVariable String shop,
+                @PathVariable String brief,@PathVariable int index,@Valid @RequestBody DailyBriefs.Decision input) {
+        s.feature(tenant,user.getName(),brief,true,"diagnosis",() -> {
+            s.checkShop(user.getName(),shop);
+            if (!Boolean.TRUE.equals(s.one("select enabled from shop where tenant=? and id=?",tenant,shop).get("enabled"))) throw Store.conflict("店铺已停用");
+            briefs.decide(shop,brief,index,user.getName(),input); return null;
         });
     }
     @GetMapping("/members") Object members(@PathVariable String tenant,Principal user) {

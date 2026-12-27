@@ -64,6 +64,8 @@ export interface Overview {
   resources: { kind: string; amount: number }[]
 }
 export interface Forecast {
+  marginLow?: number | null
+  marginHigh?: number | null
   currency: string
   landedLow: number | null
   landedHigh: number | null
@@ -72,6 +74,45 @@ export interface Forecast {
   maxAd: number | null
   breakEvenAd: number | null
   missing: string[]
+}
+export interface Investment {
+  currency: string
+  quantity: number
+  purchaseTotal: number | null
+  freightLow: number | null
+  freightHigh: number | null
+  adReserve: number | null
+  totalLow: number | null
+  totalHigh: number | null
+  capitalLimit: number | null
+  budgetCurrency: string | null
+  status: string
+  missing: string[]
+}
+export interface ListingPack {
+  title: string
+  language: string
+  description: string
+  keywords: string[]
+  points: string[]
+  positioning: string
+  visuals: string[]
+  video: string[]
+  launch: {
+    currency: string
+    price: number | null
+    stock: number
+    adBudget: number | null
+    period: string
+    stop: string
+  }
+  checks: string[]
+  sourceTask: string
+  quoteBatch: string
+  line: number
+  testReference?: string
+  confirmedFields?: string[]
+  evidence: Citation[]
 }
 export interface Citation {
   batch: string | null
@@ -91,6 +132,7 @@ export interface Item {
     spec: string
     quote: Record<string, string>
     forecast: Forecast
+    investment?: Investment
     evidence: Citation[]
   }
   reason: string
@@ -116,12 +158,24 @@ export interface Metric {
   perUnitProfit?: number
 }
 export interface Draft {
+  pack?: ListingPack
+  adoptedBy?: string
+  adoptedAt?: string
   title: string
   description: string
   checks: string
 }
 export interface Pricing {
-  inputs: { sourceTask: string; price: number; ad: number; target: number }
+  inputs: {
+    sourceTask: string
+    price: number
+    ad: number
+    target: number
+    quantity?: number
+    adReserve?: number
+    capitalLimit?: number
+  }
+  investment?: Investment
   forecast: Forecast
   quoteBatch: string
   asOf: string
@@ -131,6 +185,7 @@ export interface Product {
   id: string
   task_id: string
   candidate: Item
+  draft_version: number
   draft: Draft | null
   pricing: Pricing | null
   reviews: {
@@ -199,6 +254,7 @@ export const kindNames: Record<string, string> = {
   QUOTE: '供应商报价',
   EVIDENCE: '市场证据',
   SALES: '经营报表',
+  OBSERVATION: '库存与买家反馈',
 }
 export const time = (v: string) =>
   new Date(v).toLocaleString('zh-CN', {

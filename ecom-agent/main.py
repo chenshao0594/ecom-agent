@@ -50,7 +50,11 @@ def rules(candidates: list[dict], wanted: int) -> list[Pick]:
         price = Decimal(item["quote"].get("price") or "0")
         comparable = value is not None and price > 0
         margin = Decimal(str(value)) / price if comparable else Decimal(0)
-        return (not comparable, -margin, item["line"])
+        investment = item.get("investment") or {}
+        budget_rank = 0
+        if investment.get("capitalLimit") is not None:
+            budget_rank = {"预算内": 0, "可能超出预算": 1, "超出预算": 3}.get(investment["status"], 2)
+        return (budget_rank, not comparable, -margin, item["line"])
 
     picks = []
     for item in sorted(candidates, key=rank)[:wanted]:
@@ -106,7 +110,7 @@ async def execute(job: Job):
             for pick in ordered:
                 c = by_line[pick.line]
                 ref = c["evidence"][0]
-                compact = {"line": c["line"], "name": c["name"], "spec": c["spec"], "forecast": c["forecast"],
+                compact = {"line": c["line"], "name": c["name"], "spec": c["spec"], "forecast": c["forecast"], "investment": c.get("investment"),
                            "evidence": {k: str(ref[k])[:350] for k in ("demand", "competitor", "complaint", "sample")}}
                 if len(json.dumps(shortlist + [compact], ensure_ascii=False)) > 14000:
                     break
@@ -126,7 +130,7 @@ async def execute(job: Job):
             method = model
         else:
             picks = rules(candidates, job.wanted)
-            method = "证据匹配与保守利润率排序 v1"
+            method = "资金适配与保守利润率排序 v2"
         await post("result", {"method": method, "picks": [p.model_dump() for p in picks]})
     except Exception as error:
         # A stale run cannot request retries. No source text or credentials enter logs.
