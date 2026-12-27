@@ -1,0 +1,11 @@
+.git
+.env
+.local
+.venv
+**/target
+**/node_modules
+**/dist
+**/__pycache__
+ecom-workspace.html
+ecom-journey.html
+*.md

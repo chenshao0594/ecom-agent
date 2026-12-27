@@ -1,0 +1,9 @@
+services:
+  db:
+    ports: ["127.0.0.1:${DB_DEV_PORT:-53306}:3306"]
+    networks: [data, devdb]
+  redis:
+    ports: ["127.0.0.1:${REDIS_DEV_PORT:-56379}:6379"]
+    networks: [cache, devdb]
+networks:
+  devdb: {}

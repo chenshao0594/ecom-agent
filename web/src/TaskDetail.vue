@@ -1,0 +1,255 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { ChevronLeft, CircleCheck, Monitor, Pause, Play, Square, ScrollText } from 'lucide-vue-next'
+import { api, states, time, type Detail, type Material } from './api'
+import Candidate from './Candidate.vue'
+const p = defineProps<{ base: string; id: string; canWrite: boolean; login: string; materials: Material[] }>()
+const emit = defineEmits<{ changed: []; go: [page: string, id?: string] }>()
+const task = ref<Detail>(),
+  busy = ref(false),
+  error = ref(''),
+  quote = ref(''),
+  evidence = ref(''),
+  frame = ref(''),
+  mode = ref(''),
+  liveMessage = ref('')
+const path = p.base + '/tasks/' + p.id
+const usePage = ref(false)
+const terminal = computed(() => ['DELIVERED', 'FAILED', 'CANCELLED'].includes(task.value?.status || ''))
+let stream: EventSource | undefined,
+  socket: WebSocket | undefined,
+  alive = true,
+  version = 0
+function closeLive() {
+  if (socket) {
+    socket.onclose = null
+    socket.onmessage = null
+    socket.close()
+    socket = undefined
+  }
+  frame.value = ''
+  mode.value = ''
+}
+async function load() {
+  const v = ++version
+  try {
+    const t = await api<Detail>(path)
+    if (!alive || v !== version) return
+    if (!task.value) {
+      quote.value = t.quote_id || ''
+      evidence.value = t.evidence_id || ''
+      usePage.value = t.use_page
+    }
+    if (task.value?.status !== t.status) closeLive()
+    task.value = t
+    if (terminal.value) stream?.close()
+  } catch (e) {
+    if (alive) error.value = (e as Error).message
+  }
+}
+onMounted(async () => {
+  await load()
+  if (!alive || !task.value || terminal.value) return
+  stream = new EventSource(path + '/events?after=' + (task.value.events.at(-1)?.seq || 0))
+  stream.onmessage = () => {
+    void load()
+    emit('changed')
+  }
+})
+onUnmounted(() => {
+  alive = false
+  stream?.close()
+  closeLive()
+})
+async function action(name: string) {
+  busy.value = true
+  error.value = ''
+  liveMessage.value = ''
+  try {
+    await api(
+      path + '/' + name,
+      'POST',
+      name === 'inputs'
+        ? { quoteId: quote.value || null, evidenceId: evidence.value || null, usePage: usePage.value }
+        : undefined,
+    )
+    await load()
+    emit('changed')
+    if (name === 'takeover') await live(true)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+async function live(control: boolean) {
+  closeLive()
+  liveMessage.value = '正在连接现场…'
+  try {
+    const ticket = await api(path + '/browser-ticket?control=' + control, 'POST')
+    if (!alive) return
+    const channel = new WebSocket(
+      (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/live',
+    )
+    socket = channel
+    channel.onopen = () => channel.send(JSON.stringify(ticket))
+    channel.onmessage = (e) => {
+      const data = JSON.parse(e.data)
+      frame.value = 'data:image/jpeg;base64,' + data.image
+      mode.value = data.mode
+      liveMessage.value = ''
+    }
+    channel.onclose = () => {
+      frame.value = ''
+      mode.value = ''
+      liveMessage.value = '现场连接已关闭，可重新连接'
+    }
+  } catch (e) {
+    liveMessage.value = (e as Error).message
+  }
+}
+function scroll(direction: string) {
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ scroll: direction }))
+}
+</script>
+<template>
+  <button class="back" @click="$emit('go', 'tasks')">
+    <ChevronLeft :size="16" />
+    任务中心
+  </button>
+  <p v-if="error" class="alert" role="alert">{{ error }}</p>
+  <template v-if="task">
+    <div class="page-heading">
+      <div>
+        <h1>调研任务</h1>
+        <p>{{ task.goal }}</p>
+      </div>
+      <span class="tag" :data-status="task.status">{{ states[task.status] }}</span>
+    </div>
+    <section class="panel">
+      <div class="section-head">
+        <h2>执行现场</h2>
+        <small>{{ task.market }} · {{ task.owner_login }} · {{ time(task.created_at) }}</small>
+      </div>
+      <p class="inset">{{ task.message }}</p>
+      <details class="inputs">
+        <summary>查看任务范围与执行计划</summary>
+        <ol>
+          <li v-for="step in task.plan" :key="step">{{ step }}</li>
+        </ol>
+      </details>
+      <div v-if="canWrite && !terminal" class="actions">
+        <button v-if="task.status === 'PAUSED'" @click="action('resume')" :disabled="busy">
+          <Play :size="14" />
+          恢复
+        </button>
+        <button
+          v-else-if="!['WAITING_INPUT', 'MANUAL'].includes(task.status)"
+          @click="action('pause')"
+          :disabled="busy"
+        >
+          <Pause :size="14" />
+          暂停
+        </button>
+        <button
+          v-if="task.status === 'WAITING_REVIEW'"
+          class="primary"
+          @click="action('takeover')"
+          :disabled="busy"
+        >
+          <Monitor :size="15" />
+          接管核对
+        </button>
+        <button
+          v-if="task.status === 'MANUAL' && task.controller === login"
+          class="primary"
+          @click="action('return')"
+          :disabled="busy"
+        >
+          交还并复核
+        </button>
+        <button class="ghost" @click="action('cancel')" :disabled="busy">
+          <Square :size="13" />
+          停止任务
+        </button>
+      </div>
+      <div v-if="['WAITING_INPUT', 'PAUSED'].includes(task.status) && canWrite" class="inputs">
+        <div class="fields">
+          <label>
+            供应商报价
+            <select v-model="quote">
+              <option value="">待补充</option>
+              <option
+                v-for="f in materials.filter((f) => f.kind === 'QUOTE' && f.shop_id === task!.shop_id)"
+                :value="f.id"
+                :key="f.id"
+              >
+                {{ f.filename }}
+              </option>
+            </select>
+          </label>
+          <label>
+            市场证据
+            <select v-model="evidence">
+              <option value="">待补充</option>
+              <option
+                v-for="f in materials.filter((f) => f.kind === 'EVIDENCE' && f.shop_id === task!.shop_id)"
+                :value="f.id"
+                :key="f.id"
+              >
+                {{ f.filename }}
+              </option>
+            </select>
+          </label>
+        </div>
+        <label v-if="task.use_page" class="check">
+          <input v-model="usePage" type="checkbox" />
+          继续使用授权资料页
+        </label>
+        <button :disabled="busy" @click="action('inputs')">保存资料并继续</button>
+      </div>
+      <div
+        v-if="task.status === 'WAITING_REVIEW' || (task.status === 'MANUAL' && task.controller === login)"
+        class="live"
+      >
+        <button @click="live(task.status === 'MANUAL')">
+          <Monitor :size="16" />
+          连接资料页
+        </button>
+        <small v-if="liveMessage">{{ liveMessage }}</small>
+        <img v-if="frame" :src="frame" alt="当前授权资料页的实时画面" />
+        <div v-if="mode === 'control'" class="actions">
+          <button @click="scroll('up')">向上滚动</button>
+          <button @click="scroll('down')">向下滚动</button>
+        </div>
+      </div>
+      <ol class="timeline">
+        <li v-for="e in task.events" :key="e.seq">
+          <CircleCheck :size="15" />
+          <span>{{ e.message }}</span>
+          <small>{{ time(e.created_at) }}</small>
+        </li>
+      </ol>
+    </section>
+    <section class="panel" v-if="task.report">
+      <div class="section-head">
+        <h2>
+          <ScrollText :size="19" />
+          选品报告
+        </h2>
+        <small>{{ task.report.items.length }} 款候选 · {{ task.report.version }}</small>
+      </div>
+      <small>分析方法 · {{ task.report.method }}</small>
+      <div v-for="item in task.report.items" :key="item.candidate.line" class="report-item">
+        <Candidate :item="item" :base="base" />
+        <button class="link" @click="emit('go', 'products', item.productId)">打开商品档案 →</button>
+      </div>
+      <div v-if="task.report.gaps.length" class="inputs">
+        <h3>证据缺口</h3>
+        <ul>
+          <li v-for="g in task.report.gaps" :key="g">{{ g }}</li>
+        </ul>
+      </div>
+    </section>
+  </template>
+</template>

@@ -1,0 +1,172 @@
+package cn.ecom.pilot;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.context.annotation.Bean;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.web.bind.annotation.*;
+import java.security.Principal;
+import java.time.Instant;
+import java.util.*;
+import static cn.ecom.pilot.Store.*;
+
+@RestController
+class Tenancy {
+    record Plan(@NotBlank @Size(max=60) String name,boolean active,@NotNull Set<String> capabilities) {}
+    record Subscription(@NotBlank @Size(max=80) String name,@NotBlank String packageId,boolean active,Instant expiresAt,
+                        @Min(1) @Max(10000) int memberLimit,@Min(0) @Max(1000000) int quota,@Min(1) @Max(100) int concurrency) {}
+    record Member(@Pattern(regexp="[a-zA-Z0-9_-]{2,40}") @NotNull String login,@Size(max=70) String password,
+                  @Pattern(regexp="ADMIN|OPERATOR|VIEWER") @NotNull String role,@Size(max=1000) Set<@NotBlank String> shopIds) {}
+    record Provision(@Pattern(regexp="[a-z0-9_-]{2,40}") @NotNull String id,@Valid @NotNull Subscription subscription,
+                     @Valid @NotNull Member admin) {}
+    private final Store s;
+    private final BCryptPasswordEncoder encoder;
+    private final String source;
+    Tenancy(Store s,BCryptPasswordEncoder encoder,@Value("${ecom.page-key}") String source) {
+        this.s=s; this.encoder=encoder; this.source=source;
+    }
+    @Bean ApplicationRunner bootstrap(@Value("${PLATFORM_PASSWORD:}") String password) {
+        return args -> {
+            if (!password.isEmpty()) {
+                if (password.length()<12) throw new IllegalArgumentException("平台初始密码至少需要 12 位");
+                s.insertOnce("insert into account values ('platform',?,true)",encoder.encode(password));
+            }
+        };
+    }
+    @GetMapping("/api/platform/workspaces") Object workspaces() {
+        return s.db.queryForList("select id,name,active,available,package_id,package_name,expires_at,member_limit,quota,concurrency from workspace_access order by name");
+    }
+    @GetMapping("/api/platform/usage") Object usage() {
+        return s.db.queryForList("""
+            select w.id,w.name,w.quota,coalesce(t.delivered,0) as delivered,coalesce(t.reserved,0) as reserved,
+                   coalesce(t.failed,0) as failed,coalesce(t.manual_tasks,0) as manual_tasks,
+                   coalesce(u.browser_seconds,0) as browser_seconds,coalesce(u.model_input,0) as model_input,
+                   coalesce(u.model_output,0) as model_output
+            from workspace w left join (
+                select t.tenant,sum(t.billed) as delivered,sum(t.reserved) as reserved,
+                       sum(case when t.status='FAILED' then 1 else 0 end) as failed,
+                       sum(case when exists(select 1 from task_event e where e.tenant=t.tenant and e.task_id=t.id and e.code='MANUAL')
+                           then 1 else 0 end) as manual_tasks
+                from task t group by t.tenant
+            ) t on t.tenant=w.id left join (
+                select tenant,sum(case when kind='browser_seconds' then amount else 0 end) as browser_seconds,
+                       sum(case when kind='model_input' then amount else 0 end) as model_input,
+                       sum(case when kind='model_output' then amount else 0 end) as model_output
+                from usage_event group by tenant
+            ) u on u.tenant=w.id order by w.name
+            """);
+    }
+    @GetMapping("/api/platform/packages") Object packages() {
+        return s.db.queryForList("select id,name,active,capabilities from tenant_package order by id");
+    }
+    @GetMapping("/api/platform/audit") Object audit() {
+        return s.db.queryForList("select * from platform_audit order by id desc limit 100");
+    }
+    @PutMapping("/api/platform/packages/{id}") void plan(@PathVariable String id,@Valid @RequestBody Plan plan,Principal user) {
+        if (!id.matches("[a-z0-9_-]{2,40}") || !Set.of("research","browser","diagnosis").containsAll(plan.capabilities)
+            || (plan.capabilities.contains("browser") && !plan.capabilities.contains("research"))) throw bad("套餐能力组合无效");
+        s.scoped("",() -> {
+            String capabilities=String.join(",",new TreeSet<>(plan.capabilities));
+            var exists=s.db.queryForList("select id from tenant_package where id=? for update",id);
+            try {
+                if (exists.isEmpty()) s.db.update("insert into tenant_package values (?,?,?,?)",id,plan.name,plan.active,capabilities);
+                else s.db.update("update tenant_package set name=?,active=?,capabilities=? where id=?",plan.name,plan.active,capabilities,id);
+            } catch (org.springframework.dao.DuplicateKeyException duplicate) { throw conflict("套餐编号或名称已存在"); }
+            s.record("",user.getName(),"packages/"+id,"更新套餐与能力范围"); return null;
+        });
+    }
+    @PostMapping("/api/platform/workspaces") void provision(@Valid @RequestBody Provision form,Principal user) {
+        s.scoped(form.id,() -> {
+            if (!"ADMIN".equals(form.admin.role)) throw bad("首个成员须为企业管理员");
+            if (s.insertOnce("insert into workspace(id,name) values (?,?)",form.id,form.subscription.name)==0)
+                throw conflict("企业编号或名称已存在");
+            subscribe(form.id,form.subscription);
+            s.db.update("insert into shop(tenant,id,name,market,source_key,enabled) values (?,?,?,?,?,true)",
+                    form.id,"us","美国站 · 商家资料","US",source);
+            addMember(form.id,form.admin);
+            s.record(form.id,user.getName(),form.id,"开通企业并创建管理员成员关系");
+            return null;
+        });
+    }
+    @PutMapping("/api/platform/workspaces/{id}") void update(@PathVariable String id,@Valid @RequestBody Subscription data,Principal user) {
+        s.scoped(id,() -> { s.lockWorkspace(id); subscribe(id,data); s.record(id,user.getName(),id,"更新企业订阅与额度"); return null; });
+    }
+    private void subscribe(String id,Subscription d) {
+        if (!Boolean.TRUE.equals(s.one("select active from tenant_package where id=?",d.packageId).get("active")))
+            throw bad("所选套餐已停用");
+        if (activeMembers(id)>d.memberLimit) throw conflict("当前启用成员数超过拟设置的账号额度");
+        s.db.update("""
+            update workspace set name=?,package_id=?,active=?,expires_at=?,member_limit=?,quota=?,concurrency=? where id=?
+            """,d.name,d.packageId,d.active,d.expiresAt==null?null:java.sql.Timestamp.from(d.expiresAt),d.memberLimit,d.quota,d.concurrency,id);
+    }
+    private int activeMembers(String id) {
+        return s.db.queryForObject("select count(*) from membership where tenant=? and active",Integer.class,id);
+    }
+    void checkSeat(String id) {
+        if (activeMembers(id)>=(int)s.one("select member_limit from workspace where id=?",id).get("member_limit"))
+            throw conflict("企业启用账号数已达上限");
+    }
+    @PostMapping("/api/w/{tenant}/members") void invite(@PathVariable String tenant,Principal user,@Valid @RequestBody Member member) {
+        s.member(tenant,user.getName(),"members",true,() -> {
+            s.lockWorkspace(tenant);
+            if (!"ADMIN".equals(s.one("select role from membership where tenant=? and login=?",tenant,user.getName()).get("role")))
+                throw s.denied(tenant,user.getName(),"members","只有企业管理员可添加成员");
+            addMember(tenant,member);
+            s.record(tenant,user.getName(),member.login,"添加企业成员 "+member.role); return null;
+        });
+    }
+    record Shop(@NotNull @Pattern(regexp="[a-z0-9_-]{2,40}") String id,@NotBlank @Size(max=80) String name,
+                @NotNull @Pattern(regexp="[A-Z]{2}") String market,@NotBlank String timeZone) {}
+    record Shops(@NotNull @Size(max=1000) Set<@NotBlank String> shops) {}
+    private void admin(String tenant,String actor) {
+        s.lockWorkspace(tenant);
+        if (!"ADMIN".equals(s.one("select role from membership where tenant=? and login=?",tenant,actor).get("role")))
+            throw s.denied(tenant,actor,"shops","只有企业管理员可管理店铺范围");
+    }
+    @PostMapping("/api/w/{tenant}/shops") void addShop(@PathVariable String tenant,Principal user,@Valid @RequestBody Shop shop) {
+        s.member(tenant,user.getName(),"shops",true,() -> {
+            admin(tenant,user.getName());
+            try { java.time.ZoneId.of(shop.timeZone); }
+            catch (java.time.DateTimeException e) { throw bad("无效的站点时区"); }
+            // Uploaded materials work in every shop. A browser source needs an explicit shop mapping.
+            if (s.insertOnce("insert into shop(tenant,id,name,market,time_zone,source_key) values (?,?,?,?,?,'')",
+                    tenant,shop.id,shop.name,shop.market,shop.timeZone)==0) throw conflict("店铺编号已存在");
+            s.record(tenant,user.getName(),shop.id,"添加店铺 "+shop.market); return null;
+        });
+    }
+    @GetMapping("/api/w/{tenant}/members/{login}/shops") Object shops(@PathVariable String tenant,@PathVariable String login,Principal user) {
+        return s.member(tenant,user.getName(),"shops",false,() -> {
+            admin(tenant,user.getName());
+            return s.db.queryForList("select shop_id from member_shop where tenant=? and login=? order by shop_id",String.class,tenant,login);
+        });
+    }
+    @PutMapping("/api/w/{tenant}/members/{login}/shops") void grants(@PathVariable String tenant,@PathVariable String login,Principal user,@Valid @RequestBody Shops grants) {
+        s.member(tenant,user.getName(),"shops",true,() -> {
+            admin(tenant,user.getName());
+            var member=s.one("select role from membership where tenant=? and login=?",tenant,login);
+            if ("ADMIN".equals(member.get("role"))) throw bad("企业管理员负责企业全部店铺");
+            for (String shop:grants.shops) s.one("select id from shop where tenant=? and id=?",tenant,shop);
+            s.db.update("delete from member_shop where tenant=? and login=?",tenant,login);
+            for (String shop:grants.shops) s.db.update("insert into member_shop values (?,?,?)",tenant,login,shop);
+            s.record(tenant,user.getName(),login,"更新可访问店铺 "+String.join(",",new TreeSet<>(grants.shops))); return null;
+        });
+    }
+    private void addMember(String tenant,Member member) {
+        checkSeat(tenant);
+        if (s.db.queryForList("select login from account where login=?",String.class,member.login).isEmpty()) {
+            if (member.password==null || member.password.length()<10) throw bad("新账号需要至少 10 位初始密码");
+            if (s.insertOnce("insert into account values (?,?,false)",member.login,encoder.encode(member.password))==0)
+                throw conflict("账号已由另一请求创建，请重新确认成员");
+        }
+        if (Boolean.TRUE.equals(s.one("select platform_admin from account where login=?",member.login).get("platform_admin")))
+            throw bad("平台账号不能兼任商家成员");
+        if (s.insertOnce("insert into membership(tenant,login,role) values (?,?,?)",tenant,member.login,member.role)==0)
+            throw conflict("账号已是该企业成员");
+        for (String shop:member.shopIds==null?Set.of("us"):member.shopIds) {
+            s.one("select id from shop where tenant=? and id=?",tenant,shop);
+            s.db.update("insert into member_shop values (?,?,?)",tenant,member.login,shop);
+        }
+    }
+}

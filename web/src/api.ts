@@ -1,0 +1,213 @@
+export interface Workspace {
+  id: string
+  name: string
+  role: string
+  capabilities: string
+  package_name: string
+}
+export interface Session {
+  login?: string
+  platform?: boolean
+  csrf: string
+  workspaces?: Workspace[]
+}
+export interface Shop {
+  id: string
+  name: string
+  market: string
+  source_key: string
+  time_zone: string
+  daily_owner: string | null
+  enabled: boolean
+}
+export interface Material {
+  id: string
+  kind: string
+  shop_id: string
+  filename: string
+  created_at: string
+  count: number
+}
+export interface Task {
+  id: string
+  goal: string
+  market: string
+  shop_id: string
+  status: string
+  message: string
+  created_at: string
+  wanted: number
+  owner_login: string
+}
+export interface Tracking {
+  currency: string
+  budget: number
+  spent: number | null
+  remaining: number | null
+  targetProfit: number
+  perUnitProfit: number | null
+  alerts: string[]
+}
+export interface Overview {
+  trialAlerts: {
+    id: string
+    product_id: string
+    sku: string
+    shop_id: string
+    owner_login: string
+    tracking: Tracking
+  }[]
+  shops: Shop[]
+  materials: Material[]
+  tasks: Task[]
+  usage: { quota: number; billed: number; reserved: number; concurrency: number }
+  resources: { kind: string; amount: number }[]
+}
+export interface Forecast {
+  currency: string
+  landedLow: number | null
+  landedHigh: number | null
+  profitLow: number | null
+  profitHigh: number | null
+  maxAd: number | null
+  breakEvenAd: number | null
+  missing: string[]
+}
+export interface Citation {
+  batch: string | null
+  line: number | null
+  source: string
+  collectedOn: string
+  sample: string
+  demand: string
+  competitor: string
+  complaint: string
+}
+export interface Item {
+  candidate: {
+    line: number
+    sku: string
+    name: string
+    spec: string
+    quote: Record<string, string>
+    forecast: Forecast
+    evidence: Citation[]
+  }
+  reason: string
+  quoteBatch: string
+  productId?: string
+}
+export interface Detail extends Task {
+  plan: string[]
+  quote_id: string | null
+  evidence_id: string | null
+  use_page: boolean
+  controller: string | null
+  report: { items: Item[]; gaps: string[]; method: string; version: string; generatedAt: string } | null
+  events: { seq: number; code: string; message: string; created_at: string }[]
+}
+export interface Metric {
+  currency: string
+  orders: number
+  sales: number
+  ads: number
+  profit: number
+  diagnosis: string
+  perUnitProfit?: number
+}
+export interface Draft {
+  title: string
+  description: string
+  checks: string
+}
+export interface Pricing {
+  inputs: { sourceTask: string; price: number; ad: number; target: number }
+  forecast: Forecast
+  quoteBatch: string
+  asOf: string
+}
+export interface Product {
+  shop_id: string
+  id: string
+  task_id: string
+  candidate: Item
+  draft: Draft | null
+  pricing: Pricing | null
+  reviews: {
+    id: string
+    scheduled?: boolean
+    start_on: string | null
+    checked_at: string | null
+    tracking?: Tracking
+    due_on: string
+    criteria: string
+    result: {
+      tracking?: Tracking
+      note: string
+      actual: Metric[]
+      prediction: Item
+      from: string
+      to: string
+    } | null
+  }[]
+}
+
+let csrf = ''
+export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  const headers: Record<string, string> = {}
+  let payload: BodyInit | undefined
+  if (body instanceof FormData || body instanceof URLSearchParams) payload = body
+  else if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    payload = JSON.stringify(body)
+  }
+  if (method !== 'GET') headers['X-CSRF-TOKEN'] = csrf
+  const response = await fetch(path, { method, body: payload, headers, signal, credentials: 'same-origin' })
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    if (response.status === 401 && path !== '/api/login') window.dispatchEvent(new Event('session-expired'))
+    throw new Error(
+      data.message ||
+        { 401: '账号或密码不正确', 403: '当前身份无操作权限', 400: '请检查表单填写的内容' }[
+          response.status
+        ] ||
+        '请求未完成，请重试',
+    )
+  }
+  const text = await response.text()
+  return (text ? JSON.parse(text) : undefined) as T
+}
+export async function session() {
+  const result = await api<Session>('/api/session')
+  csrf = result.csrf
+  return result
+}
+export const wsPath = (id: string) => '/api/w/' + encodeURIComponent(id)
+export const states: Record<string, string> = {
+  QUEUED: '待执行',
+  RUNNING: '执行中',
+  WAITING_INPUT: '待补资料',
+  WAITING_REVIEW: '待核对',
+  MANUAL: '接管中',
+  VERIFYING: '复核中',
+  PAUSED: '已暂停',
+  CANCELLED: '已停止',
+  DELIVERED: '已交付',
+  FAILED: '失败',
+}
+export const kindNames: Record<string, string> = {
+  QUOTE: '供应商报价',
+  EVIDENCE: '市场证据',
+  SALES: '经营报表',
+}
+export const time = (v: string) =>
+  new Date(v).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+export const money = (v: number | null, c: string) =>
+  v === null ? '待补' : new Intl.NumberFormat('zh-CN', { style: 'currency', currency: c }).format(v)
+export const today = () => new Date().toISOString().slice(0, 10)

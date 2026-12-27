@@ -1,0 +1,162 @@
+package cn.ecom.pilot;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import org.apache.commons.csv.*;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+import java.io.*;
+import java.math.BigDecimal;
+import java.nio.ByteBuffer;
+import java.nio.charset.*;
+import java.security.*;
+import java.time.*;
+import java.util.*;
+import static cn.ecom.pilot.Store.bad;
+
+@Service
+class Materials {
+    static final List<String> COST = List.of("price","purchase","freight_low","freight_high","fees","after_sale","ad","target","fx_rate");
+    static final List<String> ACTUAL = List.of("net_sales","product_cost","logistics","fees","ads","after_sale");
+    private static final Map<String,List<String>> HEADERS = Map.of(
+            "QUOTE",List.of("sku","name","spec","market","currency","purchase_currency","moq","valid_until"),
+            "EVIDENCE",List.of("sku","spec","market","source","collected_on","sample","demand","competitor","complaint"),
+            "SALES",List.of("order_id","sku","market","currency","order_date","revision_at","net_sales","product_cost","logistics","fees","ads","after_sale"));
+    private final Store s;
+    private final org.springframework.data.redis.core.StringRedisTemplate cache;
+    private final boolean cacheEnabled;
+    Materials(Store s,org.springframework.data.redis.core.StringRedisTemplate cache,
+              @org.springframework.beans.factory.annotation.Value("${ecom.material-cache:true}") boolean cacheEnabled) {
+        this.s=s; this.cache=cache; this.cacheEnabled=cacheEnabled;
+    }
+    Map<String,Object> upload(String tenant, String shop, String kind, MultipartFile file) {
+        if (!HEADERS.containsKey(kind)) throw bad("资料类型无效");
+        var store=s.one("select market,enabled from shop where tenant=? and id=?",tenant,shop);
+        if (!Boolean.TRUE.equals(store.get("enabled"))) throw bad("店铺已撤权");
+        String filename=Objects.toString(file.getOriginalFilename(),"报价.csv").replaceAll("[\\p{Cntrl}/\\\\]","_");
+        boolean excel=filename.toLowerCase(Locale.ROOT).endsWith(".xlsx");
+        if ((!excel && !filename.toLowerCase(Locale.ROOT).endsWith(".csv")) || filename.length()>180 || file.isEmpty() || file.getSize()>1048576)
+            throw bad("请上传不超过 1 MB 的 CSV 或 XLSX 文件");
+        try {
+            byte[] raw=file.getBytes();
+            String csv=excel?WorkbookInput.csv(raw):StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
+            String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw));
+            List<Map<String,String>> rows=parse(kind,csv,store.get("market").toString());
+            String id=Store.id();
+            s.lockWorkspace(tenant);
+            var prior=s.db.queryForList("select id from material where tenant=? and shop_id=? and kind=? and digest=?",
+                    String.class,tenant,shop,kind,digest);
+            if (!prior.isEmpty()) return Map.of("id",prior.getFirst(),"duplicate",true,"count",rows.size());
+            s.db.update("""
+                insert into material(tenant,id,shop_id,kind,filename,digest,raw_file,row_data,row_count)
+                values (?,?,?,?,?,?,?,?,?)
+                """,tenant,id,shop,kind,filename,digest,raw,s.encode(rows),rows.size());
+            if (kind.equals("SALES")) for (int i=0;i<rows.size();i++) saveOrder(tenant,shop,id,i+2,rows.get(i));
+            return Map.of("id",id,"duplicate",false,"count",rows.size());
+        } catch (CharacterCodingException e) { throw bad("CSV 编码须为 UTF-8"); }
+        catch (IOException e) { throw bad("无法读取资料文件"); }
+        catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+    }
+    static List<Map<String,String>> parse(String kind, String csv, String market) throws IOException {
+        var result=new ArrayList<Map<String,String>>();
+        var identities=new HashSet<List<String>>();
+        try (var p=CSVFormat.RFC4180.builder().setHeader().setSkipHeaderRecord(true).setTrim(true)
+                .setIgnoreEmptyLines(true).setDuplicateHeaderMode(DuplicateHeaderMode.DISALLOW).build()
+                .parse(new StringReader(csv.startsWith("\uFEFF") ? csv.substring(1) : csv))) {
+            if (!p.getHeaderNames().containsAll(HEADERS.get(kind))) throw bad("缺少必需列，格式请参照该类型的 CSV 样例");
+            for (CSVRecord rec:p) {
+                if (result.size()>=500 || !rec.isConsistent()) throw bad("最多支持 500 条记录，各行列数须与表头一致");
+                var row=rec.toMap();
+                try {
+                    if (row.size()>35 || row.values().stream().anyMatch(v -> v.length()>1200)) throw new IllegalArgumentException();
+                    if (row.get("sku").length()>160 || row.getOrDefault("spec","").length()>350 ||
+                        row.getOrDefault("order_id","").length()>160 || row.getOrDefault("line_id","").length()>160)
+                        throw new IllegalArgumentException();
+                    if (!market.equals(row.get("market"))) throw new IllegalArgumentException();
+                    for (String key:HEADERS.get(kind))
+                        if (row.get(key).isBlank() && !(kind.equals("EVIDENCE") && List.of("demand","complaint","competitor").contains(key)))
+                            throw new IllegalArgumentException();
+                    switch (kind) {
+                        case "QUOTE" -> {
+                            Currency.getInstance(row.get("currency")); Currency.getInstance(row.get("purchase_currency"));
+                            LocalDate.parse(row.get("valid_until")); positiveInt(row.get("moq"));
+                            for (String key:COST) if (!row.getOrDefault(key,"").isBlank()) decimal(row.get(key),false);
+                            if (!row.getOrDefault("fx_date","").isBlank()) LocalDate.parse(row.get("fx_date"));
+                            var low=row.getOrDefault("freight_low",""); var high=row.getOrDefault("freight_high","");
+                            if (!low.isBlank() && !high.isBlank() && new BigDecimal(high).compareTo(new BigDecimal(low))<0)
+                                throw new IllegalArgumentException();
+                            if (!identities.add(List.of(row.get("sku"),row.get("spec")))) throw bad("同一报价批次的 SKU 与规格须唯一");
+                        }
+                        case "EVIDENCE" -> { positiveInt(row.get("sample")); LocalDate.parse(row.get("collected_on")); }
+                        case "SALES" -> {
+                            Currency.getInstance(row.get("currency")); LocalDate.parse(row.get("order_date"));
+                            if (!row.getOrDefault("quantity","").isBlank()) positiveInt(row.get("quantity"));
+                            Instant revised=Instant.parse(row.get("revision_at"));
+                            if (revised.isAfter(Instant.now())) throw new IllegalArgumentException();
+                            for (String key:ACTUAL) decimal(row.get(key),key.equals("net_sales"));
+                        }
+                        default -> throw bad("资料类型无效");
+                    }
+                } catch (IllegalArgumentException | DateTimeException e) {
+                    throw bad("第 "+(rec.getRecordNumber()+1)+" 行的必填项、站点、日期、币种、样本数或金额无效");
+                }
+                result.add(row);
+            }
+        } catch (IllegalArgumentException | UncheckedIOException e) { throw bad("CSV 表头或引号格式无效"); }
+        if (result.isEmpty()) throw bad("文件中没有数据行");
+        return result;
+    }
+    private static void positiveInt(String value) {
+        int n=Integer.parseInt(value);
+        if (n<1 || n>10_000_000) throw new IllegalArgumentException();
+    }
+    private static void decimal(String value,boolean signed) {
+        BigDecimal d=new BigDecimal(value);
+        if ((!signed && d.signum()<0) || d.scale()<0 || d.scale()>6 || d.precision()-d.scale()>10)
+            throw new IllegalArgumentException();
+    }
+    private void saveOrder(String tenant,String shop,String batch,int line,Map<String,String> row) {
+        String body=s.encode(row);
+        String lineId=row.getOrDefault("line_id","").isBlank()?row.get("sku"):row.get("line_id");
+        var revision=java.sql.Timestamp.from(Instant.parse(row.get("revision_at")).truncatedTo(java.time.temporal.ChronoUnit.MICROS));
+        var prior=s.db.queryForList("""
+            select data from order_revision where tenant=? and shop_id=? and order_id=? and line_id=? and revision_at=?
+            """,String.class,tenant,shop,row.get("order_id"),lineId,revision);
+        if (!prior.isEmpty()) {
+            if (!row.equals(s.decode(prior.getFirst(),new TypeReference<Map<String,String>>(){})))
+                throw bad("订单 "+row.get("order_id")+" 的同一修订时间存在不同内容，请提供新的修订时间");
+            return;
+        }
+        String units=row.getOrDefault("quantity","");
+        s.db.update("""
+            insert into order_revision(tenant,shop_id,order_id,line_id,revision_at,material_id,line,data,business_date,
+            sku,currency,quantity,net_sales,product_cost,logistics,fees,ads,after_sale,spec)
+            values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,tenant,shop,row.get("order_id"),lineId,revision,batch,line,body,LocalDate.parse(row.get("order_date")),
+                row.get("sku"),row.get("currency"),units.isBlank()?null:Integer.valueOf(units),
+                new BigDecimal(row.get("net_sales")),new BigDecimal(row.get("product_cost")),new BigDecimal(row.get("logistics")),
+                new BigDecimal(row.get("fees")),new BigDecimal(row.get("ads")),new BigDecimal(row.get("after_sale")),row.getOrDefault("spec",""));
+    }
+    List<Map<String,String>> rows(String id,String kind,String shop) {
+        if (id==null) return List.of();
+        String tenant=s.tenant();
+        // Resolve immutable source and ownership in MySQL even on a cache hit.
+        s.one("select id from material where tenant=? and shop_id=? and kind=? and id=?",tenant,shop,kind,id);
+        String key="ecom:"+tenant+":material:"+shop+":"+kind+":"+id;
+        TypeReference<List<Map<String,String>>> type=new TypeReference<>(){};
+        if (cacheEnabled) {
+            try {
+                String cached=cache.opsForValue().get(key);
+                if (cached!=null) return s.decode(cached,type);
+            } catch (org.springframework.dao.DataAccessException | IllegalStateException ignored) { /* read through */ }
+        }
+        String body=(String)s.one("select row_data from material where tenant=? and id=?",tenant,id).get("row_data");
+        if (cacheEnabled) org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() {
+                        try { cache.opsForValue().set(key,body,Duration.ofMinutes(20)); }
+                        catch (org.springframework.dao.DataAccessException ignored) { /* MySQL remains authoritative */ }
+                    }
+                });
+        return s.decode(body,type);
+    }
+}

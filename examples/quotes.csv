@@ -1,0 +1,4 @@
+sku,name,spec,market,currency,purchase_currency,moq,valid_until,price,purchase,freight_low,freight_high,fees,after_sale,ad,target,fx_rate,fx_date
+TR-080,压缩收纳袋,6件套,US,USD,USD,100,2099-12-31,30,8,6,6,5,2,5,3,,
+TR-112,旅行洗漱包,双层,US,USD,USD,80,2099-12-31,25,7,4,5,4,2,4,2.5,,
+TR-126,行李保护套,24英寸,US,USD,USD,120,2099-12-31,20,6,,,3,2,3.4,2,,

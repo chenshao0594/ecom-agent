@@ -1,0 +1,55 @@
+package cn.ecom.pilot;
+
+import org.slf4j.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+import java.net.URI;
+import java.net.http.*;
+import java.time.Duration;
+
+@Component
+class Dispatch {
+    private static final Logger log=LoggerFactory.getLogger(Dispatch.class);
+    private final Store s;
+    private final Tasks tasks;
+    private final Operations operations;
+    private final String url,key;
+    private final HttpClient client=HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(2)).build();
+    Dispatch(Store s,Tasks tasks,Operations operations,@Value("${ecom.agent-url}") String url,@Value("${ecom.agent-key}") String key) {
+        this.s=s; this.tasks=tasks; this.operations=operations; this.url=url; this.key=key;
+    }
+    @Scheduled(fixedDelayString="${ecom.tick-ms:1200}",initialDelayString="${ecom.initial-delay-ms:1000}")
+    void tick() {
+        for (String tenant:s.db.queryForList("select id from workspace",String.class)) {
+            try {
+                Tasks.Job job=tasks.claim(tenant);
+                if (job!=null) send(job);
+                operations.due(tenant);
+            } catch (RuntimeException failure) {
+                log.warn("企业 {} 本轮调度未完成，等待下次检查（{}）",tenant,failure.getClass().getSimpleName());
+            }
+        }
+    }
+    private void send(Tasks.Job job) {
+        try {
+            var req=request("/runs").header("Content-Type","application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(s.encode(job))).build();
+            int status=client.send(req,HttpResponse.BodyHandlers.discarding()).statusCode();
+            if (status/100==2) return;
+            log.warn("任务 {} 分配返回 HTTP {}",job.task(),status);
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
+        catch (java.io.IOException e) { log.warn("任务 {} 分配未收到确认",job.task()); }
+        try {
+            var response=client.send(request("/runs/"+job.run()).GET().build(),HttpResponse.BodyHandlers.discarding());
+            if (response.statusCode()==404) s.scoped(job.tenant(),() -> {
+                tasks.retry(job.tenant(),job.task(),job.run(),"Agent 未接收该批次，已安排重试"); return null;
+            });
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        catch (java.io.IOException e) { log.warn("任务 {} 等待批次到期后恢复",job.task()); }
+    }
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create(url+path)).timeout(Duration.ofSeconds(4)).header("Authorization","Bearer "+key);
+    }
+}

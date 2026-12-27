@@ -1,0 +1,213 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="908" viewBox="0 0 1320 908">
+  <title>Ecom Agent 六层架构与三个后端服务</title>
+  <desc>Java 负责接入治理、电商业务和平台连接。Python Agent 通过授权接口调用 Java，并向独立的 Python 浏览器执行器委派网页操作。数据支撑层独立于外部系统，只有 Java 服务可直接读写业务库。</desc>
+  <rect x="0" y="0" width="1320" height="908" fill="#ffffff"/>
+  <g font-family="Noto Sans SC, PingFang SC, Microsoft YaHei, sans-serif">
+    <g fill="#63748C" font-weight="600" font-size="18">
+      <text x="23" y="39">L01</text>
+      <text x="23" y="181">L02</text>
+      <text x="23" y="342">L03</text>
+      <text x="23" y="504">L04</text>
+      <text x="23" y="648">L05</text>
+      <text x="23" y="814">L06</text>
+    </g>
+    <g fill="#152840" font-weight="700" font-size="24">
+      <text x="22" y="72">用户交互层</text>
+      <text x="22" y="214">接入与治理层</text>
+      <text x="22" y="375">应用服务层</text>
+      <text x="22" y="537">工具执行层</text>
+      <text x="22" y="681">外部系统层</text>
+      <text x="22" y="847">数据支撑层</text>
+    </g>
+    <g fill="#50617A" font-size="20">
+      <text x="23" y="101">Vue 3</text>
+      <text x="23" y="243">Spring Boot</text>
+      <text x="23" y="405">三个独立服务</text>
+      <text x="23" y="566">按任务选用</text>
+      <text x="23" y="710">按权限访问</text>
+      <text x="23" y="876">独立支撑服务</text>
+    </g>
+
+    <g fill="#F6F8FB" stroke="#C3CFDF" stroke-width="1.8">
+      <rect x="202" y="16" width="304" height="95" rx="16"/>
+      <rect x="596" y="16" width="304" height="95" rx="16"/>
+      <rect x="990" y="16" width="304" height="95" rx="16"/>
+    </g>
+    <g fill="none" stroke="#536985" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="222" y="45" width="39" height="29" rx="3"/>
+      <path d="M222 53H261 M233 53V74 M241 75V82 M233 82H250 M240 60H253 M240 66H248"/>
+      <path d="M618 50H656 M618 64H656 M618 78H656"/>
+      <circle cx="629" cy="50" r="4.5" fill="#E6EFFB"/>
+      <circle cx="646" cy="64" r="4.5" fill="#E6EFFB"/>
+      <circle cx="634" cy="78" r="4.5" fill="#E6EFFB"/>
+      <rect x="1009" y="45" width="41" height="31" rx="4"/>
+      <path d="M1009 54H1050 M1015 50H1017 M1022 50H1024"/>
+      <path d="M1026 60L1034 85L1039 75L1049 72Z" fill="#DBE6F4"/>
+    </g>
+    <g font-size="24" font-weight="700" fill="#1E3048">
+      <text x="279" y="56">企业工作台</text>
+      <text x="673" y="56">平台管理端</text>
+      <text x="1067" y="56">执行现场</text>
+    </g>
+    <g font-size="20" fill="#475A73">
+      <text x="279" y="87">店铺经营 · 发起任务</text>
+      <text x="673" y="87">租户 · 套餐 · 运营</text>
+      <text x="1067" y="87">实时画面 · 人工接管</text>
+    </g>
+    <g fill="none" stroke="#607796" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M354 118V151 M347 143L354 151L361 143"/>
+      <path d="M748 118V151 M741 143L748 151L755 143"/>
+      <path d="M1142 118V151 M1135 143L1142 151L1149 143"/>
+    </g>
+    <g font-size="18" fill="#475A73">
+      <text x="371" y="141">REST / SSE</text>
+      <text x="765" y="141">管理 API</text>
+      <text x="1159" y="141">接管申请</text>
+    </g>
+
+    <rect x="202" y="158" width="1092" height="98" rx="16" fill="#EDF5FF" stroke="#8EB8EC" stroke-width="2"/>
+    <path d="M551 175V239 M945 175V239" fill="none" stroke="#B5D1F1" stroke-width="2"/>
+    <g fill="none" stroke="#2867B5" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M241 184Q250 191 260 192V206Q260 222 241 230Q222 222 222 206V192Q233 191 241 184Z" fill="#D6E8FF"/>
+      <path d="M232 207L239 214L251 200"/>
+      <circle cx="637" cy="207" r="19"/>
+      <path d="M637 195V207L647 213 M630 183H644"/>
+      <rect x="1014" y="187" width="32" height="41" rx="4"/>
+      <rect x="1022" y="183" width="16" height="8" rx="2" fill="#D6E8FF"/>
+      <path d="M1021 202H1039 M1021 210H1039 M1021 218H1030"/>
+    </g>
+    <g font-size="24" font-weight="700" fill="#174E92">
+      <text x="279" y="200">身份与租户</text>
+      <text x="673" y="200">任务与用量</text>
+      <text x="1067" y="200">授权与审计</text>
+    </g>
+    <g font-size="20" fill="#335376">
+      <text x="279" y="231">成员角色 · 店铺权限</text>
+      <text x="673" y="231">持久化调度 · 额度计费</text>
+      <text x="1067" y="231">操作审批 · 会话授权</text>
+    </g>
+
+    <g fill="none" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M354 263V295 M347 287L354 295L361 287" stroke="#2867B5"/>
+      <path d="M748 263V295 M741 287L748 295L755 287" stroke="#B55A10"/>
+      <path d="M1142 263V295 M1135 287L1142 295L1149 287" stroke="#0D8278"/>
+    </g>
+    <g font-size="18" fill="#415671">
+      <text x="371" y="286">业务请求</text>
+      <text x="765" y="286">任务分配</text>
+      <text x="1159" y="286">会话授权</text>
+    </g>
+    <rect x="202" y="302" width="304" height="132" rx="16" fill="#E4F0FF" stroke="#4685D3" stroke-width="2.5"/>
+    <rect x="596" y="302" width="304" height="132" rx="16" fill="#FFF0DF" stroke="#DB883C" stroke-width="2.5"/>
+    <rect x="990" y="302" width="304" height="132" rx="16" fill="#DCF6F0" stroke="#26A093" stroke-width="2.5"/>
+    <g font-size="21" font-weight="700">
+      <text x="222" y="334" fill="#174E92">ecom-server</text>
+      <text x="452" y="334" fill="#174E92" text-anchor="middle">Java</text>
+      <text x="616" y="334" fill="#9B4808">ecom-agent</text>
+      <text x="843" y="334" fill="#9B4808" text-anchor="middle">Python</text>
+      <text x="1010" y="334" fill="#06675E">ecom-computer</text>
+      <text x="1235" y="334" fill="#06675E" text-anchor="middle">Python</text>
+    </g>
+    <g font-size="26" font-weight="700" fill="#182C43">
+      <text x="222" y="376">电商业务</text>
+      <text x="616" y="376">智能编排</text>
+      <text x="1010" y="376">Computer Use</text>
+    </g>
+    <g font-size="20" fill="#304B63">
+      <text x="222" y="411">商品 · 库存 · 利润核算</text>
+      <text x="616" y="411">任务规划 · 记忆检索</text>
+      <text x="1010" y="411">隔离会话 · 浏览器控制</text>
+    </g>
+    <g stroke-width="2.6" fill="none" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M586 377H516 M526 369L516 377L526 385" stroke="#2867B5"/>
+      <path d="M910 377H980 M970 369L980 377L970 385" stroke="#0D8278"/>
+      <path d="M354 441V475 M347 467L354 475L361 467" stroke="#2867B5"/>
+      <path d="M748 441V475 M741 467L748 475L755 467" stroke="#B55A10"/>
+      <path d="M1142 441V475 M1135 467L1142 475L1149 467" stroke="#0D8278"/>
+    </g>
+    <g font-size="18" fill="#415671">
+      <text x="551" y="364" text-anchor="middle">业务调用</text>
+      <text x="945" y="364" text-anchor="middle">委派</text>
+      <text x="371" y="465">平台接口</text>
+      <text x="765" y="465">模型请求</text>
+      <text x="1159" y="465">动作校验</text>
+    </g>
+
+    <rect x="202" y="482" width="304" height="97" rx="16" fill="#EDF5FF" stroke="#8EB8EC" stroke-width="2"/>
+    <rect x="596" y="482" width="304" height="97" rx="16" fill="#FFF6EB" stroke="#EBB374" stroke-width="2"/>
+    <rect x="990" y="482" width="304" height="97" rx="16" fill="#E9F9F6" stroke="#7DC6BB" stroke-width="2"/>
+    <g fill="none" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M232 519L220 531L232 543 M251 519L263 531L251 543 M246 513L237 549" stroke="#2867B5"/>
+      <path d="M616 523L637 513L658 523L637 533Z M616 531L637 541L658 531 M616 539L637 549L658 539" stroke="#B55A10"/>
+      <path d="M1008 531Q1030 502 1052 531Q1030 560 1008 531Z" stroke="#0D8278" fill="#D2F1E8"/>
+      <circle cx="1030" cy="531" r="7" stroke="#0D8278"/>
+    </g>
+    <g font-size="24" font-weight="700">
+      <text x="279" y="523" fill="#174E92">业务连接器</text>
+      <text x="673" y="523" fill="#9B4808">模型适配器</text>
+      <text x="1067" y="523" fill="#06675E">隔离浏览器</text>
+    </g>
+    <g font-size="20" fill="#344F68">
+      <text x="279" y="554">平台 API · ERP 接口</text>
+      <text x="673" y="554">原生 SDK · 工具调用</text>
+      <text x="1067" y="554">Playwright · 视觉操作</text>
+    </g>
+    <g stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M354 586V619 M347 611L354 619L361 611" stroke="#2867B5"/>
+      <path d="M748 586V619 M741 611L748 619L755 611" stroke="#B55A10"/>
+      <path d="M1142 586V619 M1135 611L1142 619L1149 611" stroke="#0D8278"/>
+    </g>
+    <g font-size="18" fill="#415671">
+      <text x="371" y="609">授权同步</text>
+      <text x="765" y="609">推理</text>
+      <text x="1159" y="609">页面操作</text>
+    </g>
+
+    <g fill="#FAFBFD" stroke="#C3CFDF" stroke-width="1.8">
+      <rect x="202" y="626" width="304" height="96" rx="16"/>
+      <rect x="596" y="626" width="304" height="96" rx="16"/>
+      <rect x="990" y="626" width="304" height="96" rx="16"/>
+    </g>
+    <g fill="none" stroke="#536985" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M231 687C215 687 217 666 230 667C234 650 256 654 256 671C269 674 264 687 255 687Z" fill="#E8EEF5"/>
+      <path d="M633 654Q635 671 651 674Q635 676 633 693Q630 676 615 674Q630 671 633 654Z M653 652Q654 658 660 659Q654 660 653 667Q652 660 646 659Q652 658 653 652Z" fill="#E8EEF5"/>
+      <circle cx="1030" cy="674" r="20"/>
+      <ellipse cx="1030" cy="674" rx="9" ry="20"/>
+      <path d="M1010 674H1050 M1014 663Q1030 669 1046 663 M1014 685Q1030 679 1046 685"/>
+    </g>
+    <g font-size="24" font-weight="700" fill="#1E3048">
+      <text x="279" y="667">电商平台与 ERP</text>
+      <text x="673" y="667">大模型服务</text>
+      <text x="1067" y="667">店铺与供应商网站</text>
+    </g>
+    <g font-size="20" fill="#475A73">
+      <text x="279" y="698">订单 · 费用 · 物流</text>
+      <text x="673" y="698">文本推理 · 图像理解</text>
+      <text x="1067" y="698">授权页面 · 报表下载</text>
+    </g>
+
+    <path d="M22 755H1294" fill="none" stroke="#95A6BA" stroke-width="2" stroke-dasharray="9 7"/>
+    <rect x="202" y="787" width="1092" height="105" rx="16" fill="#F2F5F9" stroke="#C3CFDF" stroke-width="1.8"/>
+    <rect x="202" y="787" width="349" height="105" rx="16" fill="#EDF5FF" stroke="#8EB8EC" stroke-width="2"/>
+    <path d="M945 806V872" fill="none" stroke="#C3CFDF" stroke-width="2"/>
+    <g stroke-width="2.6" fill="none" stroke-linejoin="round" stroke-linecap="round">
+      <path d="M224 825V854Q241 866 258 854V825 M224 835Q241 847 258 835 M224 845Q241 857 258 845" stroke="#2867B5"/>
+      <ellipse cx="241" cy="825" rx="17" ry="6" fill="#CEE4FF" stroke="#2867B5"/>
+      <path d="M617 855V824H632L638 830H656V855Z" stroke="#536985"/>
+      <path d="M617 835H660L656 855H617Z" stroke="#536985" fill="#DDE8F4"/>
+      <circle cx="1021" cy="831" r="11" stroke="#536985" fill="#DDE8F4"/>
+      <circle cx="1019" cy="829" r="3" stroke="#536985"/>
+      <path d="M1031 835L1050 854L1045 859L1039 853L1035 857L1030 852L1034 848L1026 840" stroke="#536985"/>
+    </g>
+    <g font-size="24" font-weight="700" fill="#1E3048">
+      <text x="279" y="833" fill="#174E92">MySQL · Redis</text>
+      <text x="673" y="833">对象存储（规划）</text>
+      <text x="1067" y="833">密钥管理（规划）</text>
+    </g>
+    <g font-size="20" fill="#475A73">
+      <text x="279" y="864" fill="#174E92">业务库仅限 Java 读写</text>
+      <text x="673" y="864">企业文件 · 任务产物</text>
+      <text x="1067" y="864">平台凭证 · 会话密钥</text>
+    </g>
+  </g>
+</svg>

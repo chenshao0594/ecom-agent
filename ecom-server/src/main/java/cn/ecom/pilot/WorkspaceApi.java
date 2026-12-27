@@ -1,0 +1,171 @@
+package cn.ecom.pilot;
+
+import jakarta.servlet.http.HttpSession;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.http.*;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import java.nio.charset.StandardCharsets;
+import java.security.Principal;
+import java.time.*;
+import java.util.*;
+
+@RestController
+@RequestMapping("/api/w/{tenant}")
+class WorkspaceApi {
+    private final Store s;
+    private final Tasks tasks;
+    private final Materials materials;
+    private final Operations ops;
+    private final Workers workers;
+    private final Tenancy tenancy;
+    WorkspaceApi(Store s,Tasks tasks,Materials materials,Operations ops,Workers workers,Tenancy tenancy) {
+        this.s=s; this.tasks=tasks; this.materials=materials; this.ops=ops; this.workers=workers; this.tenancy=tenancy;
+    }
+    @GetMapping("/overview") Object overview(@PathVariable String tenant,Principal user) {
+        String actor=user.getName();
+        return s.member(tenant,actor,"overview",false,() -> Map.of(
+                "shops",s.db.queryForList("select id,name,market,source_key,enabled,time_zone,daily_owner from shop where tenant=? and id in ("
+                        +Store.VISIBLE_SHOPS+") order by id",tenant,tenant,actor),
+                "usage",s.one("""
+                    select w.quota,w.concurrency,coalesce(sum(t.reserved),0) as reserved,coalesce(sum(t.billed),0) as billed
+                    from workspace w left join task t on t.tenant=w.id where w.id=? group by w.id,w.quota,w.concurrency""",tenant),
+                "resources",s.db.queryForList("select u.kind,sum(u.amount) as amount from usage_event u join task t on t.tenant=u.tenant "
+                        +"and t.id=u.task_id where u.tenant=? and t.shop_id in ("+Store.VISIBLE_SHOPS+") group by u.kind",tenant,tenant,actor),
+                "trialAlerts",s.entitled(tenant,"research") && s.entitled(tenant,"diagnosis")?s.db.queryForList(
+                        "select r.id,r.product_id,r.owner_login,r.checked_at,r.tracking,p.sku,p.shop_id from review r join product p "
+                        +"on p.tenant=r.tenant and p.id=r.product_id where r.tenant=? and r.alerting and p.shop_id in ("
+                        +Store.VISIBLE_SHOPS+") order by r.checked_at desc limit 50",tenant,tenant,actor).stream().map(row -> {
+                            row.put("tracking",s.decode(row.get("tracking"),new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){}));
+                            return row;
+                        }).toList():List.of(),
+                "materials",s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count from material where tenant=? and shop_id in ("
+                        +Store.VISIBLE_SHOPS+") and ((kind='SALES' and ?) or (kind<>'SALES' and ?)) order by created_at desc",
+                        tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research")),
+                "tasks",s.entitled(tenant,"research")?s.db.queryForList("select "+Tasks.SUMMARY+" from task where tenant=? and shop_id in ("
+                        +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of()));
+    }
+    private void checkTask(String tenant,String actor,String id) {
+        var t=s.one("select shop_id from task where tenant=? and id=?",tenant,id);
+        s.checkShop(actor,(String)t.get("shop_id"));
+    }
+    @PostMapping("/materials") Object upload(@PathVariable String tenant,Principal user,@RequestParam String kind,
+                                             @RequestParam String shop,@RequestParam MultipartFile file) {
+        return s.feature(tenant,user.getName(),"materials",true,kind.equals("SALES")?"diagnosis":"research",() -> { s.checkShop(user.getName(),shop); return materials.upload(tenant,shop,kind,file); });
+    }
+    @GetMapping("/materials/{id}/file") ResponseEntity<byte[]> download(@PathVariable String tenant,Principal user,@PathVariable String id) {
+        return s.member(tenant,user.getName(),id,false,() -> {
+            var row=s.one("select filename,kind,raw_file,shop_id from material where tenant=? and id=?",tenant,id);
+            s.checkShop(user.getName(),(String)row.get("shop_id"));
+            s.require(tenant,user.getName(),"SALES".equals(row.get("kind"))?"diagnosis":"research");
+            return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).cacheControl(CacheControl.noStore())
+                    .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename((String)row.get("filename"),StandardCharsets.UTF_8).build().toString())
+                    .body((byte[])row.get("raw_file"));
+        });
+    }
+    @PostMapping("/tasks") Object create(@PathVariable String tenant,Principal user,@Valid @RequestBody Tasks.Request request) {
+        return s.feature(tenant,user.getName(),"tasks",true,"research",() -> {
+            if (request.usePage()) s.require(tenant,user.getName(),"browser");
+            return tasks.create(tenant,user.getName(),request);
+        });
+    }
+    @GetMapping("/tasks/{id}") Object snapshot(@PathVariable String tenant,Principal user,@PathVariable String id) {
+        return s.feature(tenant,user.getName(),id,false,"research",() -> { checkTask(tenant,user.getName(),id); return tasks.snapshot(id); });
+    }
+    @PostMapping("/tasks/{id}/{action}") Object action(@PathVariable String tenant,Principal user,@PathVariable String id,
+                                                       @PathVariable String action,@RequestBody(required=false) Tasks.Inputs inputs) {
+        return s.feature(tenant,user.getName(),id,true,"research",() -> { checkTask(tenant,user.getName(),id); return tasks.action(tenant,id,action,user.getName(),inputs); });
+    }
+    @PostMapping("/tasks/{id}/browser-ticket") Object ticket(@PathVariable String tenant,Principal user,@PathVariable String id,
+                                                             @RequestParam(defaultValue="false") boolean control) {
+        return s.member(tenant,user.getName(),id,control,() -> workers.issue(tenant,id,user.getName(),control));
+    }
+    @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
+    SseEmitter events(@PathVariable String tenant,Principal user,HttpSession session,@PathVariable String id,
+                      @RequestHeader(value="Last-Event-ID",required=false) Long last,@RequestParam(defaultValue="0") long after) {
+        String actor=user.getName();
+        s.feature(tenant,actor,id,false,"research",() -> { checkTask(tenant,actor,id); return null; });
+        var stream=new SseEmitter(30000L);
+        Thread.startVirtualThread(() -> {
+            long cursor=Math.max(after,last==null?0:last);
+            try {
+                for (int poll=0;poll<24;poll++) {
+                    session.getCreationTime();
+                    final long offset=cursor;
+                    var rows=s.feature(tenant,actor,id,false,"research",() -> { checkTask(tenant,actor,id); return s.db.queryForList("""
+                        select seq,code,message from task_event where tenant=? and task_id=? and seq>? order by seq limit 100
+                        """,tenant,id,offset); });
+                    if (rows.isEmpty() && poll%8==0) stream.send(SseEmitter.event().comment("heartbeat"));
+                    for (var row:rows) {
+                        cursor=((Number)row.get("seq")).longValue();
+                        stream.send(SseEmitter.event().id(Long.toString(cursor)).reconnectTime(1200).data(row));
+                    }
+                    Thread.sleep(900);
+                }
+                stream.complete();
+            } catch (Exception e) { stream.complete(); }
+        });
+        return stream;
+    }
+    @GetMapping("/products") Object products(@PathVariable String tenant,Principal user) {
+        return s.feature(tenant,user.getName(),"products",false,"research",() -> ops.products(user.getName()));
+    }
+    @PutMapping("/products/{id}/draft") void draft(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Operations.Draft draft) {
+        s.feature(tenant,user.getName(),id,true,"research",() -> { ops.draft(user.getName(),id,draft); return null; });
+    }
+    @RequestMapping(value="/products/{id}/pricing",method={RequestMethod.POST,RequestMethod.PUT})
+    Object price(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Operations.Price input,
+                 jakarta.servlet.http.HttpServletRequest request) {
+        boolean save="PUT".equals(request.getMethod());
+        return s.feature(tenant,user.getName(),id,save,"research",() -> ops.price(user.getName(),id,input,save));
+    }
+    @PostMapping("/products/{id}/reviews") void review(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Operations.Review review) {
+        s.feature(tenant,user.getName(),id,true,"research",() -> {
+            s.require(tenant,user.getName(),"diagnosis"); ops.review(tenant,id,user.getName(),review); return null;
+        });
+    }
+    @GetMapping("/diagnosis") Object diagnosis(@PathVariable String tenant,Principal user,@RequestParam String shop,
+                                              @RequestParam LocalDate from,@RequestParam LocalDate to,@RequestParam(required=false) Instant asOf) {
+        return s.feature(tenant,user.getName(),"diagnosis",false,"diagnosis",() -> { s.checkShop(user.getName(),shop); return ops.metrics(shop,"",asOf==null?Instant.now():asOf,from,to); });
+    }
+    record Access(boolean enabled) {}
+    @GetMapping("/shops/{shop}/daily") Object daily(@PathVariable String tenant,Principal user,@PathVariable String shop) {
+        return s.feature(tenant,user.getName(),shop,false,"diagnosis",() -> {
+            s.checkShop(user.getName(),shop);
+            var rows=s.db.queryForList("select business_date,known_at,metrics from daily_report where tenant=? and shop_id=? order by business_date desc limit 14",tenant,shop);
+            for (var row:rows) row.put("metrics",s.decode(row.get("metrics"),new com.fasterxml.jackson.core.type.TypeReference<List<Map<String,Object>>>(){}));
+            return rows;
+        });
+    }
+    @GetMapping("/members") Object members(@PathVariable String tenant,Principal user) {
+        return s.member(tenant,user.getName(),"members",false,() -> s.db.queryForList(
+                "select login,role,active from membership where tenant=? order by login",tenant));
+    }
+    @PutMapping("/access/{resource}/{id}") void access(@PathVariable String tenant,Principal user,@PathVariable String resource,
+                                                       @PathVariable String id,@RequestBody Access body) {
+        s.member(tenant,user.getName(),id,true,() -> {
+            s.lockWorkspace(tenant);
+            if (!"ADMIN".equals(s.one("select role from membership where tenant=? and login=?",tenant,user.getName()).get("role")))
+                throw s.denied(tenant,user.getName(),id,"只有企业管理员可变更授权");
+            int count=switch(resource) {
+                case "shops" -> s.db.update("update shop set enabled=? where tenant=? and id=?",body.enabled,tenant,id);
+                case "daily" -> {
+                    s.require(tenant,user.getName(),"diagnosis");
+                    yield s.db.update("update shop set daily_owner=? where tenant=? and id=?",body.enabled?user.getName():null,tenant,id);
+                }
+                case "members" -> {
+                    if (user.getName().equals(id)) throw Store.bad("不能停用自己的管理员身份");
+                    if (body.enabled && !Boolean.TRUE.equals(s.one("select active from membership where tenant=? and login=?",tenant,id).get("active")))
+                        tenancy.checkSeat(tenant);
+                    yield s.db.update("update membership set active=? where tenant=? and login=?",body.enabled,tenant,id);
+                }
+                default -> throw Store.bad("无效的授权资源");
+            };
+            if (count==0) throw Store.bad("授权资源不存在");
+            s.record(tenant,user.getName(),resource+"/"+id,body.enabled?"启用授权":"停用授权");
+            return null;
+        });
+    }
+}
