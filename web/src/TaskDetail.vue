@@ -240,6 +240,16 @@ function scroll(direction: string) {
         <small>{{ task.report.items.length }} 款候选 · {{ task.report.version }}</small>
       </div>
       <small>分析方法 · {{ task.report.method }}</small>
+      <div v-if="task.strategy_snapshot" class="inputs">
+        <strong>店铺选品策略 · 第 {{ task.strategy_snapshot.revision }} 版</strong>
+        <p>{{ task.strategy_snapshot.positioning }}</p>
+        <small>
+          排除词 {{ task.strategy_snapshot.exclusions || '无' }} · 起订上限
+          {{ task.strategy_snapshot.maxMoq ?? '不限' }} · 保守利润率下限
+          {{ task.strategy_snapshot.marginFloor == null ? '不限' : task.strategy_snapshot.marginFloor + '%' }}
+          · 首批限额 {{ task.strategy_snapshot.capital ?? '不限' }} {{ task.strategy_snapshot.currency }}
+        </small>
+      </div>
       <div v-for="item in task.report.items" :key="item.candidate.line" class="report-item">
         <Candidate :item="item" :base="base" />
         <button class="link" @click="emit('go', 'products', item.productId)">打开商品档案 →</button>

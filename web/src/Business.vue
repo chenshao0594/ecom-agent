@@ -13,11 +13,13 @@ import {
   type Workspace,
 } from './api'
 import { samples, sampleFile, upload } from './samples'
+import stockPlan from '../../examples/tiktok-stock-plan.csv?raw'
 import ShopSync from './ShopSync.vue'
 import MerchantActions from './MerchantActions.vue'
 import Products from './Products.vue'
 import DailyBrief from './DailyBrief.vue'
 import Performance from './Performance.vue'
+import ShopStrategy from './ShopStrategy.vue'
 const p = defineProps<{
   page: string
   id: string
@@ -31,7 +33,7 @@ const emit = defineEmits<{ changed: []; go: [page: string, id?: string] }>()
 const caps = p.org.capabilities.split(','),
   kinds = Object.keys(kindNames).filter((k) =>
     caps.includes(
-      ['SALES', 'OBSERVATION', 'ORDER_BOOK', 'STOCK_BOOK', 'PERFORMANCE'].includes(k)
+      ['SALES', 'OBSERVATION', 'ORDER_BOOK', 'STOCK_BOOK', 'SETTLEMENT_BOOK', 'PERFORMANCE'].includes(k)
         ? 'diagnosis'
         : 'research',
     ),
@@ -227,6 +229,22 @@ onMounted(() => {
           导入该类型合成样例
         </button>
       </div>
+      <p v-if="kind === 'OBSERVATION'">
+        <a
+          :href="'data:text/csv;charset=utf-8,' + encodeURIComponent(stockPlan)"
+          download="TikTok-单仓补货测算.csv"
+        >
+          下载 TikTok 单仓补货样例
+        </a>
+        · 填写实际平台店铺、模式、SKU 与仓库，销量和补货周期须与该仓口径一致。可另填在途和加急方案。
+      </p>
+      <p v-if="kind === 'SETTLEMENT_BOOK'">
+        按下单经营日合并每个订单。成本仅填平台净额外的货品、物流、广告和售后费用，四项留空时不估算贡献。
+      </p>
+      <p v-if="kind === 'PERFORMANCE'">
+        店铺费用组填写未分摊到订单的广告费和固定经营费用，确认为零请填
+        0。每天一行完整修订，同期订单已计的费用无需再填。
+      </p>
     </section>
     <section class="panel">
       <div class="section-head">
@@ -293,6 +311,16 @@ onMounted(() => {
             <b>{{ money(m.ads, m.currency) }}</b>
           </div>
         </div>
+        <p v-if="m.operatingProfit != null">
+          已计入未分摊广告费 {{ money(m.unallocatedAds ?? null, m.currency) }} · 固定经营费用
+          {{ money(m.fixedExpenses ?? null, m.currency) }} · 经营利润
+          <strong>{{ money(m.operatingProfit, m.currency) }}</strong>
+        </p>
+        <p v-else>
+          仅计订单已分摊费用，经营利润待补齐{{
+            m.expenseMissingDays ? m.expenseMissingDays + ' 天' : ''
+          }}店铺费用。
+        </p>
         <p>{{ m.diagnosis }}</p>
       </div>
       <p class="empty" v-if="!metrics.length">此期间暂无订单数据。可在企业资料导入经营报表。</p>
@@ -384,6 +412,12 @@ onMounted(() => {
         </form>
       </details>
     </section>
+    <ShopStrategy
+      v-if="caps.includes('research')"
+      :base="base"
+      :shop="shop.id"
+      :admin="org.role === 'ADMIN' && shop.enabled"
+    />
     <section class="panel">
       <h2>
         <Users :size="18" />

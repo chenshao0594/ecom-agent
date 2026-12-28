@@ -5,6 +5,9 @@ import Candidate from './Candidate.vue'
 import Investment from './Investment.vue'
 import ListingPanel from './ListingPanel.vue'
 import TrialSummary from './TrialSummary.vue'
+import ProductStage from './ProductStage.vue'
+import AdExperiments from './AdExperiments.vue'
+import { stages } from './api'
 import { api, money, shopDay, today, type Product, type Pricing, type Shop, type Workspace } from './api'
 const p = defineProps<{ base: string; id: string; shop: Shop; org: Workspace }>()
 const emit = defineEmits<{ go: [page: string, id?: string] }>()
@@ -136,7 +139,7 @@ onMounted(() =>
           <a href="#" @click.prevent="emit('go', 'products', i.id)">{{ i.candidate.candidate.name }}</a>
           <small>{{ i.candidate.candidate.sku }} · {{ i.candidate.candidate.spec }}</small>
         </div>
-        <span class="tag">{{ i.draft ? '已有草案' : '选品期' }}</span>
+        <span class="tag">{{ stages[i.stages[0]?.stage] ?? (i.draft ? '已有草案' : '选品期') }}</span>
       </div>
       <p v-if="!items.some((i) => i.shop_id === shop.id)" class="empty">
         选品报告交付后，候选商品会出现在这里。
@@ -159,6 +162,22 @@ onMounted(() =>
       <button @click="emit('go', 'tasks', item.task_id)">查看来源报告</button>
     </div>
     <section class="panel"><Candidate :item="item.candidate" :base="base" /></section>
+    <ProductStage
+      :item="item"
+      :shop="shop"
+      :base="base"
+      :writable="shop.enabled && org.role !== 'VIEWER'"
+      @changed="load().catch((e) => (error = e.message))"
+    />
+    <AdExperiments
+      v-if="org.capabilities.split(',').includes('diagnosis')"
+      :key="item.id"
+      :item="item"
+      :shop="shop"
+      :base="base"
+      :org="org"
+      @apply="(id) => emit('go', 'actions', 'experiment-' + id)"
+    />
     <section class="panel">
       <div class="section-head">
         <h2>定价测算</h2>

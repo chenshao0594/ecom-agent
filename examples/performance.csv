@@ -1,3 +1,3 @@
-market,business_date,currency,revision_at,sessions,converting_sessions,cost_of_sales,opening_inventory_cost,closing_inventory_cost
-US,2026-10-20,USD,2026-10-22T08:00:00Z,100,12,100,1100,1100
-US,2026-10-21,USD,2026-10-22T08:00:00Z,200,16,200,1100,900
+market,business_date,currency,revision_at,sessions,converting_sessions,cost_of_sales,opening_inventory_cost,closing_inventory_cost,unallocated_ads,fixed_expenses
+US,2026-10-20,USD,2026-10-22T08:00:01Z,100,12,100,1100,1100,15,80
+US,2026-10-21,USD,2026-10-22T08:00:01Z,200,16,200,1100,900,20,80

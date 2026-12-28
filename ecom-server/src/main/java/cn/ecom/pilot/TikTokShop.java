@@ -156,6 +156,43 @@ class TikTokShop {
         return new Order(required(o,"id",80),updated,Instant.ofEpochSecond(created).atZone(zone).toLocalDate(),
                 required(o,"status",64),currency.isEmpty()?null:currency,amount,new ArrayList<>(lines.values()));
     }
+    record Settlement(String request,String currency,BigDecimal revenue,BigDecimal fees,BigDecimal shipping,
+                      BigDecimal net,List<String> statements) {}
+    Settlement settlement(Account a,String cipher,String order) {
+        if (!order.matches("[A-Za-z0-9_-]{1,80}")) throw invalid("平台订单号格式异常");
+        var reply=call(a,"/finance/202501/orders/"+order+"/statement_transactions",Map.of("shop_cipher",cipher),null);
+        return parseSettlement(order,reply);
+    }
+    static Settlement parseSettlement(String order,Reply reply) {
+        var data=reply.data;
+        if (!order.equals(data.path("order_id").asText())) throw invalid("平台结算响应订单不符");
+        var transactions=data.path("sku_transactions");
+        if (!transactions.isArray()) throw invalid("缺少 SKU 结算明细");
+        var statements=new TreeSet<String>();
+        for (var line:transactions) {
+            var id=line.path("statement_id").asText("");
+            if (id.length()>128) throw invalid("结算单号无效");
+            if (!id.isBlank()) statements.add(id);
+        }
+        // No posted transactions is different from a posted settlement of zero.
+        var currency=data.path("currency").asText("");
+        if (!currency.isEmpty()) try { Currency.getInstance(currency); }
+        catch (IllegalArgumentException ex) { throw invalid("结算币种无效"); }
+        var net=financeAmount(data,"settlement_amount");
+        var revenue=financeAmount(data,"revenue_amount");
+        var fees=financeAmount(data,"fee_and_tax_amount");
+        var shipping=financeAmount(data,"shipping_cost_amount");
+        if (transactions.isEmpty() && net==null && revenue==null && fees==null && shipping==null)
+            return new Settlement(reply.request,currency.isEmpty()?null:currency,null,null,null,null,List.of());
+        if (currency.isEmpty() || net==null || transactions.isEmpty()) throw invalid("平台结算资料不完整");
+        return new Settlement(reply.request,currency,revenue,fees,shipping,net,List.copyOf(statements));
+    }
+    private static BigDecimal financeAmount(JsonNode data,String field) {
+        if (!data.hasNonNull(field)) return null;
+        String value=data.get(field).asText();
+        if (!value.matches("-?[0-9]{1,16}(\\.[0-9]{1,6})?")) throw invalid("平台结算金额格式异常");
+        return new BigDecimal(value);
+    }
     Reply call(Account a,String path,Map<String,String> params,Object body) {
         var query=new TreeMap<>(params); query.put("app_key",a.appKey); query.put("timestamp",Long.toString(Instant.now().getEpochSecond()));
         String raw=body==null?"":encode(body);

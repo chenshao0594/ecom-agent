@@ -23,6 +23,143 @@ class PlatformSyncTest {
     @Autowired PlatformReconciliation recon;
     @Autowired Materials materials;
     @Autowired PlatformAutoCheck automatic;
+    @Autowired SellerSettlements finance;
+    @Autowired DailyBriefs briefs;
+
+    @Test void aPatrolReadsOnlyTheChosenWarehouseAndRefreshesWhenFactsChange() {
+        LocalDate yesterday=LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        var contents="business_date,sku,market,stock_mode,platform_shop_id,sku_id,warehouse_id,avg_daily_units,replenishment_days,rush_units,rush_days,rush_fee,unit_contribution,rush_currency\n"
+                +yesterday+",S-A,US,DEMO,seller-1,A,W1,20,16,80,10,180,4,USD";
+        book("OBSERVATION",contents);
+        java.util.function.Supplier<com.fasterxml.jackson.databind.JsonNode> read=()->s.scoped(tenant,()->{
+            briefs.generate("us",yesterday,tenant);
+            return s.json.valueToTree(briefs.read("us",yesterday));
+        });
+        assertThat(read.get().at("/0/payload/actions/0/finding").asText()).contains("未找到");
+        orderPage(null,null,List.of());
+        stockPage(List.of(stock("A","W1",240),stock("A","W2",600)));
+        finish(enqueue("snapshot1"));
+        var one=read.get();
+        assertThat(one.at("/0/payload/actions/0/finding").asText()).contains("80 件","140 USD","W1");
+        assertThat(one.at("/0/payload/stockRefs/S-A").asText()).contains("REQ-S");
+        finish(enqueue("snapshot2"));
+        assertThat(read.get().size()).isEqualTo(2);
+        stockPage(List.of(stock("A","W1",400)));
+        var third=enqueue("snapshot3");
+        sync.advance(tenant,third);
+        assertThat(read.get().size()).isEqualTo(2);
+        sync.advance(tenant,third);
+        var enough=read.get();
+        assertThat(enough.size()).isEqualTo(3);
+        assertThat(enough.at("/0/payload/actions").size()).isZero();
+        assertThat(enough.at("/1/payload/actions/0/finding").asText()).contains("80 件");
+        stockPage(List.of(stock("A","W2",400)));
+        finish(enqueue("snapshot4"));
+        assertThat(read.get().at("/0/payload/actions/0/finding").asText()).contains("缺少匹配");
+        assertThatThrownBy(()->book("OBSERVATION",contents.replace("avg_daily","available_units,avg_daily").replace("W1,20","W1,60,20")))
+                .hasMessageContaining("留空手工可售量");
+    }
+
+    @Test void arrivalsCannotOffsetEarlierLostSales() {
+        var data=new HashMap<>(Map.of("avg_daily_units","10","replenishment_days","10","available_units","20",
+                "inbound_units","80","inbound_days","5","rush_units","50","rush_days","4","unit_contribution","2","rush_fee","30"));
+        var plan=StockPlanning.estimate(data);
+        assertThat(plan.gap()).isEqualByComparingTo("30");
+        assertThat(plan.recovered()).isEqualByComparingTo("10");
+        assertThat(plan.benefit()).isEqualByComparingTo("-10");
+        data.put("rush_days","11");
+        assertThat(StockPlanning.estimate(data).recovered()).isZero();
+    }
+
+    private String startSettlement(String run,String key,String book) {
+        return s.scoped(tenant,()->finance.start(sync.connection("us",conn),run,tenant,key,day,book));
+    }
+    private com.fasterxml.jackson.databind.JsonNode detail(String run,String batch) {
+        return s.json.valueToTree(s.scoped(tenant,()->finance.detail(run,batch,0,25)));
+    }
+    private TikTokShop.Settlement net(String currency,String value) {
+        return new TikTokShop.Settlement("R",currency,new BigDecimal("11"),BigDecimal.ONE,BigDecimal.TEN,
+                value==null?null:new BigDecimal(value),List.of("s1","s2"));
+    }
+
+    @Test void sellerNetIsIndependentOfBuyerPaymentAndIncompleteBatchesCannotLeak() {
+        var run=enqueue("today");
+        orderPage(null,null,List.of(order("1",10,"32"),order("2",11,"25"),order("3",12,"0"),order("4",13,"3")));
+        stockPage(List.of());
+        finish(run);
+        var sheet="platform_shop_id,market,business_date,order_id,currency,settlement_amount,goods_cost,external_logistics,external_ads,external_after_sale\n";
+        var row="seller-1,US,"+day+",";
+        var book=book("SETTLEMENT_BOOK",sheet+row+"1,USD,19,8,2,5,1\n"+row+"2,EUR,12,1,2,3,4\n"+row+"5,USD,-2,,,,");
+        var key=UUID.randomUUID().toString();
+        var batch=startSettlement(run,key,book);
+        assertThat(startSettlement(run,key,book)).isEqualTo(batch);
+        assertThatThrownBy(()->startSettlement(run,key,null)).hasMessageContaining("同一请求号");
+        assertThatThrownBy(()->startSettlement(run,Store.id(),book)).hasMessageContaining("已有结算");
+        when(client.settlement(demo,"cipher","1")).thenThrow(new TikTokShop.Failure("限流",true,3)).thenReturn(net("USD","22"));
+        when(client.settlement(demo,"cipher","2")).thenReturn(net("USD","18"));
+        when(client.settlement(demo,"cipher","3")).thenReturn(net("USD",null));
+        when(client.settlement(demo,"cipher","4")).thenReturn(net("USD","-1"));
+        finance.advance(tenant,batch);
+        assertThat(detail(run,batch).at("/batch/failures").asInt()).isOne();
+        s.db.update("update platform_settlement set next_at=current_timestamp(6) where tenant=? and id=?",tenant,batch);
+        for (int i=0;i<4;i++) {
+            assertThat(detail(run,batch).has("rows")).isFalse();
+            finance.advance(tenant,batch);
+        }
+        var done=detail(run,batch);
+        assertThat(done.at("/batch/state").asText()).isEqualTo("SUCCEEDED");
+        assertThat(done.at("/total").asInt()).isEqualTo(5);
+        assertThat(done.at("/totals/0/net").decimalValue()).isEqualByComparingTo("39");
+        assertThat(done.at("/totals/0/costed").asInt()).isOne();
+        assertThat(done.at("/rows/0/payment").decimalValue()).isEqualByComparingTo("32");
+        assertThat(done.at("/rows/0/difference").decimalValue()).isEqualByComparingTo("3");
+        assertThat(done.at("/rows/0/contribution").decimalValue()).isEqualByComparingTo("6");
+        assertThat(done.at("/rows/1/result").asText()).isEqualTo("CURRENCY");
+        assertThat(done.at("/rows/1/difference").isNull()).isTrue();
+        assertThat(done.at("/rows/2/result").asText()).isEqualTo("UNSETTLED");
+        assertThat(done.at("/rows/3/result").asText()).isEqualTo("PLATFORM_ONLY");
+        assertThat(done.at("/rows/4/result").asText()).isEqualTo("BOOK_ONLY");
+        Runnable note=()->s.scoped(tenant,()->{finance.review(run,batch,"1",tenant,0,"REVIEWED","核对过结算单");return null;});
+        note.run();
+        assertThatThrownBy(note::run).hasMessageContaining("复查意见已更新");
+        assertThat(detail(run,batch).at("/rows/0/reviews/0/actor").asText()).isEqualTo(tenant);
+        assertThatThrownBy(()->detail("wrong",batch)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        assertThat(s.db.queryForObject("select count(*) from order_revision where tenant=?",Integer.class,tenant)).isZero();
+    }
+
+    @Test void disableDiscardsInflightFinanceAndUnpublishedOrdersStayUnavailable() {
+        var run=enqueue("read");
+        assertThatThrownBy(()->startSettlement(run,Store.id(),null)).hasMessageContaining("已经完成");
+        orderPage(null,null,List.of(order("1",10,"32")));
+        stockPage(List.of());
+        finish(run);
+        var batch=startSettlement(run,Store.id(),null);
+        when(client.settlement(demo,"cipher","1")).thenAnswer(invocation->{
+            s.scoped(tenant,()->{sync.disable("us",conn,tenant);return null;});
+            return net("USD","22");
+        });
+        finance.advance(tenant,batch);
+        var stopped=detail(run,batch);
+        assertThat(stopped.at("/batch/state").asText()).isEqualTo("STOPPED");
+        assertThat(stopped.at("/batch/processed").asInt()).isZero();
+        assertThat(stopped.has("totals")).isFalse();
+    }
+
+    @Test void financeProtocolDistinguishesMissingZeroNegativeAndMalformedResponses() {
+        var data=s.json.createObjectNode().put("order_id","1").put("currency","USD");
+        var tx=data.putArray("sku_transactions");
+        var reply=new TikTokShop.Reply(data,"ref");
+        assertThat(TikTokShop.parseSettlement("1",reply).net()).isNull();
+        tx.addObject().put("statement_id","s1");
+        assertThatThrownBy(()->TikTokShop.parseSettlement("1",reply)).hasMessageContaining("不完整");
+        data.put("settlement_amount","0.00");
+        assertThat(TikTokShop.parseSettlement("1",reply).net()).isZero();
+        data.put("settlement_amount","-4.25");
+        assertThat(TikTokShop.parseSettlement("1",reply).net()).isEqualByComparingTo("-4.25");
+        assertThatThrownBy(()->TikTokShop.parseSettlement("2",reply)).hasMessageContaining("订单不符");
+        data.put("settlement_amount","1e16");
+        assertThatThrownBy(()->TikTokShop.parseSettlement("1",reply)).hasMessageContaining("格式异常");
+    }
     @MockitoBean TikTokShop client;
     String tenant,conn;
     final LocalDate day=LocalDate.now(ZoneOffset.UTC).minusDays(2);

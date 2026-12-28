@@ -92,10 +92,17 @@ class Research {
 
     record Citation(String batch,Integer line,String source,String collectedOn,String sample,String demand,String competitor,String complaint) {}
     record Candidate(int line,String sku,String name,String spec,Map<String,String> quote,Forecast forecast,List<Citation> evidence,Investment investment) {}
-    record Dossier(List<Candidate> candidates,List<String> gaps,String quoteBatch,String evidenceBatch) {}
+    record Dossier(List<Candidate> candidates,List<String> gaps,String quoteBatch,String evidenceBatch,String positioning) {}
     Dossier dossier(Map<String,Object> task) {
         String shop=task.get("shop_id").toString(), quote=(String)task.get("quote_id"), evidence=(String)task.get("evidence_id");
         var market=task.get("market").toString();
+        var strategy=task.get("strategy_snapshot")==null?null:s.decode(task.get("strategy_snapshot"),OperatingPlans.STRATEGY);
+        var limit=(BigDecimal)task.get("capital_limit");
+        String budget=(String)task.get("budget_currency");
+        if (strategy!=null && strategy.capital()!=null && (limit==null || strategy.currency().equals(budget) && strategy.capital().compareTo(limit)<0)) {
+            limit=strategy.capital();
+            budget=strategy.currency();
+        }
         var today=LocalDate.now(ZoneOffset.UTC);
         var quotes=materials.rows(quote,"QUOTE",shop);
         var evidenceRows=materials.rows(evidence,"EVIDENCE",shop);
@@ -114,11 +121,16 @@ class Research {
             String name=row.get("name")+"（"+row.get("sku")+"）";
             if (LocalDate.parse(row.get("valid_until")).isBefore(today)) { gaps.add(name+" 的供应商报价已过期"); continue; }
             if (refs==null || refs.isEmpty()) { gaps.add(name+" 缺少同规格且注明样本范围的需求、竞品或差评证据"); continue; }
-            candidates.add(new Candidate(i+2,row.get("sku"),row.get("name"),row.get("spec"),row,forecast(row,today),refs,
-                    investment(row,today,null,null,(BigDecimal)task.get("capital_limit"),(String)task.get("budget_currency"))));
+            var estimate=forecast(row,today);
+            var costs=investment(row,today,null,null,limit,budget);
+            if (strategy!=null) {
+                String reason=strategy.screen(row,estimate,costs);
+                if (reason!=null) { gaps.add(name+" · "+reason); continue; }
+            }
+            candidates.add(new Candidate(i+2,row.get("sku"),row.get("name"),row.get("spec"),row,estimate,refs,costs));
         }
         for (var key:groups.keySet()) gaps.add(key.get(0)+" · "+key.get(1)+" 缺少同规格的供应商报价");
-        return new Dossier(candidates,gaps,quote,evidence);
+        return new Dossier(candidates,gaps,quote,evidence,strategy==null?null:strategy.positioning());
     }
     // Reports from the first release retain the original quote and its assessment date.
     static void enrichLegacy(Map<String,Object> item,LocalDate asOf,Store s) {

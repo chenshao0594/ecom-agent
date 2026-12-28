@@ -103,6 +103,9 @@ onMounted(load)
               销货成本 {{ s.values.cost_of_sales || '—' }} · 期初 / 期末库存成本
               {{ s.values.opening_inventory_cost || '—' }} / {{ s.values.closing_inventory_cost || '—' }}
             </small>
+            <small v-if="s.values.fixed_expenses">
+              未分摊广告费 {{ s.values.unallocated_ads }} · 固定经营费用 {{ s.values.fixed_expenses }}
+            </small>
             <small>报表修订于 {{ time(s.revision_at) }}</small>
           </div>
           <a :href="base + '/materials/' + s.material_id + '/file'">原件第 {{ s.line }} 行</a>

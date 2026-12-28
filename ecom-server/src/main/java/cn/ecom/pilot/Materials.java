@@ -15,13 +15,15 @@ import static cn.ecom.pilot.Store.bad;
 
 @Service
 class Materials {
-    static final Set<String> BOOKS=Set.of("ORDER_BOOK","STOCK_BOOK");
-    static final Set<String> BUSINESS=Set.of("SALES","OBSERVATION","ORDER_BOOK","STOCK_BOOK","PERFORMANCE");
+    static final Set<String> BOOKS=Set.of("ORDER_BOOK","STOCK_BOOK","SETTLEMENT_BOOK");
+    static final Set<String> BUSINESS=Set.of("SALES","OBSERVATION","ORDER_BOOK","STOCK_BOOK","SETTLEMENT_BOOK","PERFORMANCE");
+    static final List<String> EXTERNAL_COSTS=List.of("goods_cost","external_logistics","external_ads","external_after_sale");
     static final List<String> COST = List.of("price","purchase","freight_low","freight_high","fees","after_sale","ad","target","fx_rate");
     static final List<String> ACTUAL = List.of("net_sales","product_cost","logistics","fees","ads","after_sale");
     private static final Map<String,List<String>> HEADERS = Map.of(
             "PERFORMANCE",List.of("market","business_date","currency","revision_at"),
             "ORDER_BOOK",List.of("platform_shop_id","market","business_date","order_id","currency","total_amount"),
+            "SETTLEMENT_BOOK",List.of("platform_shop_id","market","business_date","order_id","currency","settlement_amount"),
             "STOCK_BOOK",List.of("platform_shop_id","market","observed_at","sku_id","warehouse_id","available_quantity"),
             "QUOTE",List.of("sku","name","spec","market","currency","purchase_currency","moq","valid_until"),
             "EVIDENCE",List.of("sku","spec","market","source","collected_on","sample","demand","competitor","complaint"),
@@ -89,6 +91,15 @@ class Materials {
                             throw new IllegalArgumentException();
                     switch (kind) {
                         case "PERFORMANCE" -> ShopPerformance.validate(row);
+                        case "SETTLEMENT_BOOK" -> {
+                            if (row.get("order_id").length()>80 || row.get("platform_shop_id").length()>80)
+                                throw new IllegalArgumentException();
+                            LocalDate.parse(row.get("business_date"));
+                            Currency.getInstance(row.get("currency"));
+                            decimal(row.get("settlement_amount"),true);
+                            if (group(row,EXTERNAL_COSTS)) for (String cost:EXTERNAL_COSTS) decimal(row.get(cost),false);
+                            if (!identities.add(List.of(row.get("order_id")))) throw bad("结算核对表每个订单须唯一");
+                        }
                         case "ORDER_BOOK","STOCK_BOOK" -> {
                             for (String key:List.of("platform_shop_id","order_id","sku_id","warehouse_id"))
                                 if (row.getOrDefault(key,"").length()>80) throw new IllegalArgumentException();
@@ -118,11 +129,29 @@ class Materials {
                         case "OBSERVATION" -> {
                             LocalDate.parse(row.get("business_date"));
                             if (!identities.add(List.of(row.get("business_date"),row.get("sku")))) throw bad("同批次同日同 SKU 的经营观察须合并为一行");
-                            boolean stock=group(row,List.of("available_units","avg_daily_units","replenishment_days"));
+                            boolean platform=group(row,StockPlanning.PLATFORM);
+                            boolean inbound=group(row,StockPlanning.INBOUND),rush=group(row,StockPlanning.RUSH);
+                            boolean stock=group(row,platform?List.of("avg_daily_units","replenishment_days"):
+                                    List.of("available_units","avg_daily_units","replenishment_days"));
+                            if ((platform || inbound || rush) && !stock) throw bad("请补齐销量和常规补货周期");
+                            if (platform) {
+                                if (!Set.of("DEMO","LIVE").contains(row.get("stock_mode")) || !row.getOrDefault("available_units","").isBlank())
+                                    throw bad("平台库存须明确选择 DEMO 或 LIVE，并留空手工可售量");
+                                for (String k:StockPlanning.PLATFORM) if (row.get(k).length()>80) throw new IllegalArgumentException();
+                            }
+                            if (inbound || rush) {
+                                for (String k:List.of("inbound_units","inbound_days","rush_units","rush_days"))
+                                    if (!row.getOrDefault(k,"").isBlank()) positiveInt(row.get(k));
+                                if (rush) {
+                                    decimal(row.get("rush_fee"),false);
+                                    decimal(row.get("unit_contribution"),true);
+                                    Currency.getInstance(row.get("rush_currency"));
+                                }
+                            }
                             boolean feedback=group(row,List.of("feedback_sample","issue_count","issue_reason"));
                             if (!stock && !feedback) throw new IllegalArgumentException();
                             if (stock) {
-                                for (String key:List.of("available_units","replenishment_days")) {
+                                for (String key:platform?List.of("replenishment_days"):List.of("available_units","replenishment_days")) {
                                     int n=Integer.parseInt(row.get(key));
                                     if (n<0 || n>10_000_000) throw new IllegalArgumentException();
                                 }
@@ -155,7 +184,7 @@ class Materials {
     }
     private static boolean group(Map<String,String> row,List<String> keys) {
         long present=keys.stream().filter(k->!row.getOrDefault(k,"").isBlank()).count();
-        if (present!=0 && present!=keys.size()) throw bad("库存或反馈观察所需的同组字段未填齐");
+        if (present!=0 && present!=keys.size()) throw bad("请填齐同组字段 "+String.join("、",keys));
         return present!=0;
     }
     private static void positiveInt(String value) {

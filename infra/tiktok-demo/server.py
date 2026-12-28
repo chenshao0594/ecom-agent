@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -58,7 +59,8 @@ class Partner(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         is_ads = url.path.startswith(actions.ADS)
         is_action = actions.supports(self.command, url.path)
-        if not (is_ads or is_action) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
+        finance = self.command == "GET" and re.fullmatch(r"/finance/202501/orders/(T[0-9]{8}([123]))/statement_transactions", url.path)
+        if not (is_ads or is_action or finance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
             return self.reply(404, code=404)
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -84,6 +86,17 @@ class Partner(BaseHTTPRequestHandler):
                 return self.reply(200, {"shops": [{"cipher": cipher, "id": remote, "region": market, "name": "TikTok Shop 合成店铺"}]})
             if q.get("shop_cipher") != cipher:
                 return self.reply(403, code=403)
+            if finance:
+                order = finance.group(1)
+                index = int(finance.group(2))
+                payload = {"order_id": order, "currency": "USD", "sku_transactions": []}
+                if index != 3:
+                    revenue, fees, shipping, net = (30, 3, 5, 22) if index == 1 else (24, 2, 4, 18)
+                    payload.update(revenue_amount=str(revenue), fee_and_tax_amount=str(fees),
+                                   shipping_cost_amount=str(shipping), settlement_amount=str(net),
+                                   sku_transactions=[{"statement_id": "S"+order, "sku_id": str(8100+index),
+                                                      "quantity": "1", "settlement_amount": str(net)}])
+                return self.reply(200, payload)
             if is_action:
                 status, result = actions.seller(self.command, remote, url.path, body)
                 return self.reply(status, result, code=0 if status == 200 else status)

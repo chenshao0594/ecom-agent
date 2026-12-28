@@ -1,5 +1,6 @@
 package cn.ecom.pilot;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import org.springframework.stereotype.Service;
 import java.math.*;
 import java.sql.Timestamp;
@@ -39,6 +40,8 @@ class SalesLedger {
                 where revision_rank=1 and business_date between ? and ? and (?='' or sku=?) and (?='' or spec=? or (spec='' and ?))
                 group by currency order by currency
             """,s.tenant(),shop,Timestamp.from(asOf),Timestamp.from(asOf),from,to,sku,sku,spec,spec,includeUnspecified);
+        // Costs already allocated to order lines remain the sole basis of per-SKU results.
+        if (sku.isEmpty() && !rows.isEmpty()) includeExpenses(shop,asOf,from,to,rows);
         for (var row:rows) {
             BigDecimal profit=(BigDecimal)row.get("profit");
             if (row.get("refunds") instanceof Number refunds)
@@ -51,5 +54,33 @@ class SalesLedger {
             }
         }
         return rows;
+    }
+    private void includeExpenses(String shop,Instant asOf,LocalDate from,LocalDate to,List<Map<String,Object>> rows) {
+        long days=java.time.temporal.ChronoUnit.DAYS.between(from,to)+1;
+        var reports=ShopPerformance.known(s,s.tenant(),shop,from,to,asOf);
+        for (var row:rows) {
+            var extra=BigDecimal.ZERO;
+            var fixed=BigDecimal.ZERO;
+            var evidence=new ArrayList<DailyBriefs.Source>();
+            for (var report:reports) {
+                if (!report.get("currency").equals(row.get("currency"))) continue;
+                var data=s.decode(report.get("data"),new TypeReference<Map<String,String>>(){});
+                if (data.getOrDefault("unallocated_ads","").isBlank()) continue;
+                extra=extra.add(new BigDecimal(data.get("unallocated_ads")));
+                fixed=fixed.add(new BigDecimal(data.get("fixed_expenses")));
+                evidence.add(new DailyBriefs.Source((String)report.get("material_id"),((Number)report.get("line")).intValue(),1,"店铺费用"));
+            }
+            if (evidence.isEmpty()) continue;
+            row.put("expenseSources",evidence);
+            row.put("expenseMissingDays",days-evidence.size());
+            // Partial periods retain the order-only figures, never extrapolate missing days.
+            if (days!=evidence.size()) continue;
+            row.put("unallocatedAds",extra);
+            row.put("fixedExpenses",fixed);
+            row.put("ads",((BigDecimal)row.get("ads")).add(extra));
+            var profit=((BigDecimal)row.get("profit")).subtract(extra);
+            row.put("profit",profit);
+            row.put("operatingProfit",profit.subtract(fixed));
+        }
     }
 }

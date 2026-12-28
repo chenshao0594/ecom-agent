@@ -1,0 +1,2 @@
+business_date,sku,market,stock_mode,platform_shop_id,sku_id,warehouse_id,avg_daily_units,replenishment_days,inbound_units,inbound_days,rush_units,rush_days,rush_fee,unit_contribution,rush_currency,feedback_sample,issue_count,issue_reason
+2026-10-21,TR-080,US,DEMO,STORE_ID,8101,W1,20,16,,,80,10,180,4,USD,25,4,尺寸示意与实物不符

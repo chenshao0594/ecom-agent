@@ -25,7 +25,9 @@ const data = ref<Index>(),
   error = ref(''),
   busy = ref(false)
 const newProduct = p.id.startsWith('new-') ? p.id.slice(4) : ''
-const detailId = newProduct ? '' : p.id
+const experimentId = p.id.startsWith('experiment-') ? p.id.slice(11) : ''
+const detailId = newProduct || experimentId ? '' : p.id
+const evidence = ref('')
 const form = ref(!!newProduct),
   kind = ref<ActionKind>('PRICE'),
   mode = ref<ActionMode>('DEMO'),
@@ -106,6 +108,7 @@ async function propose() {
       listingChecks: kind.value === 'PUBLISH' ? checks.value : null,
       validMinutes: minutes.value,
       reason: reason.value,
+      experimentId: experimentId || undefined,
     })
     key.value = crypto.randomUUID()
     emit('changed')
@@ -119,7 +122,18 @@ async function propose() {
 onMounted(async () => {
   try {
     await load()
-    choose()
+    if (experimentId) {
+      const { inputs, result } = await api<{
+        inputs: { campaign: string; advertiser?: string; currency: string; source: string }
+        result: { advice: string; reasons: string[] }
+      }>(p.base + '/shops/' + p.shop.id + '/experiments/' + experimentId)
+      kind.value = 'AD_BUDGET'
+      mode.value = inputs.advertiser ? 'LIVE' : 'DEMO'
+      object.value = inputs.campaign
+      currency.value = inputs.currency
+      form.value = true
+      evidence.value = inputs.source + ' · ' + result.advice + '　' + result.reasons.join('，')
+    } else choose()
   } catch (e) {
     error.value = (e as Error).message
   }
@@ -131,11 +145,11 @@ onMounted(async () => {
       <h1>操作审批</h1>
       <p>{{ shop.name }} · {{ shop.market }}</p>
     </div>
-    <button v-if="!detailId && write" @click="form = !form">
+    <button v-if="!detailId && !experimentId && write" @click="form = !form">
       <Plus :size="16" />
       新建申请
     </button>
-    <button v-if="detailId" @click="emit('go', 'actions')">返回操作列表</button>
+    <button v-if="detailId || experimentId" @click="emit('go', 'actions')">返回操作列表</button>
   </div>
   <p v-if="error" class="alert" role="alert">{{ error }}</p>
   <DecisionDetail
@@ -149,24 +163,25 @@ onMounted(async () => {
     @changed="emit('changed')"
   />
   <template v-else-if="data">
-    <section class="panel" v-if="form && write">
+    <section class="panel" v-if="form && write && (!experimentId || evidence)">
       <h2>发起经营操作</h2>
+      <p v-if="evidence">关联实验 · {{ evidence }}</p>
       <form class="form-stack" @submit.prevent="propose">
         <div class="fields">
           <label>
             操作类型
-            <select v-model="kind" @change="choose">
+            <select v-model="kind" :disabled="!!experimentId" @change="choose">
               <option v-for="(_, k) in data.modes" :value="k" :key="k">{{ actionNames[k] }}</option>
             </select>
           </label>
           <label>
             执行方式
-            <select v-model="mode" @change="defaults">
+            <select v-model="mode" :disabled="!!experimentId" @change="defaults">
               <option v-for="m in modes" :value="m" :key="m">{{ modeNames[m] }}</option>
             </select>
           </label>
         </div>
-        <p v-if="!modes.length" class="empty">此店铺尚未配置该动作的账号授权。</p>
+        <p v-if="!modes.includes(mode)" class="empty">此店铺尚未配置该动作的账号授权。</p>
         <template v-else>
           <label v-if="kind !== 'AD_BUDGET'">
             商品档案
@@ -178,7 +193,7 @@ onMounted(async () => {
           <div class="fields">
             <label>
               {{ kind === 'PURCHASE' ? '采购单编号' : kind === 'AD_BUDGET' ? '广告活动 ID' : '平台商品 ID' }}
-              <input v-model.trim="object" maxlength="80" required />
+              <input v-model.trim="object" :readonly="!!experimentId" maxlength="80" required />
             </label>
             <label v-if="seller">
               平台 SKU ID
@@ -191,7 +206,13 @@ onMounted(async () => {
               </label>
               <label>
                 币种
-                <input v-model.trim="currency" pattern="[A-Z]{3}" maxlength="3" required />
+                <input
+                  v-model.trim="currency"
+                  :readonly="!!experimentId"
+                  pattern="[A-Z]{3}"
+                  maxlength="3"
+                  required
+                />
               </label>
             </template>
             <template v-if="kind === 'PURCHASE'">

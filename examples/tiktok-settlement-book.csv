@@ -1,0 +1,4 @@
+platform_shop_id,market,business_date,order_id,currency,settlement_amount,goods_cost,external_logistics,external_ads,external_after_sale
+STORE_ID,US,2026-01-01,T202601011,USD,22.00,8,2,5,1
+STORE_ID,US,2026-01-01,T202601012,USD,19.00,7,3,4,2
+STORE_ID,US,2026-01-01,T202601019,USD,6.00,,,,

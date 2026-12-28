@@ -28,6 +28,7 @@ type Version = {
     previous: Values[]
     changes: Record<string, Record<string, number>>
     sources: Record<string, Source[]>
+    stockRefs?: Record<string, string>
   }
 }
 const p = defineProps<{ base: string; shop: Shop; writable: boolean; compact?: boolean }>()
@@ -47,7 +48,14 @@ const currencies = computed(() => [
     ),
   ),
 ])
-const labels = { sales: '销售额', profit: '贡献利润', ads: '广告费用', refundRate: '退款率' }
+const labels = {
+  sales: '销售额',
+  profit: '贡献利润',
+  ads: '广告费用',
+  refundRate: '退款率',
+  fixedExpenses: '固定经营费用',
+  operatingProfit: '经营利润',
+}
 const states: Record<string, string> = {
   EDITED: '已调整',
   APPROVED: '已批准',
@@ -199,10 +207,10 @@ onMounted(() => load())
           </tbody>
         </table>
         <details>
-          <summary>核对订单来源</summary>
+          <summary>核对订单和费用来源</summary>
           <a
             v-for="r in version.payload.sources[c]"
-            :key="r.batch"
+            :key="r.batch + '-' + r.line"
             :href="base + '/materials/' + r.batch + '/file'"
           >
             {{ r.label }} · {{ r.rows }} 行 · 首行 {{ r.line }}
@@ -218,7 +226,10 @@ onMounted(() => load())
         </div>
         <p>{{ a.finding }}</p>
         <template v-if="!compact">
-          <p v-for="r in a.sources" :key="r.batch">
+          <p v-if="a.kind === 'STOCK' && version.payload.stockRefs?.[a.subject]">
+            {{ version.payload.stockRefs[a.subject] }}
+          </p>
+          <p v-for="r in a.sources" :key="r.batch + '-' + r.line">
             <a :href="base + '/materials/' + r.batch + '/file'">
               {{ r.label }} · 第 {{ r.line }} 行起（{{ r.rows }} 行）
             </a>

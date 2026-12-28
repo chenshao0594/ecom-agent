@@ -27,19 +27,25 @@ class DailyBriefs {
     void generate(String shop,LocalDate day,String owner) {
         String tenant=s.tenant();
         var latest=s.db.queryForList("""
-            select id,revision,source_count,payload from daily_brief where tenant=? and shop_id=? and business_date=?
+            select id,revision,source_count,stock_revision,payload from daily_brief where tenant=? and shop_id=? and business_date=?
             order by revision desc limit 1
             """,tenant,shop,day);
-        long count=s.db.queryForObject("select count(*) from material where tenant=? and shop_id=? and kind in ('OBSERVATION','SALES')",
+        long count=s.db.queryForObject("select count(*) from material where tenant=? and shop_id=? and kind in ('OBSERVATION','SALES','PERFORMANCE')",
                 Long.class,tenant,shop);
         var last=latest.isEmpty()?null:latest.getFirst();
-        if (last!=null && ((Number)last.get("source_count")).longValue()==count) return;
+        var runs=s.db.queryForList("""
+            select c.id,max(r.seq) as latest from platform_connection c
+            join platform_sync r on r.tenant=c.tenant and r.connection_id=c.id and r.state='SUCCEEDED'
+            where c.tenant=? and c.shop_id=? and c.enabled group by c.id order by c.id""",tenant,shop);
+        var stockRevision=TikTokShop.digest(s.encode(runs));
+        if (last!=null && ((Number)last.get("source_count")).longValue()==count && stockRevision.equals(last.get("stock_revision"))) return;
         var now=Instant.now();
         var previous=day.minusDays(1);
         var current=ledger.metrics(shop,"",now,day,day);
         var prior=ledger.metrics(shop,"",now,previous,previous);
         var actions=new ArrayList<Action>();
-        observations(shop,day,owner,actions);
+        var stockRefs=new TreeMap<String,String>();
+        observations(shop,day,owner,actions,stockRefs);
         var sources=s.db.queryForList(SalesLedger.KNOWN_ORDERS+"""
             select currency,material_id,min(line) as first_line,count(*) as row_count from known
             where revision_rank=1 and business_date between ? and ? group by currency,material_id order by currency,material_id
@@ -48,24 +54,33 @@ class DailyBriefs {
         for (var r:sources) refs.computeIfAbsent((String)r.get("currency"),k->new ArrayList<>()).add(
                 new Source((String)r.get("material_id"),((Number)r.get("first_line")).intValue(),
                         ((Number)r.get("row_count")).longValue(),"两日有效订单行"));
+        for (var period:List.of(current,prior)) for (var row:period) {
+            if (row.get("expenseSources") instanceof List<?> sourcesForDay)
+                for (var source:sourcesForDay) refs.computeIfAbsent((String)row.get("currency"),k->new ArrayList<>()).add((Source)source);
+        }
+        conversion(shop,previous,day,now,owner,actions);
         financial(current,prior,refs,day,owner,actions);
         actions.sort(Comparator.comparingInt(Action::impact).thenComparingInt(Action::urgency)
                 .thenComparingInt(Action::evidence).reversed().thenComparing(Action::kind).thenComparing(Action::subject));
         var chosen=actions.stream().limit(3).toList();
-        String payload=s.encode(Map.of("current",current,"previous",prior,"changes",changes(current,prior),"sources",refs,"actions",chosen));
-        var next=s.decode(payload,OBJECT);
+        var body=new LinkedHashMap<String,Object>(Map.of("current",current,"previous",prior,"changes",changes(current,prior),"sources",refs,"actions",chosen));
+        var next=s.decode(s.encode(body),OBJECT);
         int revision=1;
         Map<String,Object> old=null;
         if (last!=null) {
             old=s.decode(last.get("payload"),OBJECT);
+            // Identical refreshes keep the original evidence and decision history.
+            old.remove("stockRefs");
             if (old.equals(next)) {
-                s.db.update("update daily_brief set source_count=? where tenant=? and id=?",count,tenant,last.get("id")); return;
+                s.db.update("update daily_brief set source_count=?,stock_revision=? where tenant=? and id=?",count,stockRevision,tenant,last.get("id")); return;
             }
             revision=((Number)last.get("revision")).intValue()+1;
         }
+        if (!stockRefs.isEmpty()) body.put("stockRefs",stockRefs);
+        String payload=s.encode(body);
         String id=Store.id();
-        s.db.update("insert into daily_brief(tenant,shop_id,business_date,revision,id,source_count,known_at,payload) values (?,?,?,?,?,?,?,?)",
-                tenant,shop,day,revision,id,count,Timestamp.from(now),payload);
+        s.db.update("insert into daily_brief(tenant,shop_id,business_date,revision,id,source_count,stock_revision,known_at,payload) values (?,?,?,?,?,?,?,?,?)",
+                tenant,shop,day,revision,id,count,stockRevision,Timestamp.from(now),payload);
         // Carry forward the decision trail only for recommendations with the same evidence and terms.
         if (old!=null) {
             var before=(List<?>)old.get("actions"); var after=(List<?>)next.get("actions");
@@ -85,7 +100,8 @@ class DailyBriefs {
             String currency=(String)today.get("currency");
             if (!currency.equals(yesterday.get("currency"))) continue;
             var delta=new LinkedHashMap<String,BigDecimal>();
-            for (String key:List.of("sales","profit","ads","refundRate")) {
+            for (String key:List.of("sales","profit","ads","refundRate","fixedExpenses","operatingProfit")) {
+                if (("profit".equals(key)||"ads".equals(key)) && !comparable(today,yesterday)) continue;
                 if (!(today.get(key) instanceof BigDecimal a) || !(yesterday.get(key) instanceof BigDecimal b)) continue;
                 var difference=a.subtract(b);
                 delta.put(key,difference);
@@ -97,7 +113,7 @@ class DailyBriefs {
         return result;
     }
 
-    private void observations(String shop,LocalDate day,String owner,List<Action> actions) {
+    private void observations(String shop,LocalDate day,String owner,List<Action> actions,Map<String,String> stockRefs) {
         // A new row replaces that SKU's full observation for the day, including cleared groups.
         var rows=s.db.queryForList("""
             select * from (select o.*,row_number() over(partition by sku order by seq desc) as rn
@@ -107,17 +123,18 @@ class DailyBriefs {
             Map<String,String> data=s.decode(r.get("data"),new TypeReference<>(){});
             String sku=(String)r.get("sku");
             var source=List.of(new Source((String)r.get("material_id"),((Number)r.get("line")).intValue(),1,"经营观察"));
-            if (!data.getOrDefault("avg_daily_units","").isEmpty()) {
+            StockPlanning.resolve(s,shop,sku,day,data);
+            if (data.containsKey("stockRun")) stockRefs.put(sku,StockPlanning.reference(data));
+            if (data.containsKey("stockIssue")) {
+                actions.add(new Action("STOCK",sku,sku+" 需核实库存来源",data.get("stockIssue"),
+                        "核实平台连接、SKU 与仓库，重新同步后生成清单。","获得与观察日匹配的可售量。",owner,day.plusDays(1),2,3,1,source));
+            } else if (!data.getOrDefault("avg_daily_units","").isEmpty()) {
                 var velocity=new BigDecimal(data.get("avg_daily_units"));
-                var stock=new BigDecimal(data.get("available_units"));
-                var lead=new BigDecimal(data.get("replenishment_days"));
-                var gap=velocity.multiply(lead).subtract(stock);
-                if (gap.signum()>0) {
-                    var cover=stock.divide(velocity,1,RoundingMode.HALF_UP);
-                    actions.add(new Action("STOCK",sku,sku+" 可能断货",
-                            "可售 "+stock+" 件，日均 "+velocity+" 件，可支撑约 "+cover+" 天；补货 "+lead+" 天后可售。需求稳定且无其他补货时，预计缺口 "+gap.setScale(0,RoundingMode.CEILING)+" 件。",
+                var e=StockPlanning.estimate(data);
+                if (e.gap().signum()>0) {
+                    actions.add(new Action("STOCK",sku,sku+" 可能断货",StockPlanning.explain(data,e),
                             "核实共享库存、在途和调拨，再比较加急费用与可挽回的贡献利润。","补货到仓前可售量覆盖预测需求，或记录接受缺口的原因。",
-                            owner,day.plusDays(2),gap.compareTo(velocity)>=0?3:2,cover.compareTo(BigDecimal.valueOf(3))<=0?3:2,2,source));
+                            owner,day.plusDays(2),e.gap().compareTo(velocity)>=0?3:2,e.cover().compareTo(BigDecimal.valueOf(3))<=0?3:2,2,source));
                 }
             }
             if (!data.getOrDefault("issue_count","").isEmpty()) {
@@ -130,11 +147,44 @@ class DailyBriefs {
             }
         }
     }
+    private record Traffic(long visits,long orders,Source source) {
+        String display() { return orders+"/"+visits+"（"+BigDecimal.valueOf(orders).movePointRight(2)
+                .divide(BigDecimal.valueOf(visits),2,RoundingMode.HALF_UP)+"%）"; }
+    }
+    private void conversion(String shop,LocalDate previous,LocalDate day,Instant now,String owner,List<Action> actions) {
+        var baseline=new HashMap<String,Traffic>();
+        for (var r:ShopPerformance.known(s,s.tenant(),shop,previous,day,now)) {
+            var data=s.decode(r.get("data"),new TypeReference<Map<String,String>>(){});
+            if (data.getOrDefault("sessions","").isBlank() || "0".equals(data.get("sessions"))) continue;
+            var point=new Traffic(Long.parseLong(data.get("sessions")),Long.parseLong(data.get("converting_sessions")),
+                    new Source((String)r.get("material_id"),((Number)r.get("line")).intValue(),1,"下单会话 "+r.get("business_date")));
+            var cur=(String)r.get("currency");
+            if (previous.toString().equals(r.get("business_date").toString())) { baseline.put(cur,point); continue; }
+            var before=baseline.get(cur);
+            if (before==null || point.orders*before.visits>=before.orders*point.visits) continue;
+            actions.add(new Action("CONVERSION",cur,cur+" 下单会话转化率下降",
+                    "前日 "+before.display()+"，当日 "+point.display()+"。两日波动不能直接判定原因。",
+                    "核对流量来源、优惠与缺货情况，比较同一受众的点击、加购和购买漏斗。","按相同客群和观察窗口复测下单会话转化率。",
+                    owner,day.plusDays(2),1,2,(int)Math.min(100,Math.min(before.visits,point.visits)),List.of(before.source,point.source)));
+        }
+    }
+    private boolean comparable(Map<String,Object> a,Map<String,Object> b) {
+        return a.containsKey("unallocatedAds")==b.containsKey("unallocatedAds");
+    }
     private void financial(List<Map<String,Object>> current,List<Map<String,Object>> prior,Map<String,List<Source>> refs,
                            LocalDate day,String owner,List<Action> actions) {
         for (var row:current) {
             String cur=(String)row.get("currency");
-            var prev=prior.stream().filter(r->cur.equals(r.get("currency"))).findFirst();
+            var previous=prior.stream().filter(r->cur.equals(r.get("currency"))).findFirst();
+            if (row.get("refundRate") instanceof BigDecimal rate && previous.isPresent()
+                    && previous.get().get("refundRate") instanceof BigDecimal before && rate.compareTo(before)>0) {
+                actions.add(new Action("REFUND",cur,cur+" 退款率上升",
+                        "前日 "+before+"%，当日 "+rate+"%。近期订单的退款可能仍在发生。",
+                        "按订单批次、SKU 与退货原因复查，排除新旧订单观察时长不同的影响。",
+                        "比较相同售后观察窗口的退款率和退款损失。",owner,day.plusDays(7),
+                        1,1,Math.min(100,((Number)row.get("orders")).intValue()),refs.get(cur)));
+            }
+            var prev=previous.filter(r->comparable(row,r));
             var profit=(BigDecimal)row.get("profit");
             boolean falling=prev.isPresent() && profit.compareTo((BigDecimal)prev.get().get("profit"))<0;
             if (!falling && profit.signum()>=0) continue;

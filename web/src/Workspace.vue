@@ -77,6 +77,9 @@ watch(
 const shopTasks = computed(() => data.value?.tasks.filter((t) => t.shop_id === shop.value?.id) ?? [])
 const alerts = computed(() => data.value?.trialAlerts.filter((t) => t.shop_id === shop.value?.id) ?? [])
 const inbox = computed(() => data.value?.actionInbox.filter((a) => a.shop_id === shop.value?.id) ?? [])
+const settlementChecks = computed(
+  () => data.value?.settlementChecks.filter((c) => c.shop_id === shop.value?.id) ?? [],
+)
 const platformChecks = computed(
   () => data.value?.platformChecks.filter((c) => c.shop_id === shop.value?.id) ?? [],
 )
@@ -209,7 +212,7 @@ const metrics = computed(() => [
                 <span class="tag">{{ actionStates[a.state] }}</span>
               </div>
             </section>
-            <section class="panel" v-if="platformChecks.length">
+            <section class="panel" v-if="platformChecks.length || settlementChecks.length">
               <h2>平台对账待复查</h2>
               <p v-for="c in platformChecks" :key="c.connection_id">
                 <a href="#" @click.prevent="go('sync', c.connection_id)">
@@ -217,6 +220,14 @@ const metrics = computed(() => [
                 </a>
                 <small>
                   {{ c.source_mode === 'DEMO' ? '合成演示' : '卖家授权' }} · {{ time(c.created_at) }}
+                </small>
+              </p>
+              <p v-for="c in settlementChecks" :key="c.id">
+                <a href="#" @click.prevent="go('sync', [c.connection_id, c.run_id, c.id].join('~'))">
+                  卖家结算 · {{ c.pending }} 项待核对
+                </a>
+                <small>
+                  {{ c.source_mode === 'DEMO' ? '合成演示' : '卖家授权' }} · 下单日 {{ c.business_date }}
                 </small>
               </p>
             </section>

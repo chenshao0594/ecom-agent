@@ -18,7 +18,10 @@ class PlatformSyncApi {
     private final Store s;
     private final PlatformSync sync;
     private final PlatformReconciliation recon;
-    PlatformSyncApi(Store s,PlatformSync sync,PlatformReconciliation recon) { this.s=s; this.sync=sync; this.recon=recon; }
+    private final SellerSettlements finance;
+    PlatformSyncApi(Store s,PlatformSync sync,PlatformReconciliation recon,SellerSettlements finance) {
+        this.s=s; this.sync=sync; this.recon=recon; this.finance=finance;
+    }
     private <T> T access(String tenant,String shop,Principal user,boolean write,Supplier<T> body) {
         return s.feature(tenant,user.getName(),shop,write,"diagnosis",()->{
             s.checkShop(user.getName(),shop);
@@ -66,6 +69,38 @@ class PlatformSyncApi {
     @GetMapping("/{connection}/runs/{run}/{kind}") Object facts(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,@PathVariable String run,
                           @PathVariable String kind,Principal user,@RequestParam(defaultValue="0") int offset,@RequestParam(defaultValue="25") int size) {
         return access(tenant,shop,user,false,()->{ sync.connection(shop,connection); bounds(offset,size); return recon.facts(connection,run,kind,offset,size); });
+    }
+    record SettlementStart(@NotNull UUID requestId,@NotNull LocalDate day,@Size(max=64) String bookId) {}
+    private static final String SETTLEMENTS="/{connection}/runs/{run}/settlements";
+    @PostMapping(SETTLEMENTS)
+    Object startSettlement(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,@PathVariable String run,
+                           Principal user,@Valid @RequestBody SettlementStart in) {
+        return access(tenant,shop,user,true,()->Map.of("id",finance.start(sync.connection(shop,connection),run,user.getName(),
+                in.requestId.toString(),in.day,in.bookId)));
+    }
+    @GetMapping(SETTLEMENTS)
+    Object settlements(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,@PathVariable String run,Principal user) {
+        return access(tenant,shop,user,false,()->{
+            sync.connection(shop,connection); recon.published(connection,run);
+            return finance.history(run);
+        });
+    }
+    @GetMapping(SETTLEMENTS+"/{batch}")
+    Object settlement(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,@PathVariable String run,
+                      @PathVariable String batch,Principal user,@RequestParam(defaultValue="0") int offset,@RequestParam(defaultValue="25") int size) {
+        return access(tenant,shop,user,false,()->{
+            sync.connection(shop,connection); recon.published(connection,run); bounds(offset,size);
+            return finance.detail(run,batch,offset,size);
+        });
+    }
+    @PutMapping(SETTLEMENTS+"/{batch}/review")
+    void reviewSettlement(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,@PathVariable String run,
+                          @PathVariable String batch,@RequestParam String order,Principal user,@Valid @RequestBody Decision in) {
+        access(tenant,shop,user,true,()->{
+            sync.connection(shop,connection); recon.published(connection,run);
+            finance.review(run,batch,order,user.getName(),in.version,in.state,in.note.strip());
+            return null;
+        });
     }
     @PostMapping("/{connection}/reports") Object reconcile(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,Principal user,@Valid @RequestBody Check in) {
         return access(tenant,shop,user,true,()->{

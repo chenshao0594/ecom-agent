@@ -40,10 +40,27 @@ class WorkspaceApi {
                 "actionInbox",s.entitled(tenant,"execution")?s.db.queryForList("""
                     select id,shop_id,kind,object_id,state,reason from merchant_action where tenant=? and shop_id in (
                     """+Store.VISIBLE_SHOPS+"""
-                    ) and (kind='AD_BUDGET' or ?) and (kind<>'PURCHASE' or ?) and state in ('PENDING','APPROVED','SUBMITTED','UNCERTAIN')
+                    ) and (product_id is null or ?) and (kind<>'PURCHASE' or ?) and state in ('PENDING','APPROVED','SUBMITTED','UNCERTAIN')
+                    and (kind<>'AD_BUDGET' or product_id is null or ?)
                     and (requester=? or approver=? or exists(select 1 from membership m where m.tenant=merchant_action.tenant and m.login=? and m.role='ADMIN' and m.active))
                     order by case when state='UNCERTAIN' then 0 else 1 end,seq desc limit 100
-                    """,tenant,tenant,actor,s.entitled(tenant,"research"),s.entitled(tenant,"procurement"),actor,actor,actor):List.of(),
+                    """,tenant,tenant,actor,s.entitled(tenant,"research"),s.entitled(tenant,"procurement"),s.entitled(tenant,"diagnosis"),actor,actor,actor):List.of(),
+                "settlementChecks",s.entitled(tenant,"diagnosis")?s.db.queryForList("""
+                    with latest as (
+                      select c.shop_id,c.source_mode,c.id as connection_id,b.tenant,b.run_id,b.id,b.business_date,
+                             row_number() over(partition by c.id,b.business_date order by b.seq desc) as pos
+                      from platform_connection c join platform_sync r on r.tenant=c.tenant and r.connection_id=c.id
+                      join platform_settlement b on b.tenant=r.tenant and b.run_id=r.id
+                      where c.tenant=? and c.enabled and b.state='SUCCEEDED' and b.book_id is not null and c.shop_id in (
+                    """+Store.VISIBLE_SHOPS+"""
+                    ))
+                    select b.shop_id,b.connection_id,b.source_mode,b.run_id,b.id,b.business_date,count(*) as pending
+                    from latest b join settlement_line l on l.tenant=b.tenant and l.batch_id=b.id
+                    where b.pos=1 and l.result<>'MATCH' and coalesce((select v.state from settlement_review v
+                    where v.tenant=l.tenant and v.batch_id=l.batch_id and v.order_id=l.order_id
+                    order by v.revision desc limit 1),'OPEN')<>'REVIEWED'
+                    group by b.shop_id,b.connection_id,b.source_mode,b.run_id,b.id,b.business_date order by b.business_date desc limit 100
+                    """,tenant,tenant,actor):List.of(),
                 "platformChecks",s.entitled(tenant,"diagnosis")?s.db.queryForList("""
                     with reports as (
                       select c.shop_id,c.source_mode,c.id as connection_id,p.tenant,p.id,p.created_at,
@@ -66,7 +83,7 @@ class WorkspaceApi {
                             return row;
                         }).toList():List.of(),
                 "materials",s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count from material where tenant=? and shop_id in ("
-                        +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','PERFORMANCE') and ?) or (kind not in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','PERFORMANCE') and ?)) order by created_at desc",
+                        +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE') and ?) or (kind not in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE') and ?)) order by created_at desc",
                         tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research")),
                 "tasks",s.entitled(tenant,"research")?s.db.queryForList("select "+Tasks.SUMMARY+" from task where tenant=? and shop_id in ("
                         +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of()));

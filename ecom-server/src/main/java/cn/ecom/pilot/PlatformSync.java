@@ -64,6 +64,10 @@ class PlatformSync {
         cancel(id); s.record(s.tenant(),actor,"tiktok/"+id,"停用只读连接");
     }
     private void cancel(String id) {
+        s.db.update("""
+            update platform_settlement set state='STOPPED',finished_at=current_timestamp(6),lease_id=null,lease_until=null,message='连接已停用'
+            where tenant=? and state in ('QUEUED','RUNNING') and run_id in
+            (select id from platform_sync where tenant=? and connection_id=?)""",s.tenant(),s.tenant(),id);
         s.db.update("update platform_sync set state='STOPPED',finished_at=current_timestamp(6),lease_id=null,message='连接已停用' where tenant=? and connection_id=? and state in ('QUEUED','RUNNING')",s.tenant(),id);
     }
     private boolean eligible(String actor,String shop) {

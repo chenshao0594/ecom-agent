@@ -20,6 +20,116 @@ class OperationsTest {
     @Autowired Tasks tasks;
     @Autowired DailyBriefs briefs;
     @Autowired SalesLedger ledger;
+    @Autowired OperatingPlans plans;
+    @Autowired AdExperiments ads;
+
+    @Test void strategyIsFrozenBeforeClaimAndEnforcedAgainOnDelivery() {
+        var t=company();
+        String q=upload(t,"QUOTE","sku,name,spec,market,currency,purchase_currency,moq,valid_until,price,purchase,freight_low,freight_high,fees,after_sale,ad,target\nA,玻璃,M,US,USD,USD,1,2099-12-31,30,8,6,6,5,2,5,3");
+        String e=upload(t,"EVIDENCE","sku,spec,market,source,collected_on,sample,demand,competitor,complaint\nA,M,US,样例,2026-01-01,6,分层,软包,拉链");
+        var filter=new OperatingPlans.Strategy(1,"轻量","玻璃、瓷器",20,null,null,null);
+        plans.strategy(t,"us",()->t,filter);
+        assertThatThrownBy(()->plans.strategy(t,"us",()->t,filter)).hasMessageContaining("策略已更新");
+        s.scoped(t,()->tasks.create(t,t,new Tasks.Request(UUID.randomUUID(),"选品","us",1,q,e,false,false)));
+        plans.strategy(t,"us",()->t,new OperatingPlans.Strategy(2,"家居","",20,null,null,null));
+        var job=tasks.claim(t);
+        assertThat(job.dossier().positioning()).isEqualTo("轻量");
+        assertThat(job.dossier().candidates()).isEmpty();
+        assertThat(job.dossier().gaps().getFirst()).contains("排除词");
+        assertThatThrownBy(()->s.scoped(t,()->{
+            tasks.finish(t,job.task(),job.run(),new Tasks.Result("规则",List.of(new Tasks.Pick(2,"忽略过滤")))); return null;
+        })).hasMessageContaining("所选报价行");
+        s.scoped(t,()->{ tasks.finish(t,job.task(),job.run(),new Tasks.Result("规则",List.of())); return null; });
+        s.scoped(t,()->tasks.create(t,t,new Tasks.Request(UUID.randomUUID(),"选品","us",1,q,e,false,false)));
+        assertThat(tasks.claim(t).dossier().candidates()).hasSize(1);
+    }
+
+    @Test void experimentUsesSameDayStockAndBecomesStaleAfterCorrection() {
+        var t=company(); var p=product(t);
+        var day=LocalDate.now(ZoneOffset.UTC).minusDays(2);
+        String inventory="business_date,sku,market,available_units,avg_daily_units,replenishment_days\n"+day+",A,US,240,20,16";
+        upload(t,"OBSERVATION",inventory);
+        var stage=new OperatingPlans.Stage(1,"TRIAL","提高贡献","核对库存",new BigDecimal("500"),"USD",day.plusDays(14));
+        plans.stage(t,"us",p,()->t,stage);
+        assertThatThrownBy(()->plans.stage(t,"us",p,()->t,stage)).hasMessageContaining("阶段已更新");
+        var trial=new AdExperiments.Trial(UUID.randomUUID(),p,"9001","短视频","7 天",day,day,"USD",new BigDecimal("60"),12,
+                new AdExperiments.Control(1000,12,500,2,"随机留出"),new AdExperiments.Funnel(10000,1000,100,12),null);
+        var saved=ads.save(t,"us",trial,()->t);
+        assertThat(ads.save(t,"us",trial,()->t)).isEqualTo(saved);
+        String id=s.json.valueToTree(saved).get("id").asText();
+        var r=s.json.valueToTree(ads.detail(t,"us",id,()->t)).path("result");
+        assertThat(r.path("incremental").asInt()).isEqualTo(8);
+        assertThat(r.path("attributedCost").decimalValue()).isEqualByComparingTo("5");
+        assertThat(r.path("incrementalCost").decimalValue()).isEqualByComparingTo("7.5");
+        assertThat(r.path("unitContribution").decimalValue()).isEqualByComparingTo("1.5");
+        assertThat(r.path("incrementalContribution").decimalValue()).isEqualByComparingTo("12");
+        assertThat(r.path("needed").asInt()).isEqualTo(10);
+        assertThat(r.path("shortage").asInt()).isEqualTo(80);
+        assertThat(r.path("advice").asText()).contains("暂缓");
+        assertThat(s.scoped(t,()->AdExperiments.evidence(s,"us",id))).containsEntry("sellerSku","A");
+        upload(t,"OBSERVATION",inventory.replace("240","440"));
+        assertThat(s.scoped(t,()->AdExperiments.evidence(s,"us",id))).isNull();
+        var other=company();
+        assertThatThrownBy(()->ads.detail(other,"us",id,()->other)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+    }
+
+    @Test void noLiftNeverInheritsAttributionAndIncompleteFunnelRatesStayUnknown() {
+        var day=LocalDate.of(2026,1,1);
+        var quote=Map.of("valid_until","2099-12-31","currency","USD","purchase_currency","USD");
+        for (var control:Arrays.asList(null,new AdExperiments.Control(1000,4,1000,4,"同期"),new AdExperiments.Control(1000,3,1000,4,"同期"))) {
+            var a=new AdExperiments.Trial(UUID.randomUUID(),"p","1","合成","7 天",day,day,"USD",BigDecimal.TEN,10,
+                    control,new AdExperiments.Funnel(1000,0,0,0),null);
+            var result=AdExperiments.calculate(a,quote,Map.of(),Map.of(),day);
+            assertThat(result).doesNotContainKeys("incrementalCost","incrementalContribution","unitContribution");
+            assertThat(result.get("rates")).isEqualTo(Arrays.asList(new BigDecimal("0.00"),null,null));
+            assertThat(result.get("advice")).isEqualTo("暂缓扩大预算");
+        }
+    }
+
+    @Test void conversionAndRefundActionsRequireComparableEvidenceAndKeepBothSourceLines() {
+        String t=company();
+        LocalDate day=LocalDate.of(2026,1,2);
+        String traffic="market,business_date,currency,revision_at,sessions,converting_sessions\n";
+        upload(t,"PERFORMANCE",traffic+"US,2026-01-01,USD,2026-01-03T00:00:00Z,100,12\nUS,2026-01-02,USD,2026-01-03T00:00:00Z,200,16");
+        upload(t,"SALES",HEADER.strip()+",refunded\nX,A,US,USD,2026-01-01,2026-01-03T00:00:00Z,30,8,6,5,5,2,1,0\nY,A,US,USD,2026-01-02,2026-01-03T00:00:00Z,30,8,6,5,5,2,1,1");
+        s.scoped(t,()->{
+            briefs.generate("us",day,t);
+            var r=s.json.valueToTree(briefs.read("us",day)).at("/0/payload/actions");
+            assertThat(r.size()).isEqualTo(2);
+            assertThat(r.at("/0/kind").asText()).isEqualTo("CONVERSION");
+            assertThat(r.at("/0/sources").size()).isEqualTo(2);
+            assertThat(r.at("/1/kind").asText()).isEqualTo("REFUND");
+            return null;
+        });
+        upload(t,"PERFORMANCE",traffic+"US,2026-01-02,USD,2026-01-04T00:00:00Z,0,0");
+        s.scoped(t,()->{
+            briefs.generate("us",day,t);
+            assertThat(s.json.valueToTree(briefs.read("us",day)).at("/0/payload/actions").size()).isOne();
+            return null;
+        });
+    }
+
+    @Test void onlyFullyReportedShopExpensesAffectProfitWithoutDoubleCounting() {
+        String t=company();
+        var day=LocalDate.of(2026,1,1);
+        upload(t,"SALES",HEADER+"X,A,US,USD,2026-01-01,2026-01-02T00:00:00Z,30,8,6,5,5,2,1");
+        String header="market,business_date,currency,revision_at,unallocated_ads,fixed_expenses\n";
+        s.scoped(t,()->{ briefs.generate("us",day,t); return null; });
+        upload(t,"PERFORMANCE",header+"US,2026-01-01,USD,2026-01-02T00:00:00Z,1,2");
+        s.scoped(t,()->{
+            var r=ledger.metrics("us","",Instant.now(),day,day).getFirst();
+            assertThat((BigDecimal)r.get("ads")).isEqualByComparingTo("6");
+            assertThat((BigDecimal)r.get("profit")).isEqualByComparingTo("3");
+            assertThat((BigDecimal)r.get("operatingProfit")).isEqualByComparingTo("1");
+            assertThat(ledger.metrics("us","",Instant.now(),day,day.plusDays(1)).getFirst()).doesNotContainKey("operatingProfit");
+            var sku=ledger.metrics("us","A",Instant.now(),day,day).getFirst();
+            assertThat((BigDecimal)sku.get("profit")).isEqualByComparingTo("4");
+            briefs.generate("us",day,t);
+            assertThat(briefs.read("us",day)).hasSize(2);
+            return null;
+        });
+        assertThatThrownBy(()->upload(t,"PERFORMANCE",header+"US,2026-01-02,USD,2026-01-03T00:00:00Z,1,")).hasMessageContaining("填齐");
+    }
 
     String company() {
         String tenant=Store.id();

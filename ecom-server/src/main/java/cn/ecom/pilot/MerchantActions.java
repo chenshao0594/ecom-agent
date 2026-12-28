@@ -22,7 +22,9 @@ class MerchantActions {
             @DecimalMin("0.000001") @Digits(integer=12,fraction=6) BigDecimal amount,
             @Pattern(regexp="[A-Z]{3}") String currency,@Min(1) @Max(1000000) Integer quantity,
             @Size(max=100) String supplier,@Size(max=500) String listingChecks,
-            @Min(1) @Max(10080) int validMinutes,@NotBlank @Size(max=600) String reason) {}
+            @Min(1) @Max(10080) int validMinutes,@NotBlank @Size(max=600) String reason,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Size(max=64) String experimentId) {}
     record Decision(@Min(1) int version,@NotBlank @Size(max=600) String note) {}
     record Outcome(@Min(1) int version,@NotNull LocalDate observedOn,@NotBlank @Size(max=300) String source,
                    @NotBlank @Size(max=600) String finding) {}
@@ -55,8 +57,9 @@ class MerchantActions {
             boolean research=s.entitled(c.tenant,"research");
             boolean purchase=research && s.entitled(c.tenant,"procurement");
             var rows=s.db.queryForList("select id,kind,source_mode,object_id,state,requester,approver,revision,reason,expires_at,created_at "
-                    +"from merchant_action where tenant=? and shop_id=? and (kind='AD_BUDGET' or ?) and (kind<>'PURCHASE' or ?) "
-                    +"order by seq desc limit 26 offset ?",c.tenant,c.shop,research,purchase,offset);
+                    +"from merchant_action where tenant=? and shop_id=? and (product_id is null or ?) and (kind<>'PURCHASE' or ?) "
+                    +"and (kind<>'AD_BUDGET' or product_id is null or ?) order by seq desc limit 26 offset ?",
+                    c.tenant,c.shop,research,purchase,s.entitled(c.tenant,"diagnosis"),offset);
             var modes=gateway.modes(c.tenant,c.shop,purchase);
             if (!research) modes.keySet().removeIf(k->k!=Kind.AD_BUDGET);
             return Map.of("rows",rows.stream().limit(25).toList(),"more",rows.size()>25,"modes",modes,
@@ -70,6 +73,7 @@ class MerchantActions {
     private Map<String,Object> checked(Context c,String id) {
         var r=row(c,id);
         checkKind(c,Kind.valueOf((String)r.get("kind")));
+        if ("AD_BUDGET".equals(r.get("kind")) && r.get("product_id")!=null) checkExperiment(c);
         return r;
     }
     private void openShop(Context c) {
@@ -94,9 +98,17 @@ class MerchantActions {
         if (!hash.equals(found.getFirst().get("request_hash"))) throw conflict("此请求号已用于另一份方案");
         return (String)found.getFirst().get("id");
     }
+    private void checkExperiment(Context c) {
+        s.require(c.tenant,c.actor,"research");
+        s.require(c.tenant,c.actor,"diagnosis");
+    }
     String propose(Context c,Proposal in) {
         String hash=TikTokShop.digest(s.encode(in));
-        String existing=access(c,true,()->{checkKind(c,in.kind);return replay(c,in,hash);});
+        String existing=access(c,true,()->{
+            checkKind(c,in.kind);
+            if (in.experimentId!=null) checkExperiment(c);
+            return replay(c,in,hash);
+        });
         if (existing!=null) return existing;
         var plan=access(c,true,()->plan(c,in));
         var before=read(plan.target);
@@ -129,6 +141,19 @@ class MerchantActions {
         var t=gateway.target(c.tenant,c.shop,(String)shop.get("market"),in.kind,in.mode,in.objectId,seller?in.skuId:"");
         var desired=new TreeMap<String,String>();
         String product=null;
+        if (in.experimentId!=null) {
+            checkExperiment(c);
+            if (in.kind!=Kind.AD_BUDGET) throw bad("仅广告预算可关联实验");
+            var data=s.one("select inputs from ad_experiment where tenant=? and shop_id=? and id=?",c.tenant,c.shop,in.experimentId);
+            var trial=s.decode(data.get("inputs"),new TypeReference<AdExperiments.Trial>(){});
+            if (!trial.campaign().equals(in.objectId) || !trial.currency().equals(in.currency)
+                    || (in.mode==Mode.DEMO ? trial.advertiser()!=null : !t.account().equals(trial.advertiser())))
+                throw conflict("实验与广告账号、活动或币种不匹配");
+            var evidence=AdExperiments.evidence(s,c.shop,in.experimentId);
+            if (evidence==null) throw conflict("实验依据已更新，请重新测算");
+            desired.putAll(evidence);
+            product=trial.productId();
+        }
         if (in.kind!=Kind.AD_BUDGET) {
             if (in.productId==null) throw bad("请选择当前店铺的商品档案");
             var p=s.one("select id,task_id,sku,candidate,draft,draft_version from product where tenant=? and shop_id=? and id=?",c.tenant,c.shop,in.productId);
@@ -198,6 +223,8 @@ class MerchantActions {
     }
     private boolean sourceValid(Map<String,Object> r,Map<String,String> d) {
         if (r.get("product_id")==null) return true;
+        if (d.containsKey("experimentId") && AdExperiments.evidence(s,(String)r.get("shop_id"),d.get("experimentId"))==null)
+            return false;
         var p=s.one("select p.task_id,p.sku,p.draft_version,sh.time_zone from product p join shop sh on sh.tenant=p.tenant and sh.id=p.shop_id where p.tenant=? and p.shop_id=? and p.id=?",
                 r.get("tenant"),r.get("shop_id"),r.get("product_id"));
         if (!Objects.equals(p.get("task_id"),d.get("sourceTask")) || !Objects.equals(p.get("sku"),d.get("sellerSku"))) return false;
@@ -219,7 +246,7 @@ class MerchantActions {
                 openShop(c);
                 if (!bound(c,r)) return null;
                 if (!eligible(c,(String)r.get("requester"),false)) throw conflict("申请人已失去店铺操作权限");
-                if (!sourceValid(r,s.decode(r.get("proposed"),STRINGS))) { change(c,r,"STALE","商品或报价已变化，请重新申请",Map.of()); return null; }
+                if (!sourceValid(r,s.decode(r.get("proposed"),STRINGS))) { change(c,r,"STALE","商品、报价或投放依据已变化，请重新申请",Map.of()); return null; }
                 s.db.update("update merchant_action set approver=? where tenant=? and id=?",c.actor,c.tenant,id);
             }
             String next=switch(decision) {case "approve"->"APPROVED";case "reject"->"REJECTED";case "cancel"->"CANCELLED";default->throw bad("审批动作无效");};
@@ -230,6 +257,7 @@ class MerchantActions {
     private boolean stillAuthorized(Context c,Map<String,Object> r) {
         return Boolean.TRUE.equals(r.get("shop_enabled")) && s.entitled(c.tenant,"execution")
                 && (r.get("product_id")==null || s.entitled(c.tenant,"research"))
+                && (r.get("product_id")==null || !"AD_BUDGET".equals(r.get("kind")) || s.entitled(c.tenant,"diagnosis"))
                 && (!"PURCHASE".equals(r.get("kind")) || s.entitled(c.tenant,"procurement"))
                 && eligible(c,(String)r.get("requester"),false) && eligible(c,(String)r.get("approver"),true);
     }

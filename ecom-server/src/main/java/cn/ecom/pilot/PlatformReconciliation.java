@@ -11,7 +11,7 @@ import static cn.ecom.pilot.Store.*;
 @Service
 class PlatformReconciliation {
     // Rank across all successful runs before filtering by order date. Staging is never a source of business facts.
-    private static final String LATEST_ORDERS="""
+    static final String LATEST_ORDERS="""
         with versions as (select o.*,row_number() over(partition by o.order_id order by o.updated_sec desc,r.seq desc) as rn
         from platform_order o join platform_sync r on r.tenant=o.tenant and r.id=o.run_id
         where r.tenant=? and r.connection_id=? and r.state='SUCCEEDED' and r.seq<=?)
@@ -49,6 +49,13 @@ class PlatformReconciliation {
         return Map.of("total",total,"rows",rows);
     }
 
+    void requireCoverage(String conn,Map<String,Object> run,LocalDate day,ZoneId zone) {
+        if (day==null) throw bad("请选择订单经营日");
+        long min=s.db.queryForObject("select min(since_sec) from platform_sync where tenant=? and connection_id=? and state='SUCCEEDED' and seq<=?",
+                Long.class,s.tenant(),conn,run.get("seq"));
+        if (min>day.atStartOfDay(zone).toEpochSecond() || ((Number)run.get("until_sec")).longValue()<day.plusDays(1).atStartOfDay(zone).toEpochSecond())
+            throw bad("同步范围未覆盖所选完整经营日，请补拉历史或选择较新的批次");
+    }
     record BookRow(int line,Map<String,String> data) {}
     record Key(String id,String warehouse) implements Comparable<Key> {
         @Override public int compareTo(Key other) { int first=id.compareTo(other.id); return first==0?warehouse.compareTo(other.warehouse):first; }
@@ -60,11 +67,7 @@ class PlatformReconciliation {
         var run=published(conn,runId);
         ZoneId zone=ZoneId.of((String)c.get("time_zone"));
         if (orderBook!=null) {
-            if (day==null) throw bad("请选择订单经营日");
-            long min=s.db.queryForObject("select min(since_sec) from platform_sync where tenant=? and connection_id=? and state='SUCCEEDED' and seq<=?",
-                    Long.class,s.tenant(),conn,run.get("seq"));
-            if (min>day.atStartOfDay(zone).toEpochSecond() || ((Number)run.get("until_sec")).longValue()<day.plusDays(1).atStartOfDay(zone).toEpochSecond())
-                throw bad("同步范围未覆盖所选完整经营日，请补拉历史或选择较新的批次");
+            requireCoverage(conn,run,day,zone);
         } else day=((Timestamp)run.get("finished_at")).toInstant().atZone(zone).toLocalDate();
         String signature=TikTokShop.digest(day+"|"+orderBook+"|"+stockBook);
         var prior=s.db.queryForList("select id from platform_recon where tenant=? and run_id=? and fingerprint=?",String.class,s.tenant(),runId,signature);

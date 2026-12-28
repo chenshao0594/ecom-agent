@@ -13,6 +13,7 @@ import static cn.ecom.pilot.Store.bad;
 @RestController
 class ShopPerformance {
     private static final List<String> TRAFFIC=List.of("sessions","converting_sessions");
+    static final List<String> EXPENSES=List.of("unallocated_ads","fixed_expenses");
     private static final List<String> INVENTORY=List.of("cost_of_sales","opening_inventory_cost","closing_inventory_cost");
     private static final TypeReference<Map<String,String>> ROW=new TypeReference<>(){};
     private final Store s;
@@ -24,11 +25,19 @@ class ShopPerformance {
         if (revision.isAfter(Instant.now())) throw bad("经营日报修订时间不能晚于当前时间");
         r.put("revision_at",revision.truncatedTo(ChronoUnit.MICROS).toString());
         boolean traffic=group(r,TRAFFIC), inventory=group(r,INVENTORY);
-        if (!traffic && !inventory) throw bad("请至少填写完整的会话组或库存成本组");
+        boolean expenses=group(r,EXPENSES);
+        if (!traffic && !inventory && !expenses) throw bad("请至少填写完整的会话、库存成本或店铺费用组");
         if (traffic) {
             int sessions=Integer.parseInt(r.get("sessions")),converted=Integer.parseInt(r.get("converting_sessions"));
             if (sessions<0 || converted<0 || converted>sessions) throw bad("下单会话数须介于零和访问会话数之间");
             r.put("sessions",Integer.toString(sessions));r.put("converting_sessions",Integer.toString(converted));
+        }
+        for (String key:EXPENSES) {
+            if (!expenses) { r.remove(key); continue; }
+            var amount=new BigDecimal(r.get(key));
+            if (amount.signum()<0 || amount.scale()<0 || amount.scale()>6 || amount.precision()-amount.scale()>12)
+                throw bad("店铺费用金额无效");
+            r.put(key,amount.stripTrailingZeros().toPlainString());
         }
         if (inventory) for (String key:INVENTORY) {
             var d=new BigDecimal(r.get(key));
@@ -63,14 +72,17 @@ class ShopPerformance {
     List<Map<String,Object>> calculate(String tenant,String shop,LocalDate from,LocalDate to,Instant asOf) {
         long days=ChronoUnit.DAYS.between(from,to)+1;
         if (days<1 || days>366) throw bad("经营效率统计范围须在 1 至 366 天之间");
-        var rows=s.db.queryForList("""
+        var rows=known(s,tenant,shop,from,to,asOf);
+        var currencies=new LinkedHashMap<String,List<Map<String,Object>>>();
+        for (var row:rows) currencies.computeIfAbsent((String)row.get("currency"),k->new ArrayList<>()).add(row);
+        return currencies.entrySet().stream().map(c->summarize(c.getKey(),c.getValue(),days)).toList();
+    }
+    static List<Map<String,Object>> known(Store s,String tenant,String shop,LocalDate from,LocalDate to,Instant asOf) {
+        return s.db.queryForList("""
             with versions as (select p.*,row_number() over(partition by currency,business_date order by revision_at desc) as rank_no
             from shop_performance p where tenant=? and shop_id=? and business_date between ? and ? and revision_at<=? and imported_at<=?)
             select currency,business_date,data,material_id,line,revision_at from versions where rank_no=1 order by currency,business_date
             """,tenant,shop,from,to,Timestamp.from(asOf),Timestamp.from(asOf));
-        var currencies=new LinkedHashMap<String,List<Map<String,Object>>>();
-        for (var row:rows) currencies.computeIfAbsent((String)row.get("currency"),k->new ArrayList<>()).add(row);
-        return currencies.entrySet().stream().map(c->summarize(c.getKey(),c.getValue(),days)).toList();
     }
     private Map<String,Object> summarize(String currency,List<Map<String,Object>> rows,long days) {
         long sessions=0,converted=0; int trafficDays=0,stockDays=0;

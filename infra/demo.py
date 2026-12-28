@@ -90,7 +90,7 @@ def sales(anchor, tenant):
     return output.getvalue()
 
 
-def daily_samples(merchant, anchor):
+def daily_samples(merchant, anchor, remote):
     zone = ZoneInfo("America/Los_Angeles")
     today = datetime.now(zone).date()
     day, previous = today - timedelta(days=1), today - timedelta(days=2)
@@ -107,13 +107,14 @@ def daily_samples(merchant, anchor):
             writer.writerow([f"BRIEF-{today}-{offset}-{n}", "TR-112", "US", "USD", on, f"{on}T10:00:00Z",
                              revenue//2, 145, 90, 55, ads//2, 22, 10, int(offset == 1 and n == 0)])
     merchant.upload("SALES", "demo-daily-orders.csv", output.getvalue())
-    observation = (ROOT / "examples/observations.csv").read_text().replace("2026-10-21", str(day))
+    sample = "tiktok-stock-plan.csv" if remote else "observations.csv"
+    observation = (ROOT / "examples" / sample).read_text().replace("2026-10-21", str(day)).replace("STORE_ID", remote or "")
     merchant.upload("OBSERVATION", "demo-inventory-feedback.csv", observation)
     output = io.StringIO()
     writer = csv.writer(output, lineterminator="\n")
-    writer.writerow("market business_date currency revision_at sessions converting_sessions cost_of_sales opening_inventory_cost closing_inventory_cost".split())
+    writer.writerow("market business_date currency revision_at sessions converting_sessions cost_of_sales opening_inventory_cost closing_inventory_cost unallocated_ads fixed_expenses".split())
     for on in (previous, day):
-        writer.writerow(["US", on, "USD", f"{on}T23:59:59Z", 200, 16, 200, 1100, 900])
+        writer.writerow(["US", on, "USD", f"{on}T23:59:59.100Z", 200, 16, 200, 1100, 900, 15 if on == previous else 20, 80])
     merchant.upload("PERFORMANCE", "demo-performance.csv", output.getvalue())
     brief = merchant.api(f"/shops/us/briefs?day={day}", "POST")["versions"][0]
     return brief
@@ -159,6 +160,36 @@ def platform_demo(merchant):
     report = merchant.api(path + "/reports", "POST", {"run": run, "day": str(day), "follow": follow, **refs})
     result = merchant.api(path + "/reports/" + report["id"])
     print(f"{merchant.tenant} · TikTok Shop 只读对账 {result['total']} 项 · {merchant.url}/#/{merchant.tenant}/sync")
+    template = (ROOT / "examples/tiktok-settlement-book.csv").read_text()
+    data = template.replace("STORE_ID", connection["remote_id"]).replace("2026-01-01", str(day)).replace("20260101", day.strftime("%Y%m%d"))
+    book = merchant.upload("SETTLEMENT_BOOK", f"demo-{day}-settlement.csv", data)
+    finance = path + "/runs/" + run + "/settlements"
+    batch = merchant.api(finance, "POST", {"day": str(day), "bookId": book,
+                        "requestId": str(uuid5(NAMESPACE_URL, "settlement-v1/" + run))})["id"]
+
+    def settlement():
+        data = merchant.api(finance + "/" + batch)
+        if data["batch"]["state"] in {"FAILED", "STOPPED"}:
+            raise RuntimeError(data["batch"]["message"])
+        return data
+
+    result = wait_for(settlement, lambda row: row["batch"]["state"] == "SUCCEEDED", "卖家结算核对")
+    for total in result["totals"]:
+        print(f"{merchant.tenant} · 已结算 {total['settled']} 单 · 净额 {total['net']} {total['currency']} · 成本齐全 {total['costed']} 单")
+    return connection["remote_id"]
+
+
+def experiment_demo(merchant, product_id, day):
+    key = str(uuid5(NAMESPACE_URL, f"ad-test-v2/{merchant.tenant}/{product_id}/{day}"))
+    trial = {"requestId": key, "productId": product_id, "campaign": "9001", "source": "TikTok Shop 演示 · 短视频",
+             "window": "点击后 7 天", "start": day, "end": day, "currency": "USD", "spend": 60, "attributed": 12,
+             "control": {"audience": 1000, "orders": 12, "baselineAudience": 1000, "baselineOrders": 4,
+                         "design": "同期随机留出，每位下单用户一单一件"},
+             "funnel": {"reached": 10000, "clicked": 1000, "added": 100, "purchased": 12}}
+    path = "/shops/us/experiments"
+    experiment = merchant.api(path, "POST", trial)["id"]
+    metrics = merchant.api(path + "/" + experiment)["result"]
+    print(f"{merchant.tenant} · 估计新增 {metrics['incremental']} 单 · 增量成本 {metrics['incrementalCost']} USD · {metrics['advice']}")
 
 
 def controlled_demo(merchant, product):
@@ -192,6 +223,9 @@ def controlled_demo(merchant, product):
 
 def prepare(merchant):
     tenant = merchant.tenant
+    if not merchant.api("/shops/us/strategy"):
+        merchant.api("/shops/us/strategy", "PUT", {"revision": 1, "positioning": "美国短途旅行，优先轻量收纳用品",
+                     "exclusions": "易碎,玻璃", "maxMoq": 200})
     q = merchant.upload("QUOTE", "demo-quotes.csv", (ROOT / "examples/quotes.csv").read_text())
     e = merchant.upload("EVIDENCE", "demo-evidence.csv", (ROOT / "examples/evidence.csv").read_text())
     request_id = str(uuid5(NAMESPACE_URL, "ecom-pilot/research-demo-v1/" + tenant))
@@ -207,6 +241,11 @@ def prepare(merchant):
         return next(p for p in merchant.api("/products") if p["id"] == product_id)
 
     record = product()
+    if not record["stages"]:
+        review = datetime.now(ZoneInfo("America/Los_Angeles")).date() + timedelta(days=14)
+        merchant.api(f"/shops/us/products/{product_id}/stage", "PUT",
+                     {"revision": 1, "stage": "TRIAL", "goal": "核对自然转化与投放增量，单件贡献至少 3 美元",
+                      "constraints": "放量前核对补货周期和可售量", "budget": 500, "currency": "USD", "reviewOn": str(review)})
     if not record["pricing"]:
         merchant.api(path + "/pricing", "PUT", {"sourceTask": record["task_id"], "price": 30, "ad": 5, "target": 3})
     anchor = datetime.fromisoformat(task["created_at"].replace("Z", "+00:00")).astimezone(ZoneInfo("America/Los_Angeles")).date()
@@ -231,9 +270,10 @@ def prepare(merchant):
                   "localName": supplier["name_en"], "localSpec": supplier["spec_en"]}
         preview = merchant.api(path + "/listing", "POST", fields)
         merchant.api(path + "/listing", "PUT", {**fields, "previewKey": preview["previewKey"]})
-    platform_demo(merchant)
+    remote = platform_demo(merchant)
     controlled_demo(merchant,product_id)
-    brief = daily_samples(merchant, anchor)
+    brief = daily_samples(merchant, anchor, remote)
+    experiment_demo(merchant, product_id, brief["business_date"])
     ready = wait_for(product, lambda p: any(r["result"] and r["criteria"] == "演示 · 首轮试卖复盘" for r in p["reviews"]), "试卖复盘")
     initial = next(r["result"]["tracking"] for r in ready["reviews"] if r["criteria"] == "演示 · 首轮试卖复盘")
     print(f"{tenant} · {len(task['report']['items'])} 款候选 · 首轮每件贡献利润 {initial['perUnitProfit']:.2f} USD")

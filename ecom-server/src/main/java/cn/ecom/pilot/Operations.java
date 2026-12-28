@@ -35,7 +35,13 @@ class Operations {
         var products=s.db.queryForList("select id,shop_id,sku,spec,task_id,candidate,draft,draft_version,pricing,(select updated_at from task t where t.tenant=p.tenant and t.id=p.task_id) as assessed_at,(select time_zone from shop sh where sh.tenant=p.tenant and sh.id=p.shop_id) as time_zone from product p where tenant=? and shop_id in ("
                 +VISIBLE_SHOPS+") order by sku,spec",tenant,tenant,actor);
         boolean diagnosis=s.entitled(tenant,"diagnosis");
+        var stages=s.db.queryForList("""
+            select h.* from product_stage h join product p on h.tenant=p.tenant and h.product_id=p.id
+            where p.tenant=? and p.shop_id in (
+            """+VISIBLE_SHOPS+") order by h.product_id,h.revision desc",tenant,tenant,actor);
+        var history=stages.stream().collect(java.util.stream.Collectors.groupingBy(row->row.get("product_id")));
         for (var p:products) {
+            p.put("stages",history.getOrDefault(p.get("id"),List.of()));
             for (String field:List.of("candidate","draft","pricing")) if (p.get(field)!=null) p.put(field,s.decode(p.get(field),OBJECT));
             @SuppressWarnings("unchecked") var stored=(Map<String,Object>)p.get("candidate");
             Research.enrichLegacy(stored,((Timestamp)p.remove("assessed_at")).toInstant().atZone(ZoneOffset.UTC).toLocalDate(),s);

@@ -97,6 +97,7 @@ class Workers {
             browserGrant(tenant,task,run,Tasks.ACTIVE);
             tasks.hold(tenant,task,"PAUSED",switch (code.code) {
                 case "IDENTITY" -> "页面店铺或站点不符，已停止采集";
+                case "CHANGED" -> "交还时授权资料已变化，请恢复任务重新核对最新页面";
                 case "SOURCE" -> "授权来源缺少可核验的资料，需补充市场证据或更换来源";
                 default -> "浏览器会话中断，请恢复任务重新采集";
             }); return null;

@@ -54,8 +54,9 @@ class Tasks {
         String task=id();
         s.db.update("""
                 insert into task(tenant,id,owner_login,request_id,goal,shop_id,market,wanted,quote_id,evidence_id,
-                use_page,manual_review,capital_limit,budget_currency,status,message,reserved) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'WAITING_INPUT','',0)
-                """,tenant,task,actor,r.requestId.toString(),r.goal.strip(),r.shop,shop.get("market"),r.wanted,r.quoteId,r.evidenceId,r.usePage,r.usePage && r.manualReview,r.capitalLimit,r.budgetCurrency);
+                use_page,manual_review,capital_limit,budget_currency,strategy_snapshot,status,message,reserved) values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'WAITING_INPUT','',0)
+                """,tenant,task,actor,r.requestId.toString(),r.goal.strip(),r.shop,shop.get("market"),r.wanted,r.quoteId,r.evidenceId,
+                r.usePage,r.usePage && r.manualReview,r.capitalLimit,r.budgetCurrency,OperatingPlans.snapshot(s,r.shop));
         enqueue(tenant,locked(task));
         return snapshot(task);
     }
@@ -138,7 +139,8 @@ class Tasks {
         event(tenant,task,status,reason);
     }
     Map<String,Object> snapshot(String task) {
-        var t=s.one("select "+SUMMARY+",capital_limit,budget_currency,quote_id,evidence_id,use_page,manual_review,controller,report from task where tenant=? and id=?",s.tenant(),task);
+        var t=s.one("select "+SUMMARY+",capital_limit,budget_currency,quote_id,evidence_id,use_page,manual_review,controller,report,strategy_snapshot from task where tenant=? and id=?",s.tenant(),task);
+        if (t.get("strategy_snapshot")!=null) t.put("strategy_snapshot",s.decode(t.get("strategy_snapshot"),OperatingPlans.STRATEGY));
         if (t.get("report")!=null) {
             Map<String,Object> report=s.decode(t.get("report"),new TypeReference<>(){});
             if (report.get("items") instanceof List<?> items && report.get("generatedAt") instanceof String generated) {

@@ -57,6 +57,15 @@ export interface Overview {
     state: string
     reason: string
   }[]
+  settlementChecks: {
+    shop_id: string
+    connection_id: string
+    source_mode: string
+    run_id: string
+    id: string
+    business_date: string
+    pending: number
+  }[]
   platformChecks: {
     shop_id: string
     connection_id: string
@@ -154,7 +163,17 @@ export interface Item {
   quoteBatch: string
   productId?: string
 }
+export interface Strategy {
+  revision: number
+  positioning: string
+  exclusions: string | null
+  maxMoq: number | null
+  marginFloor: number | null
+  capital: number | null
+  currency: string | null
+}
 export interface Detail extends Task {
+  strategy_snapshot?: Strategy | null
   plan: string[]
   quote_id: string | null
   evidence_id: string | null
@@ -169,6 +188,10 @@ export interface Metric {
   sales: number
   ads: number
   profit: number
+  unallocatedAds?: number
+  fixedExpenses?: number
+  operatingProfit?: number
+  expenseMissingDays?: number
   diagnosis: string
   perUnitProfit?: number
 }
@@ -195,7 +218,28 @@ export interface Pricing {
   quoteBatch: string
   asOf: string
 }
+export const stages: Record<string, string> = {
+  SELECT: '选品期',
+  PREPARE: '小批量准备',
+  LAUNCH: '新品上架',
+  TRIAL: '测款期',
+  GROWTH: '成长期',
+  MATURE: '成熟期',
+  DECLINE: '衰退期',
+  CLEARANCE: '清仓期',
+}
 export interface Product {
+  stages: {
+    revision: number
+    stage: string
+    goal: string
+    budget: number
+    currency: string
+    constraints_note: string
+    review_on: string
+    actor: string
+    created_at: string
+  }[]
   shop_id: string
   id: string
   task_id: string
@@ -271,6 +315,7 @@ export const kindNames: Record<string, string> = {
   SALES: '经营报表',
   PERFORMANCE: '转化与库存周转报表',
   ORDER_BOOK: 'TikTok 订单核对表',
+  SETTLEMENT_BOOK: 'TikTok 卖家结算核对表',
   STOCK_BOOK: 'TikTok 库存核对表',
   OBSERVATION: '库存与买家反馈',
 }

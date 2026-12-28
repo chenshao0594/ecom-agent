@@ -150,6 +150,16 @@ async def run_session(session, scope):
                 if not browser.is_connected() or page.is_closed():
                     raise RuntimeError("browser session closed")
                 scope = await server(ref, "scope")
+                if scope["status"] == "VERIFYING":
+                    code = "SOURCE"
+                    latest_doc, latest_citation = await source_document(scope["source"])
+                    current_shop, current_market, current_rows = read_facts(latest_doc)
+                    if (current_shop, current_market) != (shop, market):
+                        code = "IDENTITY"
+                        raise ValueError(code)
+                    if (latest_citation, current_rows) != (citation, rows):
+                        code = "CHANGED"
+                        raise ValueError(code)
                 if scope["status"] == "VERIFYING" or (scope["status"] == "RUNNING" and not scope["review"]):
                     identity = page.locator("main")
                     site = await identity.get_attribute("data-shop"), await identity.get_attribute("data-market")

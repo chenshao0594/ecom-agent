@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
+import SettlementPanel from './SettlementPanel.vue'
 type Connection = {
   id: string
   source_mode: string
@@ -67,9 +68,13 @@ const states: Record<string, string> = {
   FAILED: '失败',
   STOPPED: '已停止',
 }
+const [connectionId, linkedRun, linkedBatch] = p.initialConnection.split('~')
+const linked = ref(
+  !!linkedRun && !!linkedBatch && [linkedRun, linkedBatch].every((v) => /^[0-9a-f-]{36}$/.test(v)),
+)
 const modes = ref<string[]>([]),
   connections = ref<Connection[]>([]),
-  selected = ref(p.initialConnection),
+  selected = ref(connectionId),
   mode = ref('DEMO'),
   start = ref(regionDay(7)),
   automatic = ref(false)
@@ -154,6 +159,10 @@ async function refresh(reset = false) {
   const follow = !chosen.value || chosen.value === published.value
   published.value = data.published
   if (follow) chosen.value = data.published
+  if (linked.value && selected.value === connectionId && data.published) {
+    chosen.value = linkedRun
+    linked.value = false
+  }
   await facts()
   const checking =
     connection.value?.enabled && data.follow && data.published && data.checked !== data.published
@@ -369,6 +378,12 @@ onUnmounted(() => {
               {{ time(r.finished_at!) }} · #{{ r.seq }}
             </option>
             <option v-if="!runs.some((r) => r.id === published)" :value="published">最近完成批次</option>
+            <option
+              v-if="chosen && chosen !== published && !runs.some((r) => r.id === chosen)"
+              :value="chosen"
+            >
+              结算关联批次
+            </option>
           </select>
         </label>
         <button v-if="moreRuns" :disabled="busy" @click="loadOlder">载入更早批次</button>
@@ -421,6 +436,17 @@ onUnmounted(() => {
       :yesterday="regionDay(1)"
       @refresh="reportRefresh().catch(fail)"
       @materials="emit('materials')"
+    />
+    <SettlementPanel
+      v-if="chosen"
+      :key="'finance/' + connection.id + '/' + chosen"
+      :base="base"
+      :endpoint="url + '/' + connection.id + '/runs/' + chosen + '/settlements'"
+      :initial="chosen === linkedRun && connection.id === connectionId ? linkedBatch : ''"
+      :books="materials.filter((m) => m.shop_id === shop.id && m.kind === 'SETTLEMENT_BOOK')"
+      :writable="writable"
+      :enabled="connection.enabled"
+      :yesterday="regionDay(1)"
     />
   </template>
 </template>
