@@ -49,6 +49,14 @@ export interface Tracking {
   alerts: string[]
 }
 export interface Overview {
+  actionInbox: {
+    id: string
+    shop_id: string
+    kind: import('./actions').ActionKind
+    object_id: string
+    state: string
+    reason: string
+  }[]
   platformChecks: {
     shop_id: string
     connection_id: string
@@ -261,6 +269,7 @@ export const kindNames: Record<string, string> = {
   QUOTE: '供应商报价',
   EVIDENCE: '市场证据',
   SALES: '经营报表',
+  PERFORMANCE: '转化与库存周转报表',
   ORDER_BOOK: 'TikTok 订单核对表',
   STOCK_BOOK: 'TikTok 库存核对表',
   OBSERVATION: '库存与买家反馈',
@@ -276,3 +285,12 @@ export const time = (v: string) =>
 export const money = (v: number | null, c: string) =>
   v === null ? '待补' : new Intl.NumberFormat('zh-CN', { style: 'currency', currency: c }).format(v)
 export const today = () => new Date().toISOString().slice(0, 10)
+export function shopDay(timeZone: string, offset = 0) {
+  const local = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date())
+  return new Date(Date.parse(local + 'T00:00:00Z') + offset * 86400000).toISOString().slice(0, 10)
+}

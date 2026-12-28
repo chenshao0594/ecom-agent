@@ -10,7 +10,7 @@
 python3 infra/demo.py
 ```
 
-脚本为基础设施生成本机随机密钥，通过登录、文件导入、选品、试卖、每日清单和 TikTok Shop 只读接口准备两家样例企业，并输出各业务页面链接。首次构建需要下载依赖。同一天重复执行会复用选品请求、原件、试卖计划、同步批次和对账报告。只需空工作区时可执行 `python3 infra/configure.py` 和 `docker compose up -d --build --wait`。
+脚本为基础设施生成本机随机密钥，为两家样例企业准备选品、试卖、每日清单、TikTok Shop 对账、操作审批和经营效率报表，并输出入口链接。首次构建需要下载依赖。同一天重复执行会复用原任务、原件、计划、同步批次和审批申请。只需空工作区时可执行 `python3 infra/configure.py` 和 `docker compose up -d --build --wait`。
 
 默认本机 [企业工作台](http://127.0.0.1:8780) 和 [平台管理端](http://127.0.0.1:8780/platform) 的演示账号均为 **`admin`**，密码均为 **`admin0594`**。企业入口进入远帆贸易，平台入口进入平台管理。切换入口前可先退出当前会话。已有演示环境重新运行上面的命令即可启用这组凭据。停止服务可运行 `docker compose down`，业务数据保存在项目专属的 MySQL 卷。
 
@@ -52,6 +52,43 @@ Linux 或 macOS 部署可在授权文件补充 `refreshToken` 和 `accessTokenEx
 
 本地演示使用独立的签名 HTTP 模拟平台和独立样例台账，随包可重放。买家支付总额与结算净收入分别存储和展示。对账处理意见保存在本企业内。真实店铺的授权范围、订单和库存数值需用卖家账号及同期台账验收。
 
+## 演示商品发布、调价、预算与采购
+
+在企业工作台打开「操作审批」。申请人提交一项操作后，企业管理员可对照店铺、账号、当前值、拟执行值和有效期批准或驳回。管理员也可以批准本人发起的单项申请。已批准的操作可由该店铺的运营成员或管理员执行。申请人、批准人和店铺的授权在提交前会再查一次。[打开远帆的操作审批](http://127.0.0.1:8780/#/voyage/actions)
+
+| 演示记录 | 可以验证什么 |
+| --- | --- |
+| 商品发布 `7901` | 查看合成店铺从草稿到在售的回执，以及采用的标题和描述。自行发起演示时可选草稿 `7902`、平台 SKU `8902` 和本地商品 `TR-080` |
+| SKU 调价 `7001 / 8101` | 在待审批记录中核对原价 30 USD 和目标 32 USD。填写处理说明并批准，点击「执行已批准操作」，从接收方再读最新售价 |
+| 广告活动 `9001` | 已批准把演示活动日预算从 100 调到 150 USD。执行后核对账号和预算，再填写观察日期、证据来源与实际结果。工作台会显示待处理操作 |
+| 采购单 `DEMO-PO-001` | 下载已签发的 100 件采购单，每件 8 USD，合计 800 USD。下载回执格式，依据供应商回函填写 `outcome` 和 `reference`，再上传核验。演示时可填写 `CONFIRMED` 和自拟演示回执号 |
+
+同一账号的同一商品或活动同时只能有一笔已批准且未结的操作。提交前原值或已采用的草案有变化时，申请停止并保存差异。提交中断后，工作台显示「结果待核验」，重复点击沿用原单。可重新读取接收方，或由管理员上传与原单对应的凭据。平台审核中的刊登每 5 分钟复查，超过 72 小时转负责人跟进。核实操作后可另行记录经营效果。合成接收方将各店铺的商品、预算和采购单分别保存在本机 Docker 卷，重启后仍可查询。
+
+需要演示异常处理时，合成店铺提供两份专用草稿。商品 `7998`、SKU `8998` 第一次查回时在审核中，再次核验时通过。商品 `7999`、SKU `8999` 的审核会被拒绝。模拟采购单编号以 `DEMO-LOST-REPLY-` 开头时，模拟供应商接单后中断回执，点击「重新读取接收方状态」可按原操作号核实。
+
+### 接入正式账号与采购回执
+
+在 `TIKTOK_ACCOUNTS_DIR` 下为需要正式执行的店铺创建独立文件，例如 `voyage/us.writes.json`。通过 `actions` 逐项开通能力。以下值为占位符，只填写实际启用动作所需的授权。卖家商品读取与修改须获店铺授权，广告读取与修改须获相应广告主授权。服务端从只读挂载目录载入凭据。
+
+```json
+{
+  "actions": ["PUBLISH", "PRICE", "AD_BUDGET"],
+  "shopId": "卖家店铺编号",
+  "sellerType": "LOCAL",
+  "appKey": "卖家应用标识",
+  "appSecret": "卖家应用密钥",
+  "accessToken": "卖家授权令牌",
+  "advertiserId": "广告主编号",
+  "adsAccessToken": "广告平台授权令牌"
+}
+```
+
+- **商品发布**使用已在卖家后台备好类目、授权主图、SKU、资质的草稿。审批绑定选定的本地商品、草案版本和平台草稿快照。提交已采用的标题与描述，查回在售状态及相同内容才标为已核实。[部分编辑商品](https://partner.tiktokshop.com/docv2/page/650a98d74a0bb702c06c3289) · [读取商品](https://partner.tiktokshop.com/docv2/page/6509d85b4a0bb702c057fdda)
+- **SKU 调价**支持本土卖家的在售 SKU，使用店铺销售币种，单次修改一个 SKU 的售价。[TikTok Shop 价格与库存接口指引](https://partner.tiktokshop.com/docv2/page/solution-guidance-product-api)
+- **广告预算**使用 TikTok for Business v1.3 的广告主与活动接口，核对账号、币种及日预算模式，修改一个已有活动的日预算。[TikTok for Business 官方 SDK](https://github.com/tiktok/tiktok-business-api-sdk/tree/main/python_sdk)
+- **采购**需要套餐同时开通选品、逐次审批执行和采购。选取商品档案中的有效报价，校验起订量、采购币种、单价与总额。选择「采购单与供应商回执」签发 CSV，交给供应商后导入回执。保留模板中的操作号、账号、采购单编号、SKU、供应商、数量及金额。结果填写 `CONFIRMED` 或 `NO_EFFECT`，凭证编号填写供应商实际回执号。系统保存原始回执、摘要和登记人。选择「本地演示」可体验独立模拟供应商自动接单。
+
 ## 体验选品与复查
 
 1. 使用 `admin` 登录企业入口，在工作台点击「使用调研样例」。这会把两份合成 CSV 导入当前企业，并关联到目标。也可先到「企业资料」上传自己的文件。
@@ -81,7 +118,7 @@ Java 在事务内绑定企业身份，查询按企业编号限定，成员通过
 
 默认运行可复算的证据匹配流程，优先比较单款资金适配程度，同档按保守贡献利润率排序。离线生成上架资料与每日清单也可直接运行。启用主模型时，在 `.env` 显式填写 `OPENAI_MODEL` 和 `OPENAI_API_KEY`，再执行 `docker compose up -d agent`。编排服务将本次候选的必要摘要发给配置的模型。Java 校验返回的报价行号、数量和原始证据，正式金额取自 Java。报告会列出实际使用的方法。
 
-授权来源目录位于 [ecom-computer/catalog](ecom-computer/catalog)。默认来源为本地合成资料页。接入获准的 HTTPS 资料页时，在 `sources.json` 中将来源映射到一个固定的 `https` 地址，并通过 `RESEARCH_SOURCE` 为新店铺指定来源。页面适配协议见[示例资料页](ecom-computer/catalog/travel-us.html)。执行器只读指定文档，将提取的文本放入禁用脚本和网络的阅读视图。接管支持独占滚动核对，交还时旧票据失效。私有网页登录、noVNC 桌面和外部发布属于后续接入项。TikTok Shop 官方只读接口通过 Java 的卖家授权连接器访问。
+网页采集默认使用本地合成资料页。接入获准的 HTTPS 资料页时，在 `sources.json` 中映射固定地址，通过 `RESEARCH_SOURCE` 为新店铺指定来源。执行器将文本放入禁用脚本和网络的阅读视图。接管支持独占滚动核对，交还时旧票据失效。商家私有网页登录和 noVNC 桌面仍待试点。TikTok Shop 读写从 Java 的卖家授权接口执行。[授权来源目录](ecom-computer/catalog) · [页面适配示例](ecom-computer/catalog/travel-us.html)
 
 ## 文件与核算口径
 
@@ -96,6 +133,9 @@ Java 在事务内绑定企业身份，查询按企业编号限定，成员通过
 | [仓库核对表](examples/tiktok-stock-book.csv) | 按平台店铺、带时区的快照时点、SKU ID 和仓库 ID 填可售量，选填预留量 |
 | [退款修订](examples/refund.csv) | 使用原订单日期与新的 `revision_at`，按已扣退款的净收入更新整行。售后损失只填尚未计入净收入的损失 |
 | [库存与买家反馈](examples/observations.csv) | 每个店铺、SKU、经营日一条完整观察。库存组填写可售量、日均销量及下一批可售天数，反馈组填写样本数、同类问题数和原因。可只填一个完整组，后续批次整行替换 |
+| [转化与库存周转报表](examples/performance.csv) | 每行对应店铺、经营日、币种的完整修订。`sessions` 和 `converting_sessions` 填访问及下单会话数。成本组填写当日销货成本、期初及期末库存成本。至少填写一个完整组。更正数据使用新的 `revision_at` |
+
+在「经营分析 → 转化与库存周转」选择 1 至 366 个经营日，可按币种下载来源行，也可以回看某个时点已知的修订。转化率为期间下单会话之和除以访问会话之和。期间库存周转次数为销货成本合计除以日均库存成本，每日库存成本取期初与期末的均值。周转天数为经营天数除以期间周转次数。缺少经营日或分母为零时，页面显示具体缺口。演示店铺昨日为 16 / 200 个会话，销货成本 200 USD，平均库存成本 1,000 USD，结果为 8%、0.2 次、5 天。[打开经营分析](http://127.0.0.1:8780/#/voyage/diagnosis)
 
 同一文件重复上传返回既有批次。同一业务修订重复出现只计一次，同一修订时间内容冲突时整批回滚。经营诊断接口接受 `asOf`，按系统获知时间及业务修订时间还原当时可见的数据。启用每日诊断的店铺按站点时区保存上一经营日的快照，试点美国站时区为 `America/Los_Angeles`。试卖计划固定立项时的测算基准、观察期、广告预算和目标每件利润。多规格 SKU 可在订单中填写 `spec`；未标规格的明细在规格不唯一时只进入店铺汇总。定时任务按站点日期及新导入的修订更新提醒，期末保存已知实绩快照。普通复查默认回看 14 天。
 
@@ -114,9 +154,10 @@ python3 -m venv .venv
 .venv/bin/python tests/pilot.py
 .venv/bin/python tests/workspace_ui.py
 .venv/bin/python tests/tiktok_sync.py
+.venv/bin/python tests/controlled_actions.py
 ```
 
-`PILOT_URL` 可指定验收地址，默认使用本机 8780。浏览器验收也可通过 `CHROMIUM_EXECUTABLE` 使用已安装的 Chromium 或 Chrome。对于已启动的独立 Compose 验收项目，可执行 `.venv/bin/python tests/runtime_recovery.py 项目名` 验证停机恢复。该命令会重启指定项目的浏览器执行器、Java 服务和 Agent，也会检查同步到一半的 TikTok 批次在重启后能否续跑。Linux 或 macOS 可运行 `python3 tests/test_seller_token.py` 验证令牌原子替换与失败保留。
+`PILOT_URL` 可指定验收地址，默认使用本机 8780。浏览器验收也可通过 `CHROMIUM_EXECUTABLE` 使用已安装的 Chromium 或 Chrome。对独立 Compose 验收项目执行 `.venv/bin/python tests/runtime_recovery.py 项目名` 会重启浏览器执行器、Java 服务、Agent 和模拟接收方，检查 TikTok 批次续跑、原审批留痕与广告预算持久化。Linux 或 macOS 可运行 `python3 tests/test_seller_token.py` 验证令牌原子替换与失败保留。
 
 本机逐服务开发使用 `docker compose -f compose.yaml -f infra/dev-db.yaml up -d --wait db redis`，MySQL、Redis 的本机端口分别为 53306、56379。使用 Java 21 执行 `mvn -f ecom-server/pom.xml package`。在 `web` 下执行 `npm ci`，用上文的两个 requirements 文件准备 Python 虚拟环境，然后从仓库根目录运行 `python3 infra/dev.py`。
 

@@ -16,10 +16,11 @@ import static cn.ecom.pilot.Store.bad;
 @Service
 class Materials {
     static final Set<String> BOOKS=Set.of("ORDER_BOOK","STOCK_BOOK");
-    static final Set<String> BUSINESS=Set.of("SALES","OBSERVATION","ORDER_BOOK","STOCK_BOOK");
+    static final Set<String> BUSINESS=Set.of("SALES","OBSERVATION","ORDER_BOOK","STOCK_BOOK","PERFORMANCE");
     static final List<String> COST = List.of("price","purchase","freight_low","freight_high","fees","after_sale","ad","target","fx_rate");
     static final List<String> ACTUAL = List.of("net_sales","product_cost","logistics","fees","ads","after_sale");
     private static final Map<String,List<String>> HEADERS = Map.of(
+            "PERFORMANCE",List.of("market","business_date","currency","revision_at"),
             "ORDER_BOOK",List.of("platform_shop_id","market","business_date","order_id","currency","total_amount"),
             "STOCK_BOOK",List.of("platform_shop_id","market","observed_at","sku_id","warehouse_id","available_quantity"),
             "QUOTE",List.of("sku","name","spec","market","currency","purchase_currency","moq","valid_until"),
@@ -55,6 +56,7 @@ class Materials {
                 insert into material(tenant,id,shop_id,kind,filename,digest,raw_file,row_data,row_count)
                 values (?,?,?,?,?,?,?,?,?)
                 """,tenant,id,shop,kind,filename,digest,raw,s.encode(rows),rows.size());
+            if (kind.equals("PERFORMANCE")) for (int i=0;i<rows.size();i++) ShopPerformance.save(s,tenant,shop,id,i+2,rows.get(i));
             if (kind.equals("SALES")) for (int i=0;i<rows.size();i++) saveOrder(tenant,shop,id,i+2,rows.get(i));
             if (kind.equals("OBSERVATION")) for (int i=0;i<rows.size();i++) {
                 var row=rows.get(i);
@@ -86,6 +88,7 @@ class Materials {
                         if (row.get(key).isBlank() && !(kind.equals("EVIDENCE") && List.of("demand","complaint","competitor").contains(key)))
                             throw new IllegalArgumentException();
                     switch (kind) {
+                        case "PERFORMANCE" -> ShopPerformance.validate(row);
                         case "ORDER_BOOK","STOCK_BOOK" -> {
                             for (String key:List.of("platform_shop_id","order_id","sku_id","warehouse_id"))
                                 if (row.getOrDefault(key,"").length()>80) throw new IllegalArgumentException();

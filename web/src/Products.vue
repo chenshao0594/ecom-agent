@@ -5,8 +5,8 @@ import Candidate from './Candidate.vue'
 import Investment from './Investment.vue'
 import ListingPanel from './ListingPanel.vue'
 import TrialSummary from './TrialSummary.vue'
-import { api, money, today, type Product, type Pricing, type Workspace } from './api'
-const p = defineProps<{ base: string; id: string; shopId: string; org: Workspace }>()
+import { api, money, shopDay, today, type Product, type Pricing, type Shop, type Workspace } from './api'
+const p = defineProps<{ base: string; id: string; shop: Shop; org: Workspace }>()
 const emit = defineEmits<{ go: [page: string, id?: string] }>()
 const items = ref<Product[]>([]),
   error = ref(''),
@@ -18,7 +18,7 @@ const items = ref<Product[]>([]),
   due = ref(today()),
   criteria = ref('')
 const trial = ref(false),
-  start = ref(today()),
+  start = ref(shopDay(p.shop.time_zone)),
   budget = ref('500'),
   goalProfit = ref('3')
 function trialMode() {
@@ -130,7 +130,7 @@ onMounted(() =>
       </div>
     </div>
     <section class="panel">
-      <div class="record" v-for="i in items.filter((i) => i.shop_id === shopId)" :key="i.id">
+      <div class="record" v-for="i in items.filter((i) => i.shop_id === shop.id)" :key="i.id">
         <span class="tile violet"><Boxes :size="18" /></span>
         <div class="grow">
           <a href="#" @click.prevent="emit('go', 'products', i.id)">{{ i.candidate.candidate.name }}</a>
@@ -138,12 +138,18 @@ onMounted(() =>
         </div>
         <span class="tag">{{ i.draft ? '已有草案' : '选品期' }}</span>
       </div>
-      <p v-if="!items.some((i) => i.shop_id === shopId)" class="empty">
+      <p v-if="!items.some((i) => i.shop_id === shop.id)" class="empty">
         选品报告交付后，候选商品会出现在这里。
       </p>
     </section>
   </template>
   <template v-else-if="item">
+    <button
+      v-if="org.capabilities.split(',').includes('execution') && org.role !== 'VIEWER'"
+      @click="emit('go', 'actions', 'new-' + item.id)"
+    >
+      发起经营操作
+    </button>
     <button class="back" @click="emit('go', 'products')">
       <ChevronLeft :size="16" />
       商品中心

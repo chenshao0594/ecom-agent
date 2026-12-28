@@ -89,6 +89,7 @@ services:
     environment:
       TIKTOK_DEMO_SECRET: ${DEMO_PASSWORD:+${TIKTOK_DEMO_SECRET:-}}
     networks: [platform-demo]
+    volumes: [demo-receiver:/state]
     read_only: true
     healthcheck:
       test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://127.0.0.1:8090/health',timeout=2).close()"]
@@ -109,6 +110,7 @@ services:
       retries: 20
 volumes:
   mysqldata:
+  demo-receiver:
 networks:
   data: {internal: true}
   cache: {internal: true}

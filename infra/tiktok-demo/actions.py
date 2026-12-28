@@ -1,0 +1,111 @@
+"""Independent simulated receivers for listing, pricing, campaign budgets and purchase orders."""
+import hashlib
+import json
+import os
+import re
+import tempfile
+import threading
+from pathlib import Path
+
+ROOT = Path(os.environ.get("DEMO_STATE_DIR", "/state"))
+LOCK = threading.Lock()
+PRODUCT = re.compile(r"/product/202309/products/(700[1-3]|79[0-9]{2,12})(/(partial_edit|prices/update))?")
+PURCHASE = re.compile(r"/demo/supplier/orders/([A-Za-z0-9][A-Za-z0-9_-]{0,79})")
+ADS = "/open_api/v1.3/"
+
+
+def state_file(shop):
+    return ROOT / (hashlib.sha256(shop.encode()).hexdigest() + ".json")
+
+
+def read(shop):
+    path = state_file(shop)
+    return json.loads(path.read_text()) if path.exists() else {"products": {}, "purchases": {}, "budget": "100"}
+
+
+def save(shop, state):
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=ROOT, delete=False) as out:
+        json.dump(state, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, state_file(shop))
+
+
+def initial_product(key):
+    draft = key.startswith("79")
+    idx = 0 if draft else int(key[-1])-1
+    sku = {"id": "8"+key[1:] if draft else str(8101+idx), "seller_sku": ["TR-080", "TR-112", "TR-126"][idx],
+           "price": {"currency": "USD", "sale_price": "30"}, "inventory": []}
+    return {"id": key, "status": "DRAFT" if draft else "ACTIVATE", "title": "Sample packing cubes",
+            "description": "Seller draft", "main_images": [{"uri": "demo/packing-cubes"}], "update_time": 1,
+            "category_chains": [{"id": "5001"}], "skus": [sku]}
+
+
+def supports(method, path):
+    m = PRODUCT.fullmatch(path)
+    return bool((m and ((method == "GET" and not m[3]) or (method == "POST" and m[3])))
+                or (PURCHASE.fullmatch(path) and method in {"GET", "POST"}))
+
+
+def seller(method, shop, path, body):
+    with LOCK:
+        state = read(shop)
+        po = PURCHASE.fullmatch(path)
+        if po:
+            old = state["purchases"].get(po[1])
+            if method == "GET":
+                return 200, old or {"status": "NOT_PLACED"}
+            if old:
+                return (200, old) if old["operationId"] == body["operationId"] else (409, {})
+            order = body["order"]
+            accepted = {k: order[k] for k in ("supplier", "quantity", "unitPrice", "currency", "total")}
+            accepted.update(status="ACCEPTED", sku=order["sellerSku"], operationId=body["operationId"], receipt="SUP-"+po[1])
+            state["purchases"][po[1]] = accepted
+            save(shop, state)
+            if po[1].startswith("DEMO-LOST-REPLY-"):
+                return 503, {}
+            return 200, {"receipt": accepted["receipt"]}
+        match = PRODUCT.fullmatch(path)
+        key = match[1]
+        product = state["products"].get(key) or initial_product(key)
+        if method == "GET":
+            if key == "7998" and product["status"] == "PENDING":
+                if state.get("listing_review_observed"):
+                    product["status"] = "ACTIVATE"
+                    product["update_time"] += 1
+                state["listing_review_observed"] = True
+                save(shop, state)
+            return 200, product
+        if match[3] == "partial_edit":
+            if product["status"] != "DRAFT" or body.get("save_mode") != "LISTING":
+                return 409, {}
+            status = {"7998": "PENDING", "7999": "FAILED"}.get(key, "ACTIVATE")
+            product.update(title=body["title"], description=body["description"], status=status)
+        else:
+            item = body["skus"][0]
+            sku = product["skus"][0]
+            if product["status"] != "ACTIVATE" or item["id"] != sku["id"] or item["price"]["currency"] != "USD":
+                return 409, {}
+            sku["price"]["sale_price"] = item["price"]["amount"]
+        product["update_time"] += 1
+        state["products"][key] = product
+        save(shop, state)
+        return 200, {}
+
+
+def ads(method, shop, path, query, body):
+    account = "A" + shop
+    with LOCK:
+        state = read(shop)
+        if method == "GET" and path == ADS + "advertiser/info/" and json.loads(query["advertiser_ids"]) == [account]:
+            return 200, {"list": [{"advertiser_id": account, "currency": "USD"}]}
+        if method == "GET" and path == ADS + "campaign/get/" and query.get("advertiser_id") == account:
+            ids = json.loads(query["filtering"])["campaign_ids"]
+            return 200, {"list": [{"advertiser_id": account, "campaign_id": "9001", "budget_mode": "BUDGET_MODE_DAY",
+                                   "budget": state["budget"]}] if ids == ["9001"] else []}
+        if method == "POST" and path == ADS + "campaign/update/" and body.get("advertiser_id") == account and body.get("campaign_id") == "9001":
+            state["budget"] = str(body["budget"])
+            save(shop, state)
+            return 200, {}
+        return 404, {}

@@ -109,6 +109,12 @@ def daily_samples(merchant, anchor):
     merchant.upload("SALES", "demo-daily-orders.csv", output.getvalue())
     observation = (ROOT / "examples/observations.csv").read_text().replace("2026-10-21", str(day))
     merchant.upload("OBSERVATION", "demo-inventory-feedback.csv", observation)
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow("market business_date currency revision_at sessions converting_sessions cost_of_sales opening_inventory_cost closing_inventory_cost".split())
+    for on in (previous, day):
+        writer.writerow(["US", on, "USD", f"{on}T23:59:59Z", 200, 16, 200, 1100, 900])
+    merchant.upload("PERFORMANCE", "demo-performance.csv", output.getvalue())
     brief = merchant.api(f"/shops/us/briefs?day={day}", "POST")["versions"][0]
     return brief
 
@@ -126,7 +132,9 @@ def platform_demo(merchant):
         return
     path = endpoint + "/" + connection["id"]
     request_id = str(uuid5(NAMESPACE_URL, f"tiktok-sync-v1/{merchant.tenant}/{day}"))
-    run = merchant.api(path + "/runs", "POST", {"requestId": request_id})["id"]
+    # The receiver creates yesterday's synthetic orders at rollover, with their business-day timestamps.
+    window = str(day) if str(day) >= connection["start_date"] else None
+    run = merchant.api(path + "/runs", "POST", {"requestId": request_id, "from": window})["id"]
     def read():
         row = merchant.api(path + "/runs/" + run)
         if row["state"] in {"FAILED","STOPPED"}:
@@ -151,6 +159,35 @@ def platform_demo(merchant):
     report = merchant.api(path + "/reports", "POST", {"run": run, "day": str(day), "follow": follow, **refs})
     result = merchant.api(path + "/reports/" + report["id"])
     print(f"{merchant.tenant} · TikTok Shop 只读对账 {result['total']} 项 · {merchant.url}/#/{merchant.tenant}/sync")
+
+
+def controlled_demo(merchant, product):
+    scope = next(w for w in merchant.request("/api/session")["workspaces"] if w["id"] == merchant.tenant)
+    caps = scope["capabilities"].split(",")
+    if "execution" not in caps:
+        return
+    path = "/shops/us/actions"
+    samples = [
+        ("PUBLISH", "7901", {"skuId": "8901", "listingChecks": "演示资料已核对类目、主图使用权与商品资质"}, "CONFIRMED"),
+        ("PRICE", "7001", {"skuId": "8101", "amount": 32, "currency": "USD"}, "PENDING"),
+        ("AD_BUDGET", "9001", {"amount": 150, "currency": "USD"}, "APPROVED"),
+    ]
+    if "procurement" in caps:
+        samples.append(("PURCHASE", "DEMO-PO-001", {"quantity": 100, "supplier": "旅行用品演示供应商"}, "SUBMITTED"))
+    for kind, target, fields, goal in samples:
+        form = {"requestId": str(uuid5(NAMESPACE_URL, "controlled-v1/"+merchant.tenant+"/"+kind)),
+                "kind": kind, "mode": "DOCUMENT" if kind == "PURCHASE" else "DEMO",
+                "objectId": target, "productId": None if kind == "AD_BUDGET" else product,
+                "validMinutes": 10080, "reason": "演示 · 美国旅行收纳用品经营操作", **fields}
+        doc = merchant.api(path, "POST", form)["id"]
+        detail = path + "/" + doc
+        row = merchant.api(detail)
+        if row["state"] == "PENDING" and goal != "PENDING":
+            merchant.api(detail + "/approve", "POST", {"version": row["revision"], "note": "演示 · 已核对对象和拟执行内容"})
+            row = merchant.api(detail)
+        if row["state"] == "APPROVED" and goal in {"CONFIRMED", "SUBMITTED"}:
+            merchant.api(detail + "/execute", "POST")
+    print(f"{merchant.tenant} · 操作审批 {merchant.url}/#/{merchant.tenant}/actions")
 
 
 def prepare(merchant):
@@ -195,6 +232,7 @@ def prepare(merchant):
         preview = merchant.api(path + "/listing", "POST", fields)
         merchant.api(path + "/listing", "PUT", {**fields, "previewKey": preview["previewKey"]})
     platform_demo(merchant)
+    controlled_demo(merchant,product_id)
     brief = daily_samples(merchant, anchor)
     ready = wait_for(product, lambda p: any(r["result"] and r["criteria"] == "演示 · 首轮试卖复盘" for r in p["reviews"]), "试卖复盘")
     initial = next(r["result"]["tracking"] for r in ready["reviews"] if r["criteria"] == "演示 · 首轮试卖复盘")

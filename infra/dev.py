@@ -35,7 +35,7 @@ if __name__ == "__main__":
         demo_secret = config.get("TIKTOK_DEMO_SECRET", "") if config.get("DEMO_PASSWORD") else ""
         if demo_secret:
             start([sys.executable, "server.py"], "infra/tiktok-demo", TIKTOK_DEMO_SECRET=demo_secret,
-                  DEMO_LISTEN="127.0.0.1", DEMO_PORT="18090")
+                  DEMO_LISTEN="127.0.0.1", DEMO_PORT="18090", DEMO_STATE_DIR=str(root / ".local/demo-receiver"))
         start([java, "-jar", "target/ecom-server-0.1.0.jar"], "ecom-server",
               ("DATABASE_PASSWORD","REDIS_PASSWORD","MIGRATION_PASSWORD","DEMO_PASSWORD","PLATFORM_PASSWORD","AGENT_KEY","COMPUTER_KEY","RESEARCH_SOURCE"),
               DATABASE_URL="jdbc:mysql://127.0.0.1:" + config.get("DB_DEV_PORT","53306") + "/ecom?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&sslMode=DISABLED",

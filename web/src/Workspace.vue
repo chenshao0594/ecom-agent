@@ -22,6 +22,7 @@ import ResearchForm from './ResearchForm.vue'
 import TaskDetail from './TaskDetail.vue'
 import Business from './Business.vue'
 import DailyBrief from './DailyBrief.vue'
+import { actionNames, actionStates } from './actions'
 import logo from './assets/logo.svg'
 import plane from './assets/plane.svg'
 const props = defineProps<{
@@ -43,6 +44,7 @@ const nav = [
   { id: 'products', title: '商品中心', icon: Boxes, enabled: caps.includes('research') },
   { id: 'diagnosis', title: '经营分析', icon: ChartNoAxesCombined, enabled: caps.includes('diagnosis') },
   { id: 'sync', title: '平台同步与对账', icon: Activity, enabled: caps.includes('diagnosis') },
+  { id: 'actions', title: '操作审批', icon: ClipboardList, enabled: caps.includes('execution') },
   { id: 'materials', title: '企业资料', icon: Files, enabled: caps.length > 0 },
   { id: 'settings', title: '企业设置', icon: Settings2, enabled: true },
 ].filter((n) => n.enabled)
@@ -68,11 +70,13 @@ onMounted(refresh)
 watch(
   () => props.page,
   (page, previous) => {
-    if (previous === 'sync' && (page === 'home' || page === 'diagnosis')) void refresh()
+    if ((previous === 'sync' || previous === 'actions') && (page === 'home' || page === 'diagnosis'))
+      void refresh()
   },
 )
 const shopTasks = computed(() => data.value?.tasks.filter((t) => t.shop_id === shop.value?.id) ?? [])
 const alerts = computed(() => data.value?.trialAlerts.filter((t) => t.shop_id === shop.value?.id) ?? [])
+const inbox = computed(() => data.value?.actionInbox.filter((a) => a.shop_id === shop.value?.id) ?? [])
 const platformChecks = computed(
   () => data.value?.platformChecks.filter((c) => c.shop_id === shop.value?.id) ?? [],
 )
@@ -193,6 +197,18 @@ const metrics = computed(() => [
               compact
               @open="go('diagnosis')"
             />
+            <section class="panel" v-if="inbox.length">
+              <h2>待处理经营操作</h2>
+              <div class="record" v-for="a in inbox" :key="a.id">
+                <div class="grow">
+                  <a :href="'#/' + org.id + '/actions/' + a.id">
+                    {{ actionNames[a.kind] }} · {{ a.object_id }}
+                  </a>
+                  <small>{{ a.reason }}</small>
+                </div>
+                <span class="tag">{{ actionStates[a.state] }}</span>
+              </div>
+            </section>
             <section class="panel" v-if="platformChecks.length">
               <h2>平台对账待复查</h2>
               <p v-for="c in platformChecks" :key="c.connection_id">

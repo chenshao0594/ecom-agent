@@ -62,6 +62,8 @@ const labels: Record<string, string> = {
   research: '选品与商品档案',
   browser: '只读网页调研',
   diagnosis: '经营分析',
+  execution: '逐次审批执行',
+  procurement: '采购签发',
 }
 const tabs = [
   { id: 'tenants', title: '企业管理', icon: Building2 },

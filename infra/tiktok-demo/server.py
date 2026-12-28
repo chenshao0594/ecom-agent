@@ -1,4 +1,5 @@
 """Isolated, deterministic seller API fixture. No seller credentials or external calls."""
+import actions
 import hashlib
 import hmac
 import json
@@ -55,27 +56,37 @@ class Partner(BaseHTTPRequestHandler):
 
     def serve(self):
         url = urlsplit(self.path)
-        if (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
+        is_ads = url.path.startswith(actions.ADS)
+        is_action = actions.supports(self.command, url.path)
+        if not (is_ads or is_action) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
             return self.reply(404, code=404)
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if length > 10000 or length < 0:
+            if length > 65536 or length < 0:
                 return self.reply(400, code=400)
             raw = self.rfile.read(length).decode()
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
-            signature = q.pop("sign")
             body = json.loads(raw) if raw else {}
-            remote, market, token_sig = self.headers["x-tts-access-token"].split(".")
+            remote, market, token_sig = self.headers["Access-Token" if is_ads else "x-tts-access-token"].split(".")
+            if not SECRET or not hmac.compare_digest(sign(remote+"."+market), token_sig):
+                return self.reply(403, code=403)
+            if is_ads:
+                status, result = actions.ads(self.command, remote, url.path, q, body)
+                return self.reply(status, result, code=0 if status == 200 else status)
+            signature = q.pop("sign")
             expected = sign(SECRET + url.path + "".join(k + q[k] for k in sorted(q)) + raw + SECRET)
             if not SECRET or q["app_key"] != "demo-app" or abs(time.time() - int(q["timestamp"])) > 300:
                 return self.reply(403, code=403)
-            if not hmac.compare_digest(expected, signature) or not hmac.compare_digest(sign(remote+"."+market), token_sig):
+            if not hmac.compare_digest(expected, signature):
                 return self.reply(403, code=403)
             cipher = "demo-" + remote
             if url.path == SHOPS:
                 return self.reply(200, {"shops": [{"cipher": cipher, "id": remote, "region": market, "name": "TikTok Shop 合成店铺"}]})
             if q.get("shop_cipher") != cipher:
                 return self.reply(403, code=403)
+            if is_action:
+                status, result = actions.seller(self.command, remote, url.path, body)
+                return self.reply(status, result, code=0 if status == 200 else status)
             yesterday = datetime.now(ZoneInfo("America/Los_Angeles")).date() - timedelta(days=1)
             moment = int(datetime.combine(yesterday, datetime.min.time(), timezone.utc).timestamp()) + 20 * 3600
             if url.path == ORDERS:
@@ -89,11 +100,19 @@ class Partner(BaseHTTPRequestHandler):
                 return self.reply(200, {"orders": part, "total_count": len(rows), "next_page_token": token})
             if url.path == PRODUCTS:
                 rows = [{"id": p[0]} for p in PRODUCT_ROWS if body["create_time_ge"] <= moment-86400 <= body["create_time_le"]]
+                if body["create_time_ge"] <= moment-86400 <= body["create_time_le"]:
+                    rows.extend({"id": key} for key, item in actions.read(remote)["products"].items()
+                                if key.startswith("79") and item["status"] == "ACTIVATE")
                 part, token = page(rows, q)
                 return self.reply(200, {"products": part, "total_count": len(rows), "next_page_token": token})
             rows = [{"product_id": p, "skus": [{"id": sku, "seller_sku": name,
                     "warehouse_inventory": [{"warehouse_id": w, "available_quantity": a, "committed_quantity": c} for w,a,c in stock]}]}
                     for p,sku,name,stock in PRODUCT_ROWS if p in body["product_ids"]]
+            for key, product in actions.read(remote)["products"].items():
+                if key.startswith("79") and key in body["product_ids"]:
+                    rows.append({"product_id": key, "skus": [
+                        {"id": sku["id"], "seller_sku": sku["seller_sku"], "warehouse_inventory": sku["inventory"]}
+                        for sku in product["skus"]]})
             self.reply(200, {"inventory": rows})
         except (ValueError, TypeError, KeyError, AttributeError):
             self.reply(400, code=400)

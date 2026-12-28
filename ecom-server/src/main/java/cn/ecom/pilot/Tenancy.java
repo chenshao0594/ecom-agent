@@ -65,8 +65,10 @@ class Tenancy {
         return s.db.queryForList("select * from platform_audit order by id desc limit 100");
     }
     @PutMapping("/api/platform/packages/{id}") void plan(@PathVariable String id,@Valid @RequestBody Plan plan,Principal user) {
-        if (!id.matches("[a-z0-9_-]{2,40}") || !Set.of("research","browser","diagnosis").containsAll(plan.capabilities)
+        if (!id.matches("[a-z0-9_-]{2,40}") || !Set.of("research","browser","diagnosis","execution","procurement").containsAll(plan.capabilities)
             || (plan.capabilities.contains("browser") && !plan.capabilities.contains("research"))) throw bad("套餐能力组合无效");
+        if (plan.capabilities.contains("procurement") && !plan.capabilities.containsAll(Set.of("research","execution")))
+            throw bad("采购使用商品档案和逐次审批，请同时开通选品与执行");
         s.scoped("",() -> {
             String capabilities=String.join(",",new TreeSet<>(plan.capabilities));
             var exists=s.db.queryForList("select id from tenant_package where id=? for update",id);

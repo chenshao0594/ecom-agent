@@ -37,6 +37,13 @@ class WorkspaceApi {
                     from workspace w left join task t on t.tenant=w.id where w.id=? group by w.id,w.quota,w.concurrency""",tenant),
                 "resources",s.db.queryForList("select u.kind,sum(u.amount) as amount from usage_event u join task t on t.tenant=u.tenant "
                         +"and t.id=u.task_id where u.tenant=? and t.shop_id in ("+Store.VISIBLE_SHOPS+") group by u.kind",tenant,tenant,actor),
+                "actionInbox",s.entitled(tenant,"execution")?s.db.queryForList("""
+                    select id,shop_id,kind,object_id,state,reason from merchant_action where tenant=? and shop_id in (
+                    """+Store.VISIBLE_SHOPS+"""
+                    ) and (kind='AD_BUDGET' or ?) and (kind<>'PURCHASE' or ?) and state in ('PENDING','APPROVED','SUBMITTED','UNCERTAIN')
+                    and (requester=? or approver=? or exists(select 1 from membership m where m.tenant=merchant_action.tenant and m.login=? and m.role='ADMIN' and m.active))
+                    order by case when state='UNCERTAIN' then 0 else 1 end,seq desc limit 100
+                    """,tenant,tenant,actor,s.entitled(tenant,"research"),s.entitled(tenant,"procurement"),actor,actor,actor):List.of(),
                 "platformChecks",s.entitled(tenant,"diagnosis")?s.db.queryForList("""
                     with reports as (
                       select c.shop_id,c.source_mode,c.id as connection_id,p.tenant,p.id,p.created_at,
@@ -59,7 +66,7 @@ class WorkspaceApi {
                             return row;
                         }).toList():List.of(),
                 "materials",s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count from material where tenant=? and shop_id in ("
-                        +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK') and ?) or (kind not in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK') and ?)) order by created_at desc",
+                        +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','PERFORMANCE') and ?) or (kind not in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','PERFORMANCE') and ?)) order by created_at desc",
                         tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research")),
                 "tasks",s.entitled(tenant,"research")?s.db.queryForList("select "+Tasks.SUMMARY+" from task where tenant=? and shop_id in ("
                         +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of()));

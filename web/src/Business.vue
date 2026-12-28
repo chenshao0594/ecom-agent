@@ -14,8 +14,10 @@ import {
 } from './api'
 import { samples, sampleFile, upload } from './samples'
 import ShopSync from './ShopSync.vue'
+import MerchantActions from './MerchantActions.vue'
 import Products from './Products.vue'
 import DailyBrief from './DailyBrief.vue'
+import Performance from './Performance.vue'
 const p = defineProps<{
   page: string
   id: string
@@ -29,7 +31,9 @@ const emit = defineEmits<{ changed: []; go: [page: string, id?: string] }>()
 const caps = p.org.capabilities.split(','),
   kinds = Object.keys(kindNames).filter((k) =>
     caps.includes(
-      ['SALES', 'OBSERVATION', 'ORDER_BOOK', 'STOCK_BOOK'].includes(k) ? 'diagnosis' : 'research',
+      ['SALES', 'OBSERVATION', 'ORDER_BOOK', 'STOCK_BOOK', 'PERFORMANCE'].includes(k)
+        ? 'diagnosis'
+        : 'research',
     ),
   )
 const kind = ref(kinds[0]),
@@ -155,9 +159,19 @@ onMounted(() => {
     v-if="page === 'products'"
     :base="base"
     :id="id"
-    :shop-id="shop.id"
+    :shop="shop"
     :org="org"
     @go="(p, id) => emit('go', p, id)"
+  />
+  <MerchantActions
+    v-else-if="page === 'actions'"
+    :base="base"
+    :org="org"
+    :shop="shop"
+    :login="login"
+    :id="id"
+    @go="(page, id) => emit('go', page, id)"
+    @changed="emit('changed')"
   />
   <ShopSync
     v-else-if="page === 'sync'"
@@ -247,6 +261,7 @@ onMounted(() => {
       </p>
     </section>
     <DailyBrief :base="base" :shop="shop" :writable="org.role !== 'VIEWER'" />
+    <Performance :base="base" :shop="shop" />
     <section class="panel">
       <form class="fields" @submit.prevent="query">
         <label>

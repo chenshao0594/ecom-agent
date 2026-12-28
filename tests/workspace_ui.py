@@ -1,6 +1,8 @@
 """Exercise the merchant and platform entry points in a real desktop and mobile browser."""
 import os
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from playwright.sync_api import sync_playwright, expect
 from pilot import BASE, PASSWORD, ROOT, User, provision, setting
@@ -56,6 +58,7 @@ def main():
         page.get_by_role("button",name="保存草案").click()
         expect(page.get_by_text("内部刊登草案已保存")).to_be_visible()
         page.get_by_label("跟踪试卖预算与利润").check()
+        expect(page.get_by_label("试卖起始日")).to_have_value(str(datetime.now(ZoneInfo("America/Los_Angeles")).date()))
         page.get_by_label("复查标准").fill("演示核对每件利润")
         page.get_by_role("button",name="建立试卖计划").click()
         expect(page.get_by_text("试卖计划已保存",exact=True)).to_be_visible()

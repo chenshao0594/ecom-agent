@@ -16,7 +16,7 @@ import java.security.*;
 import java.time.*;
 import java.util.*;
 
-/** Only the four shop-read operations below can be issued by this client. */
+/** Read synchronisation and approved actions use separate seller credentials. */
 @Component
 class TikTokShop {
     private static final String SHOPS="/authorization/202309/shops", ORDERS="/order/202309/orders/search";
@@ -46,6 +46,19 @@ class TikTokShop {
     private Path accountPath(String tenant,String shop) {
         if (!tenant.matches("[a-zA-Z0-9_-]{1,64}") || !shop.matches("[a-zA-Z0-9_-]{1,64}")) throw invalid("店铺编号无效");
         return accounts.resolve(tenant).resolve(shop+".json");
+    }
+    JsonNode writeConfig(String tenant,String shop) {
+        Path path=accountPath(tenant,shop).resolveSibling(shop+".writes.json");
+        if (!Files.isRegularFile(path)) return json.createObjectNode();
+        try (var input=Files.newInputStream(path)) {
+            var data=json.readTree(input);
+            if (data==null || !data.isObject()) throw Store.conflict("店铺操作授权文件格式无效");
+            return data;
+        } catch (IOException e) { throw Store.conflict("店铺操作授权文件不可读"); }
+    }
+    Account sellerWriteAccount(JsonNode config) {
+        return new Account(required(config,"shopId",80),required(config,"appKey",200),required(config,"appSecret",2048),
+                required(config,"accessToken",8192),URI.create("https://open-api.tiktokglobalshop.com"),false);
     }
     List<String> modes(String tenant,String shop) {
         var result=new ArrayList<String>();
@@ -143,7 +156,7 @@ class TikTokShop {
         return new Order(required(o,"id",80),updated,Instant.ofEpochSecond(created).atZone(zone).toLocalDate(),
                 required(o,"status",64),currency.isEmpty()?null:currency,amount,new ArrayList<>(lines.values()));
     }
-    private Reply call(Account a,String path,Map<String,String> params,Object body) {
+    Reply call(Account a,String path,Map<String,String> params,Object body) {
         var query=new TreeMap<>(params); query.put("app_key",a.appKey); query.put("timestamp",Long.toString(Instant.now().getEpochSecond()));
         String raw=body==null?"":encode(body);
         var base=new StringBuilder(path); query.forEach((k,v)->base.append(k).append(v)); base.append(raw);

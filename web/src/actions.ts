@@ -1,0 +1,84 @@
+export type ActionKind = 'PUBLISH' | 'PRICE' | 'AD_BUDGET' | 'PURCHASE'
+export type ActionMode = 'DEMO' | 'LIVE' | 'DOCUMENT'
+export const actionNames: Record<ActionKind, string> = {
+  PUBLISH: '商品发布',
+  PRICE: 'SKU 调价',
+  AD_BUDGET: '广告日预算',
+  PURCHASE: '采购下单',
+}
+export const modeNames: Record<ActionMode, string> = {
+  DEMO: '本地演示',
+  LIVE: '正式授权账号',
+  DOCUMENT: '采购单与供应商回执',
+}
+export const actionStates: Record<string, string> = {
+  PENDING: '待审批',
+  APPROVED: '已批准，待执行',
+  SENDING: '提交中',
+  SUBMITTED: '已提交，待回执',
+  CONFIRMED: '已核实',
+  REVIEWED: '已复盘',
+  REJECTED: '已驳回',
+  EXPIRED: '已过期',
+  STALE: '依据已变化',
+  CANCELLED: '已撤销',
+  UNCERTAIN: '结果待核验',
+  NO_EFFECT: '已核实未生效',
+}
+export const fieldNames: Record<string, string> = {
+  status: '接收方状态',
+  sellerSku: '商家 SKU',
+  amount: '金额',
+  currency: '币种',
+  title: '刊登标题',
+  description: '刊登描述',
+  images: '主图数',
+  categories: '类目层级数',
+  budgetMode: '预算类型',
+  checks: '发布核查依据',
+  draftVersion: '刊登草案版本',
+  supplier: '供应商',
+  quantity: '采购件数',
+  unitPrice: '采购单价',
+  total: '采购总额',
+  validUntil: '报价有效期',
+  quoteBatch: '报价批次',
+  quoteLine: '报价行',
+  sourceTask: '选品任务',
+  changed: '平台版本时间',
+  terms: '平台草稿指纹',
+  reference: '回执编号',
+  source: '证据来源',
+  observedOn: '观察日期',
+  filename: '文件名',
+  digest: '文件指纹',
+}
+export type ActionRow = {
+  id: string
+  kind: ActionKind
+  source_mode: ActionMode
+  object_id: string
+  requester: string
+  approver: string | null
+  reason: string
+  state: string
+  revision: number
+  created_at: string
+  expires_at: string
+}
+export type ActionDetail = ActionRow & {
+  account_id: string
+  sku_id: string
+  submit_ref: string | null
+  product_id: string | null
+  before_data: { values: Record<string, string>; reference: string }
+  proposed: Record<string, string>
+  events: {
+    revision: number
+    state: string
+    actor: string
+    note: string
+    created_at: string
+    evidence: Record<string, unknown>
+  }[]
+}
