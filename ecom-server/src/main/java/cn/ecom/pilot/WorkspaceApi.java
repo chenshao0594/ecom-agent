@@ -23,7 +23,9 @@ class WorkspaceApi {
     private final DailyBriefs briefs;
     private final SalesLedger ledger;
     private final Tenancy tenancy;
-    WorkspaceApi(Store s,Tasks tasks,Materials materials,Operations ops,Workers workers,Tenancy tenancy,DailyBriefs briefs,SalesLedger ledger) {
+    private final SellerLogin sellerLogin;
+    WorkspaceApi(Store s,Tasks tasks,Materials materials,Operations ops,Workers workers,Tenancy tenancy,DailyBriefs briefs,SalesLedger ledger,SellerLogin sellerLogin) {
+        this.sellerLogin=sellerLogin;
         this.briefs=briefs; this.ledger=ledger;
         this.s=s; this.tasks=tasks; this.materials=materials; this.ops=ops; this.workers=workers; this.tenancy=tenancy;
     }
@@ -239,6 +241,11 @@ class WorkspaceApi {
                 default -> throw Store.bad("无效的授权资源");
             };
             if (count==0) throw Store.bad("授权资源不存在");
+            if (!body.enabled && !resource.equals("daily")) {
+                if (resource.equals("members"))
+                    s.db.update("update seller_desktop_ticket set ticket_hash='' where tenant=? and actor=?",tenant,id);
+                sellerLogin.reconcile();
+            }
             s.record(tenant,user.getName(),resource+"/"+id,body.enabled?"启用授权":"停用授权");
             return null;
         });

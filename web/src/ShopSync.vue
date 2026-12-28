@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
 import SettlementPanel from './SettlementPanel.vue'
+import SellerDesktop from './SellerDesktop.vue'
 type Connection = {
   id: string
   source_mode: string
@@ -106,6 +107,13 @@ async function sources() {
   if (!data.modes.includes(mode.value)) mode.value = data.modes[0] ?? ''
   if (!data.connections.some((c) => c.id === selected.value)) selected.value = data.connections[0]?.id ?? ''
   showConfig.value = !data.connections.length
+}
+async function authorized(id: string) {
+  await act(async () => {
+    await sources()
+    selected.value = id
+    await refresh(true)
+  })
 }
 async function facts() {
   const req = ++factRequest,
@@ -277,6 +285,13 @@ onUnmounted(() => {
   </div>
   <p v-if="error" role="alert" class="alert">{{ error }}</p>
   <p v-if="notice" role="status" class="success">{{ notice }}</p>
+  <SellerDesktop
+    v-if="org.capabilities.split(',').includes('browser')"
+    :endpoint="url + '/login'"
+    :shop="shop"
+    :org="org"
+    @authorized="authorized"
+  />
   <section class="panel">
     <div class="section-head">
       <h2>店铺连接</h2>

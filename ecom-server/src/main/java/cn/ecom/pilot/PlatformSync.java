@@ -64,6 +64,14 @@ class PlatformSync {
         cancel(id); s.record(s.tenant(),actor,"tiktok/"+id,"停用只读连接");
     }
     private void cancel(String id) {
+        var source=s.one("select shop_id,remote_id,source_mode from platform_connection where tenant=? and id=?",s.tenant(),id);
+        s.db.update("""
+            update seller_login set state='STOPPED',message='只读连接已停用',active=null,finished_at=current_timestamp(6)
+            where tenant=? and shop_id=? and source_mode=? and remote_id=? and active
+            """,s.tenant(),source.get("shop_id"),source.get("source_mode"),source.get("remote_id"));
+        if ("LIVE".equals(source.get("source_mode")))
+            s.db.update("update seller_grant set encrypted_token=null where tenant=? and shop_id=? and remote_id=?",
+                    s.tenant(),source.get("shop_id"),source.get("remote_id"));
         s.db.update("""
             update platform_settlement set state='STOPPED',finished_at=current_timestamp(6),lease_id=null,lease_until=null,message='连接已停用'
             where tenant=? and state in ('QUEUED','RUNNING') and run_id in

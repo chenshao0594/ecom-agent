@@ -12,6 +12,7 @@ from time import monotonic
 from urllib.parse import urlsplit
 from uuid import UUID
 
+import desktop
 import httpx
 from bs4 import BeautifulSoup
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -47,14 +48,16 @@ async def lifespan(app):
     async with httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False) as client, async_playwright() as pw:
         app.state.client = client
         app.state.pw = pw
+        seller = asyncio.create_task(desktop.worker(app, sessions))
         yield
-        jobs = [s.worker for s in sessions.values()]
+        jobs = [seller, *(s.worker for s in sessions.values())]
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
 
 
 app = FastAPI(title="Ecom 只读调研现场", lifespan=lifespan)
+app.include_router(desktop.router)
 
 
 async def server(ref, action, body=None):
@@ -196,7 +199,7 @@ async def collect(ref: Run):
     except httpx.HTTPError:
         raise HTTPException(403, "会话授权无效")
     if ref.run not in sessions:
-        if scope["status"] != "RUNNING" or len(sessions) >= 4:
+        if scope["status"] != "RUNNING" or len(sessions) + len(desktop.desks) >= 4:
             raise HTTPException(409, "当前不能分配会话")
         session = Session(ref)
         sessions[ref.run] = session

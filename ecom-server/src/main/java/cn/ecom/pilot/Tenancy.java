@@ -24,7 +24,9 @@ class Tenancy {
     private final Store s;
     private final BCryptPasswordEncoder encoder;
     private final String source;
-    Tenancy(Store s,BCryptPasswordEncoder encoder,@Value("${ecom.page-key}") String source) {
+    private final SellerLogin sellerLogin;
+    Tenancy(Store s,BCryptPasswordEncoder encoder,@Value("${ecom.page-key}") String source,SellerLogin sellerLogin) {
+        this.sellerLogin=sellerLogin;
         this.s=s; this.encoder=encoder; this.source=source;
     }
     @Bean ApplicationRunner bootstrap(@Value("${PLATFORM_PASSWORD:}") String password) {
@@ -76,6 +78,10 @@ class Tenancy {
                 if (exists.isEmpty()) s.db.update("insert into tenant_package values (?,?,?,?)",id,plan.name,plan.active,capabilities);
                 else s.db.update("update tenant_package set name=?,active=?,capabilities=? where id=?",plan.name,plan.active,capabilities,id);
             } catch (org.springframework.dao.DuplicateKeyException duplicate) { throw conflict("套餐编号或名称已存在"); }
+            if (!plan.active || !plan.capabilities.containsAll(Set.of("browser","diagnosis")))
+                s.db.update("""
+                    update seller_login set state='STOPPED',active=null,finished_at=current_timestamp(6),message='套餐权限已撤回'
+                    where active and tenant in (select id from workspace where package_id=?)""",id);
             s.record("",user.getName(),"packages/"+id,"更新套餐与能力范围"); return null;
         });
     }
@@ -93,7 +99,13 @@ class Tenancy {
         });
     }
     @PutMapping("/api/platform/workspaces/{id}") void update(@PathVariable String id,@Valid @RequestBody Subscription data,Principal user) {
-        s.scoped(id,() -> { s.lockWorkspace(id); subscribe(id,data); s.record(id,user.getName(),id,"更新企业订阅与额度"); return null; });
+        s.scoped(id,() -> {
+            s.lockWorkspace(id);
+            subscribe(id,data);
+            sellerLogin.reconcile();
+            s.record(id,user.getName(),id,"更新企业订阅与额度");
+            return null;
+        });
     }
     private void subscribe(String id,Subscription d) {
         if (!Boolean.TRUE.equals(s.one("select active from tenant_package where id=?",d.packageId).get("active")))
@@ -150,6 +162,7 @@ class Tenancy {
             var member=s.one("select role from membership where tenant=? and login=?",tenant,login);
             if ("ADMIN".equals(member.get("role"))) throw bad("企业管理员负责企业全部店铺");
             for (String shop:grants.shops) s.one("select id from shop where tenant=? and id=?",tenant,shop);
+            s.db.update("update seller_desktop_ticket set ticket_hash='' where tenant=? and actor=?",tenant,login);
             s.db.update("delete from member_shop where tenant=? and login=?",tenant,login);
             for (String shop:grants.shops) s.db.update("insert into member_shop values (?,?,?)",tenant,login,shop);
             s.record(tenant,user.getName(),login,"更新可访问店铺 "+String.join(",",new TreeSet<>(grants.shops))); return null;

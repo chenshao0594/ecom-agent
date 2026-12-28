@@ -1,0 +1,62 @@
+package cn.ecom.pilot;
+
+import jakarta.servlet.http.HttpSession;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.web.bind.annotation.*;
+
+import java.security.Principal;
+import java.util.*;
+import java.util.function.Supplier;
+
+import static cn.ecom.pilot.TikTokShop.digest;
+
+@RestController
+class SellerLoginApi {
+    private static final String PUBLIC="/api/w/{tenant}/shops/{shop}/tiktok/login";
+    private static final String INTERNAL="/internal/computer/desktop";
+    private static final String JOB=INTERNAL+"/{tenant}/{id}/{run}";
+    record Start(@NotNull UUID requestId,@NotNull @Pattern(regexp="DEMO|LIVE") String mode) {}
+    record Ticket(@NotNull UUID ticket,@NotNull @Pattern(regexp="[a-f0-9]{64}") String session,boolean connect) {}
+    record Callback(@NotNull UUID state,@NotBlank @Size(max=4096) String code) {}
+    private final Store s;
+    private final SellerLogin login;
+    SellerLoginApi(Store s,SellerLogin login) { this.s=s; this.login=login; }
+    private <T> T scoped(String tenant,String shop,Principal user,boolean write,Supplier<T> body) {
+        return s.feature(tenant,user.getName(),shop,write,"browser",()->{
+            s.require(tenant,user.getName(),"diagnosis");
+            s.checkShop(user.getName(),shop);
+            return body.get();
+        });
+    }
+    @GetMapping(PUBLIC)
+    Object status(@PathVariable String tenant,@PathVariable String shop,Principal user,HttpSession session) {
+        return scoped(tenant,shop,user,false,()->login.status(shop,user.getName(),digest(session.getId())));
+    }
+    @PostMapping(PUBLIC)
+    Object start(@PathVariable String tenant,@PathVariable String shop,Principal user,HttpSession session,@Valid @RequestBody Start body) {
+        return scoped(tenant,shop,user,true,()->login.start(shop,user.getName(),digest(session.getId()),body.mode,body.requestId.toString()));
+    }
+    @PostMapping(PUBLIC+"/{id}/{command:ticket|takeover|pause|resume|return|stop}")
+    Object action(@PathVariable String tenant,@PathVariable String shop,@PathVariable String id,@PathVariable String command,
+                  Principal user,HttpSession session) {
+        return scoped(tenant,shop,user,!command.equals("ticket"),()->{
+            if (command.equals("ticket")) s.lockWorkspace(tenant);
+            return login.action(shop,user.getName(),digest(session.getId()),id,command);
+        });
+    }
+    @PostMapping(INTERNAL+"/claim")
+    Object claim() { return login.claim(); }
+    @PostMapping(JOB+"/{event:opened|scope|ready|blocked|denied}")
+    Object event(@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@PathVariable String event) {
+        return login.desktop(new SellerLogin.Ref(tenant,id,run),event);
+    }
+    @PostMapping(JOB+"/ticket")
+    Object ticket(@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@Valid @RequestBody Ticket body) {
+        return login.ticket(new SellerLogin.Ref(tenant,id,run),body.ticket.toString(),body.session,body.connect);
+    }
+    @PostMapping(JOB+"/complete")
+    void complete(@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@Valid @RequestBody Callback body) {
+        login.complete(new SellerLogin.Ref(tenant,id,run),body.state.toString(),body.code);
+    }
+}

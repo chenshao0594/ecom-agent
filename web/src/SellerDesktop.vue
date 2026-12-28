@@ -1,0 +1,304 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import type RFB from '@novnc/novnc'
+import { api, time, type Shop, type Workspace } from './api'
+
+type Job = {
+  id: string
+  state: string
+  actor: string
+  owned: number
+  source_mode: string
+  remote_id: string
+  created_at: string
+  finished_at: string | null
+  deadline: string
+  elapsed: number
+  message: string
+  connection_id: string | null
+}
+type Ticket = { tenant: string; id: string; run: string; ticket: string; permission: 'VIEW' | 'CONTROL' }
+const p = defineProps<{ endpoint: string; org: Workspace; shop: Shop }>()
+const emit = defineEmits<{ authorized: [id: string] }>()
+type Grant = { remote_id: string; expires_at: string }
+const jobs = ref<Job[]>([]),
+  grants = ref<Grant[]>([]),
+  modes = ref<string[]>([]),
+  mode = ref('DEMO'),
+  error = ref(''),
+  busy = ref(false)
+const job = computed(() => jobs.value[0])
+const active = computed(() => job.value && !job.value.finished_at)
+const owner = computed(() => job.value?.owned === 1 && p.org.role === 'ADMIN')
+const control = computed(() => job.value?.state === 'MANUAL' && owner.value)
+const canConnect = computed(() => job.value?.state === 'WAITING' || control.value)
+const stage: Record<string, string> = {
+  QUEUED: '等待分配',
+  STARTING: '创建桌面',
+  WAITING: '等待接管',
+  MANUAL: '人工登录',
+  SUSPENDED: '接管已暂停',
+  READY: '等待交还',
+  VERIFYING: '正在核验',
+  EXCHANGING: '正在核验',
+  AUTHORIZED: '已核验',
+  PAUSED: '未通过',
+  STOPPED: '已停止',
+}
+const secure = location.protocol === 'https:'
+const blocked = computed(
+  () =>
+    !secure && (mode.value === 'LIVE' || !['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)),
+)
+const screen = ref<HTMLElement>(),
+  link = ref<'off' | 'connecting' | 'on'>('off')
+let socket: WebSocket | undefined, rfb: RFB | undefined, timer: ReturnType<typeof setTimeout> | undefined
+let alive = true,
+  revision = 0,
+  stream = 0
+
+function close() {
+  ++stream
+  link.value = 'off'
+  rfb?.disconnect()
+  socket?.close()
+  rfb = undefined
+  socket = undefined
+  screen.value?.replaceChildren()
+}
+async function load() {
+  clearTimeout(timer)
+  const version = ++revision
+  try {
+    const data = await api<{ modes: string[]; jobs: Job[]; grants: Grant[] }>(p.endpoint)
+    if (!alive || version !== revision) return
+    const previous = job.value
+    modes.value = data.modes
+    grants.value = data.grants
+    jobs.value = data.jobs
+    if (active.value) mode.value = job.value.source_mode
+    else if (!data.modes.includes(mode.value)) mode.value = data.modes[0] || ''
+    if (previous && previous.state !== job.value?.state) error.value = ''
+    if (!canConnect.value || previous?.id !== job.value?.id || previous?.state !== job.value?.state) close()
+    if (
+      previous &&
+      previous.state !== 'AUTHORIZED' &&
+      job.value?.state === 'AUTHORIZED' &&
+      job.value.connection_id
+    ) {
+      emit('authorized', job.value.connection_id)
+    }
+  } catch (e) {
+    if (version === revision) {
+      close()
+      error.value = (e as Error).message
+    }
+  } finally {
+    if (alive && version === revision && active.value) timer = setTimeout(load, 1100)
+  }
+}
+async function connect() {
+  if (!canConnect.value || !alive) return
+  close()
+  const current = stream
+  link.value = 'connecting'
+  error.value = ''
+  await nextTick()
+  try {
+    const { default: Client } = await import('@novnc/novnc')
+    if (!alive || current !== stream) return
+    const { tenant, id, run, ticket, permission } = await api<Ticket>(
+      p.endpoint + '/' + job.value.id + '/ticket',
+      'POST',
+    )
+    if (!alive || current !== stream) return
+    if ((permission === 'CONTROL') !== control.value) throw new Error('接管状态已变更，请刷新')
+    const ws = new WebSocket((secure ? 'wss://' : 'ws://') + location.host + '/desktop')
+    socket = ws
+    const disconnected = () => {
+      if (current === stream) {
+        close()
+        void load().then(() => {
+          if (alive && canConnect.value && link.value === 'off') {
+            error.value = '桌面连接已断开，请重新连接或刷新登录状态。'
+          }
+        })
+      }
+    }
+    ws.addEventListener('close', disconnected)
+    ws.onopen = () => {
+      if (!alive || current !== stream || !screen.value) {
+        ws.close()
+        return
+      }
+      ws.send(JSON.stringify({ tenant, id, run, ticket }))
+      const client = new Client(screen.value, ws, { shared: false })
+      rfb = client
+      client.scaleViewport = true
+      client.resizeSession = false
+      client.viewOnly = permission === 'VIEW'
+      client.addEventListener('connect', () => {
+        if (current !== stream) return
+        link.value = 'on'
+        if (control.value) client.focus()
+      })
+      client.addEventListener('disconnect', disconnected)
+    }
+  } catch (e) {
+    if (current === stream) {
+      close()
+      error.value = (e as Error).message
+    }
+  }
+}
+async function act(action: string) {
+  if (busy.value) return
+  busy.value = true
+  clearTimeout(timer)
+  ++revision
+  error.value = ''
+  close()
+  try {
+    if (action === 'start')
+      await api(p.endpoint, 'POST', { requestId: crypto.randomUUID(), mode: mode.value })
+    else await api(p.endpoint + '/' + job.value.id + '/' + action, 'POST')
+    await load()
+    if (['takeover', 'resume'].includes(action) && control.value) await connect()
+  } catch (e) {
+    error.value = (e as Error).message
+    await load()
+  } finally {
+    busy.value = false
+  }
+}
+onMounted(load)
+onUnmounted(() => {
+  alive = false
+  clearTimeout(timer)
+  close()
+})
+</script>
+<template>
+  <section class="panel seller-desktop" aria-label="店铺登录">
+    <div class="section-head">
+      <h2>TikTok Shop 店铺登录</h2>
+      <button class="link" :disabled="busy" @click="load">刷新登录状态</button>
+    </div>
+    <p v-if="error" class="alert" role="alert">{{ error }}</p>
+    <div class="desk-row" v-if="job">
+      <strong :class="{ ok: job.state === 'AUTHORIZED' }">{{ stage[job.state] }}</strong>
+      <span>
+        {{ job.source_mode === 'DEMO' ? '本地演示' : '正式授权' }} · {{ shop.market }} · {{ job.remote_id }}
+      </span>
+      <span>{{ job.actor }} 发起 · 用时 {{ Math.max(0, job.elapsed) }} 秒</span>
+      <span v-if="active">{{ time(job.deadline) }} 到期</span>
+    </div>
+    <p v-if="job && (owner || job.state !== 'MANUAL')" role="status">{{ job.message }}</p>
+    <p v-for="grant in grants" :key="grant.remote_id">
+      正式店铺 {{ grant.remote_id }} 的授权令牌将于 {{ time(grant.expires_at) }} 到期，请及时重新登录。
+    </p>
+    <template v-if="!active">
+      <div v-if="org.role === 'ADMIN' && shop.enabled && modes.length" class="desk-row">
+        <label>
+          登录环境
+          <select v-model="mode">
+            <option v-for="m of modes" :key="m" :value="m">
+              {{ m === 'DEMO' ? '本地模拟店铺' : '正式卖家授权' }}
+            </option>
+          </select>
+        </label>
+        <button :disabled="busy || blocked" @click="act('start')">
+          {{ job ? '重新登录店铺' : '登录店铺' }}
+        </button>
+      </div>
+      <p v-else-if="!modes.length">当前店铺还未配置卖家登录。</p>
+      <p v-else-if="org.role !== 'ADMIN'">请由企业管理员发起登录。接管前可查看等待桌面。</p>
+      <p v-if="blocked" class="alert">请通过 HTTPS 打开工作台。仅本机演示支持 HTTP。</p>
+      <p v-else-if="modes.length">
+        登录限时 10 分钟。核验通过后可手动同步订单和库存，首次连接默认读取近 7 天。
+      </p>
+    </template>
+    <template v-else>
+      <p v-if="job.state === 'MANUAL' && !owner">桌面已由发起人独占，画面和输入均已隔离。</p>
+      <p v-if="control">
+        请在下方桌面内完成账号登录、验证码和授权。不要把密码或验证码发给 Agent。断线后可在本会话重连。
+      </p>
+      <div class="desk-row">
+        <button v-if="owner && job.state === 'WAITING'" :disabled="busy || blocked" @click="act('takeover')">
+          接管登录
+        </button>
+        <button v-if="canConnect && link === 'off'" class="link" :disabled="busy || blocked" @click="connect">
+          {{ control ? '重新连接桌面' : '仅查看现场' }}
+        </button>
+        <button v-if="link !== 'off'" class="link" @click="close">断开桌面</button>
+        <button v-if="control" class="link" :disabled="busy" @click="act('pause')">暂停接管</button>
+        <button v-if="owner && job.state === 'SUSPENDED'" :disabled="busy || blocked" @click="act('resume')">
+          继续接管
+        </button>
+        <button v-if="owner && job.state === 'READY'" :disabled="busy" @click="act('return')">
+          交还并核验
+        </button>
+        <button v-if="org.role === 'ADMIN'" class="link stop-login" :disabled="busy" @click="act('stop')">
+          停止并清理
+        </button>
+      </div>
+      <div v-show="link !== 'off'" class="desktop-wrap">
+        <div class="desktop-title">
+          noVNC · {{ control ? '独占接管' : '只读现场' }} · {{ link === 'on' ? '已连接' : '正在连接' }}
+        </div>
+        <div ref="screen" class="desktop-screen" aria-label="noVNC 桌面"></div>
+      </div>
+    </template>
+    <details v-if="jobs.length > 1">
+      <summary>最近登录记录</summary>
+      <p v-for="item of jobs.slice(1)" :key="item.id">
+        {{ time(item.created_at) }} · {{ item.actor }} · {{ item.source_mode }} · {{ item.message }}
+      </p>
+    </details>
+  </section>
+</template>
+<style scoped>
+.desk-row {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 14px 0;
+  overflow-wrap: anywhere;
+}
+.desk-row label {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.desk-row strong {
+  color: #775117;
+}
+.desk-row .ok {
+  color: #146454;
+}
+.stop-login {
+  color: #a4382b;
+}
+.desktop-wrap {
+  max-width: 1024px;
+  margin: 16px auto 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #132d3a;
+}
+.desktop-title {
+  padding: 9px 15px;
+  color: #b4eddf;
+  font-size: 13px;
+}
+.desktop-screen {
+  width: 100%;
+  aspect-ratio: 1024/720;
+  max-height: 76vh;
+  overflow: hidden;
+}
+summary {
+  cursor: pointer;
+}
+</style>

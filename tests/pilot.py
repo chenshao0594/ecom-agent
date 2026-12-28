@@ -163,9 +163,12 @@ def main():
     diag = "/diagnosis?shop=us&from=2026-10-01&to=2026-10-31"
     before = a.api("GET", diag)[0]
     assert before["orders"] == 2 and before["profit"] == 8
-    from datetime import datetime, timezone
-    asof = datetime.now(timezone.utc).isoformat()
-    a.upload("SALES", "refund.csv")
+    # Use the database clock on both sides of the cutoff. The material is inserted
+    # before its order revisions, and the host can be ahead of the Docker VM.
+    from datetime import datetime, timedelta
+    refund_id = a.upload("SALES", "refund.csv")["id"]
+    imported = next(m["created_at"] for m in a.api("GET", "/overview")["materials"] if m["id"] == refund_id)
+    asof = (datetime.fromisoformat(imported) - timedelta(microseconds=1)).isoformat()
     after = a.api("GET", diag)[0]
     assert after["orders"] == 2 and after["profit"] == 0 and after["sales"] == 47
     assert a.api("GET", diag, params={"asOf": asof,"shop":"us","from":"2026-10-01","to":"2026-10-31"})[0]["profit"] == 8

@@ -1,0 +1,281 @@
+"""Human-only seller authorization. No research screenshots, traces, recordings or agent calls."""
+import asyncio
+import base64
+import hashlib
+import html
+import logging
+import os
+import secrets
+from contextlib import suppress
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
+
+import httpx
+from fastapi import APIRouter, WebSocket
+from pydantic import BaseModel, ConfigDict, Field
+
+from rfb import relay, terminate
+
+log = logging.getLogger("uvicorn.error")
+router = APIRouter()
+desks = {}
+SELLER = ("tiktokshop.com", "tiktok-shops.com", "tiktokglobalshop.com", "tiktok.com")
+ASSETS = SELLER + ("tiktokcdn.com", "tiktokcdn-us.com", "tiktokv.com", "byteoversea.com",
+                   "ibytedtos.com", "byteimg.com", "ttwstatic.com", "bytedance.com", "bytedance.net")
+WAITING = """<meta charset=utf-8><style>body{font:22px sans-serif;background:#132d3a;color:white;
+display:grid;place-content:center;text-align:center;margin:0;height:100vh}em{font-style:normal;color:#83daca}
+</style><em>受保护的独立桌面</em><h1>等待管理员接管</h1><p>接管后将关闭全部旁观连接，再打开卖家登录页。</p>"""
+
+
+class Access(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenant: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    id: UUID
+    run: UUID
+    ticket: UUID
+
+
+async def post(app, path, body=None):
+    url = os.environ["SERVER_URL"] + "/internal/computer/desktop/" + path
+    response = await app.state.client.post(url, json=body, timeout=25 if path.endswith("/complete") else 4,
+                                           headers={"Authorization": "Bearer " + os.environ["COMPUTER_KEY"]})
+    response.raise_for_status()
+    return response.json() if response.content else {}
+
+
+def allowed(host, domains):
+    return any(host == name or host.endswith("." + name) for name in domains)
+
+
+def callback_code(url, target, nonce):
+    parts = urlsplit(url)
+    if parts._replace(query="", fragment="").geturl() != target:
+        return None
+    query = parse_qs(parts.query, keep_blank_values=True)
+    codes = query.get("code", [])
+    if (parts.fragment or "error" in query or query.get("state") != [nonce] or len(codes) != 1
+            or not codes[0].strip() or len(codes[0]) > 4096):
+        return ""
+    return codes[0]
+
+
+async def protect(page, job, callback):
+    # CDP pauses every redirect hop, including a 302 to the registered HTTPS callback.
+    cdp = await page.context.new_cdp_session(page)
+    root = (await cdp.send("Page.getFrameTree"))["frameTree"]["frame"]["id"]
+    demo = job["demo"]
+    if demo:
+        fixture = (Path(__file__).parent / "login.html").read_text()
+        for name, field in (("MARKET", "market"), ("SHOP", "remote"), ("STATE", "nonce")):
+            fixture = fixture.replace("{{" + name + "}}", html.escape(job[field]))
+
+    async def request(event):
+        req = event["request"]
+        rid = {"requestId": event["requestId"]}
+        url = req["url"]
+        top = event["frameId"] == root and event["resourceType"] == "Document"
+        code = callback_code(url, job["callback"], job["nonce"]) if top else None
+        if code is not None:
+            if not callback.done():
+                callback.set_result(code if req["method"] == "GET" else "")
+        elif not callback.done():
+            parts = urlsplit(url)
+            if demo and top and url == job["url"]:
+                await cdp.send("Fetch.fulfillRequest", {**rid, "responseCode": 200,
+                    "responseHeaders": [{"name": "Content-Type", "value": "text/html; charset=utf-8"},
+                                        {"name": "Cache-Control", "value": "no-store"}],
+                    "body": base64.b64encode(fixture.encode()).decode()})
+                return
+            if (not demo and parts.scheme == "https" and parts.port in (None, 443) and not parts.username
+                    and allowed(parts.hostname or "", SELLER if top else ASSETS)):
+                await cdp.send("Fetch.continueRequest", rid)
+                return
+        await cdp.send("Fetch.failRequest", {**rid, "errorReason": "Aborted"})
+
+    async def dispatch(event):
+        try:
+            await request(event)
+        except Exception:
+            if not callback.done():
+                callback.set_result("")
+
+    cdp.on("Fetch.requestPaused", dispatch)
+    await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
+    try:
+        await page.goto(job["url"], wait_until="commit", timeout=25000)
+    except Exception:
+        if not callback.done():
+            raise
+
+
+class Desk:
+    def __init__(self, app, job, display):
+        self.app, self.job, self.display = app, job, display
+        self.streams = set()
+        self.permission = None
+        self.manual = asyncio.Event()
+        self.env = None
+
+    async def send(self, event, body=None):
+        path = "/".join((self.job["tenant"], self.job["id"], self.job["run"], event))
+        return await post(self.app, path, body)
+
+    async def disconnect(self):
+        self.permission = None
+        streams = list(self.streams)
+        for task in streams:
+            task.cancel()
+        await asyncio.gather(*streams, return_exceptions=True)
+
+    async def run(self):
+        try:
+            with TemporaryDirectory(prefix="seller-") as home:
+                code = await self.desktop(home)
+            # The browser profile and X authority are gone before handback or credential exchange.
+            if not code:
+                await self.send("denied")
+                return
+            await self.send("ready")
+            while (await self.send("scope"))["state"] == "READY":
+                await asyncio.sleep(0.5)
+            await self.send("complete", {"state": self.job["nonce"], "code": code})
+        except asyncio.CancelledError:
+            with suppress(httpx.HTTPError):
+                await self.send("blocked")
+            raise
+        except Exception as error:
+            if not isinstance(error, httpx.HTTPStatusError) or error.response.status_code not in (403, 404, 409):
+                log.warning("Seller desktop interrupted (%s)", type(error).__name__)
+            with suppress(httpx.HTTPError):
+                await self.send("blocked")
+        finally:
+            desks.pop(self.job["run"], None)
+
+    async def desktop(self, home):
+        display = ":" + str(self.display)
+        auth = home + "/.Xauthority"
+        self.env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "HOME": home, "TMPDIR": home,
+                    "XAUTHORITY": auth, "DISPLAY": display, "XDG_RUNTIME_DIR": home}
+        Path(auth).touch(mode=0o600)
+        cookie = await asyncio.create_subprocess_exec("xauth", "-f", auth, "add", display, ".",
+                                                      secrets.token_hex(16), env=self.env)
+        if await cookie.wait():
+            raise RuntimeError("X authorization unavailable")
+        x11 = await asyncio.create_subprocess_exec("Xvfb", display, "-screen", "0", "1024x720x24",
+                                                   "-nolisten", "tcp", "-auth", auth, env=self.env)
+        context = navigation = None
+        try:
+            for _ in range(100):
+                if Path(f"/tmp/.X11-unix/X{self.display}").exists():
+                    break
+                await asyncio.sleep(0.04)
+            context = await self.app.state.pw.chromium.launch_persistent_context(
+                home + "/browser", headless=False, env=self.env, no_viewport=True,
+                args=["--kiosk", "--window-position=0,0", "--window-size=1024,720", "--disable-extensions",
+                      "--disable-save-password-bubble", "--disable-session-crashed-bubble", "--no-first-run",
+                      "--disable-background-networking", "--disable-sync", "--no-default-browser-check"],
+                locale="zh-CN", accept_downloads=False, service_workers="block")
+            page = context.pages[0]
+            context.on("page", lambda popup: asyncio.create_task(popup.close()))
+            await context.route_web_socket("**/*", lambda ws: ws.close())
+            page.on("filechooser", lambda chooser: asyncio.create_task(chooser.set_files([])))
+            page.on("download", lambda download: asyncio.create_task(download.cancel()))
+            await page.set_content(WAITING)
+            self.permission = "VIEW"
+            await self.send("opened")
+            callback = asyncio.get_running_loop().create_future()
+            while True:
+                if page.is_closed() or x11.returncode is not None:
+                    raise RuntimeError("desktop unavailable")
+                state = (await self.send("scope"))["state"]
+                if state in ("MANUAL", "SUSPENDED") and navigation is None:
+                    # All view-only RFB processes must exit BEFORE navigating to a sign-in page.
+                    await self.disconnect()
+                    navigation = asyncio.create_task(protect(page, self.job, callback))
+                if state == "SUSPENDED" and self.permission:
+                    self.manual.clear()
+                    await self.disconnect()
+                if navigation and navigation.done() and not callback.done():
+                    navigation.result()
+                    if state == "MANUAL":
+                        self.permission = "CONTROL"
+                        self.manual.set()
+                if callback.done():
+                    await self.disconnect()
+                    break
+                await asyncio.sleep(0.4)
+        finally:
+            await self.disconnect()
+            if navigation:
+                navigation.cancel()
+                await asyncio.gather(navigation, return_exceptions=True)
+            if context:
+                with suppress(Exception):
+                    await context.close()
+            await terminate(x11)
+        return callback.result()
+
+
+async def worker(app, research):
+    try:
+        while True:
+            if len(desks) < 2 and len(desks) + len(research) < 4:
+                try:
+                    job = await post(app, "claim")
+                    if job:
+                        display = next(i for i in (81, 82) if all(d.display != i for d in desks.values()))
+                        desk = Desk(app, job, display)
+                        desks[job["run"]] = desk
+                        desk.task = asyncio.create_task(desk.run())
+                except httpx.HTTPError:
+                    pass
+            await asyncio.sleep(1)
+    finally:
+        tasks = [d.task for d in desks.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+@router.websocket("/desktop")
+async def connect(ws: WebSocket):
+    host = ws.headers.get("host", "")
+    origin = ws.headers.get("origin", "")
+    sid = ws.cookies.get("JSESSIONID")
+    secure = origin == "https://" + host
+    if not sid or not (secure or (origin == "http://" + host and urlsplit(origin).hostname in ("localhost", "127.0.0.1", "::1"))):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    try:
+        ref = Access.model_validate_json(await asyncio.wait_for(ws.receive_text(), 5))
+        desk = desks.get(str(ref.run))
+        if (not desk or desk.job["tenant"] != ref.tenant or desk.job["id"] != str(ref.id)
+                or (not secure and not desk.job["demo"])):
+            return
+        auth = {"ticket": str(ref.ticket), "session": hashlib.sha256(sid.encode()).hexdigest()}
+        mode = (await desk.send("ticket", {**auth, "connect": True}))["permission"]
+        if mode == "CONTROL":
+            await asyncio.wait_for(desk.manual.wait(), 28)
+        if desk.permission != mode:
+            return
+
+        async def authorize():
+            grant = await desk.send("ticket", {**auth, "connect": False})
+            if desk.permission != mode or grant["permission"] != mode:
+                raise ValueError("revoked")
+
+        await authorize()
+        task = asyncio.create_task(relay(ws, desk.env, mode == "VIEW", authorize))
+        desk.streams.add(task)
+        try:
+            await asyncio.gather(task, return_exceptions=True)
+        finally:
+            desk.streams.discard(task)
+    except Exception:
+        pass  # No session identifiers, input bytes or callback URLs in logs.
+    finally:
+        with suppress(Exception):
+            await ws.close()

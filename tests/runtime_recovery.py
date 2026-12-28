@@ -34,7 +34,25 @@ def main():
     user.api("POST", action + "/execute")
     before = user.api("GET", action)
     assert before["state"] == "CONFIRMED" and before["events"][-1]["evidence"]["values"]["amount"] == "125"
+    login = "/shops/us/tiktok/login"
+    ticket = user.api("POST", login, json={"requestId": str(uuid4()), "mode": "DEMO"})["id"]
+    until = time.monotonic() + 25
+    while time.monotonic() < until:
+        if user.api("GET", login)["jobs"][0]["state"] == "WAITING":
+            break
+        time.sleep(0.4)
+    user.api("POST", login + "/" + ticket + "/takeover")
     subprocess.run([*compose, "restart", "computer"], check=True)
+    until = time.monotonic() + 55
+    while time.monotonic() < until:
+        interrupted = user.api("GET", login)["jobs"][0]
+        if interrupted["finished_at"]:
+            break
+        time.sleep(0.5)
+    assert interrupted["id"] == ticket and interrupted["state"] in ("STOPPED", "PAUSED")
+    assert interrupted["connection_id"] is None
+    user.api("POST", login + "/" + ticket + "/ticket", status=409)
+    print("通过登录中断清理，旧接管票据无法续领，未创建未核验的连接")
     stopped = user.wait(task, "PAUSED")
     assert stopped["reserved"] == 0 and "浏览器会话中断" in stopped["message"]
     endpoint = "/shops/us/tiktok"

@@ -36,12 +36,14 @@ class TikTokShop {
     }
     private final ObjectMapper json;
     private final Path accounts;
+    private final SellerOAuth oauth;
     private final String demoKey;
     private final URI demoOrigin;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build();
-    TikTokShop(ObjectMapper json,@Value("${ecom.tiktok.accounts:.local/tiktok}") String accounts,
+    TikTokShop(ObjectMapper json,SellerOAuth oauth,@Value("${ecom.tiktok.accounts:.local/tiktok}") String accounts,
                @Value("${ecom.tiktok.demo-secret:}") String demoKey,@Value("${ecom.tiktok.demo-url:http://tiktok-demo:8090}") String demoOrigin) {
         this.json=json; this.accounts=Path.of(accounts); this.demoKey=demoKey; this.demoOrigin=URI.create(demoOrigin);
+        this.oauth=oauth;
     }
     private Path accountPath(String tenant,String shop) {
         if (!tenant.matches("[a-zA-Z0-9_-]{1,64}") || !shop.matches("[a-zA-Z0-9_-]{1,64}")) throw invalid("店铺编号无效");
@@ -63,7 +65,7 @@ class TikTokShop {
     List<String> modes(String tenant,String shop) {
         var result=new ArrayList<String>();
         if (!demoKey.isBlank()) result.add("DEMO");
-        if (Files.isRegularFile(accountPath(tenant,shop))) result.add("LIVE");
+        if (oauth.configured(tenant,shop) || Files.isRegularFile(accountPath(tenant,shop))) result.add("LIVE");
         return result;
     }
     Account account(String tenant,String shop,String market,String mode) {
@@ -72,6 +74,7 @@ class TikTokShop {
             return new Account(id,"demo-app",demoKey,identity+"."+hmac(demoKey,identity),demoOrigin,true);
         }
         if (!"LIVE".equals(mode)) throw invalid("此环境未启用该来源");
+        if (oauth.configured(tenant,shop)) return oauth.account(tenant,shop,market);
         try (var input=Files.newInputStream(accountPath(tenant,shop))) {
             var data=json.readTree(input);
             if (data==null || !data.isObject()) throw invalid("店铺授权文件须为 JSON 对象");

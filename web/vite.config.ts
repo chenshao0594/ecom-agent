@@ -9,6 +9,7 @@ export default defineConfig({
     proxy: {
       '/api': 'http://127.0.0.1:18780',
       '/live': { target: 'ws://127.0.0.1:18102', ws: true },
+      '/desktop': { target: 'ws://127.0.0.1:18102', ws: true },
     },
   },
 })

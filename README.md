@@ -34,6 +34,19 @@ python3 infra/demo.py
 4. 展开「样本和测算依据」，核对来源、归因窗口、同群用户漏斗、报价与库存。没有对照就只计算归因成本，零增量或负增量不计算每笔增量成本。漏斗最低转化环节用于提出验证方向，未经对照验证不能推断因果。实验花费单独记录，避免与销售账重复扣费。
 5. 点击「带入预算审批」。活动、账号类型和币种随实验固定，需填写拟调整日预算及原因。演示可填 95 USD。未填广告主编号时只允许关联演示账号。正式申请须匹配已授权的广告主，不能使用标记为 DEMO 的平台库存。审批或执行前若商品来源、定价、经营阶段、库存事实或同一广告主的活动实验已变更，需重新测算。保存实验不会更改平台预算。
 
+## 演示 TikTok Shop 店铺登录、人工验证码和 noVNC
+
+启动演示后，以企业管理员 `admin` / `admin0594` 打开[远帆贸易 · 平台同步与对账](http://127.0.0.1:8780/#/voyage/sync)。建议使用带实体键盘的桌面浏览器。此演示只使用本地合成数据，不要输入真实卖家凭据。
+
+1. 在「TikTok Shop 店铺登录」选择「本地模拟店铺」，点击「登录店铺」。已有记录时按钮为「重新登录店铺」。先点「仅查看现场」可看到等待页。有本店权限的其他成员可刷新登录状态并只读查看。
+2. 由发起人点「接管登录」。所有旁观连接先断开，再打开卖家页面。点击桌面内的输入框，输入演示账号 `admin` 和密码 `admin0594`，点击「登录并获取验证码」。
+3. 手动输入桌面内显示的模拟短信验证码。首个为 `059400`，两分钟过期，重新获取会换码。可先输错一次，再试「暂停接管」和「继续接管」。累计五次账号或验证码错误会结束本次演示。真实验证码只在官方页面由本人处理。
+4. 点击「验证并授权只读访问」。回调到达后桌面关闭，在工作台点「交还并核验」。Java 校验身份、店铺、站点及成员权限，通过后可点「立即同步」。新连接起始日为店铺当地日期往前 7 天，默认手动同步。已配置的连接保留原有设置，停用的连接需要另行启用。
+
+**中断处理**　断开画面后，同一工作台会话可在 10 分钟总时限内重新连接。暂停接管立即撤销旧票据，继续时使用新票据。点击「停止并清理」、退出工作台、停用店铺或撤销授权将结束任务。桌面服务失联后心跳最多保留 45 秒。登录失败、超时或中止后从新桌面重新开始。
+
+**权限与隔离**　企业套餐需要 `browser` 和 `diagnosis`，仅企业管理员可发起登录，只有发起人的原会话可以接管和交还。每店最多一个活动登录，占用一个企业并发名额。单个执行器最多两个登录桌面，与调研共享四个浏览器名额。票据限 30 秒首次使用，绑定成员、工作台会话、任务、批次和查看或控制权限。每个桌面使用独立 Xvfb、X 授权和临时 Chromium 用户目录。x11vnc 通过私有套接字接到 [noVNC](https://novnc.com/noVNC/docs/API.html)，无公开 VNC 端口。禁止剪贴板、文件选择和浏览器快捷键。登录画面仅推送至获准的前端，不录屏、不保存截图，不把输入、页面或验证码交给 Agent。调研现场继续使用独立的阅读视图。
+
 ## 演示 TikTok Shop 同步与对账
 
 1. 登录后打开「平台同步与对账」，数据来源选择「本地合成演示」。演示初始化会读取店铺昨天的 3 笔订单和 4 条 SKU / 仓库库存。切换「明细类型」可看到同一 SKU 在两个仓库的可售量、预留量、读取时点和平台请求号。[直接打开远帆店铺](http://127.0.0.1:8780/#/voyage/sync)
@@ -56,7 +69,32 @@ python3 infra/demo.py
 
 正式读取另需开通 [TikTok Shop 逐单结算查询](https://partner.tiktokshop.com/docv2/page/get-transactions-by-order) 的财务权限。服务使用 [202501 版交易接口](https://partner.tiktokshop.com/docv2/page/new-version-v202501-for-statement-transactions-and-order-statement-transactions)，读取 `GET /finance/202501/orders/{order_id}/statement_transactions`。使用返回的 `settlement_amount`，保留费用分项，不再次扣除已包含的费用。结算由用户按需发起，订单和库存的定时读取不会额外请求财务接口。限流或临时失败最多重试 5 次。连接撤销时终止，未完成批次不发布金额。
 
-### 使用正式卖家授权
+### 接入正式店铺登录
+
+使用独立部署、受限的卖家子账号和只读应用权限。关闭演示密码和模拟平台，配置 HTTPS 入口并将同源 `/desktop` 的 WebSocket 升级和原始 Host 转发给 Web 服务。正式登录拒绝 HTTP 桌面。每个执行器使用 Compose 中的 Linux 桌面镜像，宿主机直接运行 Python 时也需要 Xvfb、xauth、x11vnc、Chromium 和中文字体。
+
+在 Partner Center 确认卖家授权服务编号、应用密钥、已登记的 HTTPS 回调地址、目标店铺 ID、站点和该应用下的预期卖家 open_id。未取得能独立核对的账号标识前，保留本地演示。按[卖家授权地址](https://partner.us.tiktokshop.com/docv2/page/tts-api-concepts-overview)、[授权码换令牌](https://partner.us.tiktokshop.com/docv2/page/generate-test-access-token)和[授权店铺查询](https://partner.us.tiktokshop.com/docv2/page/call-get-authorized-shops)核对应用权限。登录服务使用美国站或其他站点的官方授权入口，桌面只允许受限的 TikTok 域名及资源，第三方社交登录、弹窗和需要文件上传的流程暂不支持。
+
+在 `TIKTOK_ACCOUNTS_DIR` 下配置 `<企业编号>/<本地店铺编号>.login.json`，例如 `.local/tiktok/voyage/us.login.json`。文件仅供 Java 容器 UID 10001 只读，切勿提交。每个店铺单独用 `openssl rand -base64 32` 生成加密密钥。下列均为示例占位值。
+
+```json
+{
+  "serviceId": "<授权服务编号>",
+  "appKey": "<应用 key>",
+  "appSecret": "<应用 secret>",
+  "redirectUri": "https://merchant.example/tiktok/callback",
+  "shopId": "<目标店铺 ID>",
+  "openId": "<预期卖家 open_id>",
+  "market": "US",
+  "encryptionKey": "<32 字节随机密钥的 Base64>"
+}
+```
+
+管理员选择「正式卖家授权」后由本人完成平台登录、验证和授权。桌面在网络请求发出前拦截与登记地址完全匹配的主页面回调，核对一次性 state。工作台交还后，Java 用授权码换取令牌，核对卖家类型、open_id、授权店铺 ID 与站点。通过后以 AES-GCM 加密保存访问令牌，绑定企业、店铺、站点和配置版本。授权码、浏览器 Cookie 和刷新令牌不入库。配置文件内容变更、授权撤回或令牌到期均需重新登录。停用正式连接会清除本系统的登录令牌，如需撤销平台授权还须在平台处理。
+
+同一店铺配置了 `.login.json` 时优先使用上面的登录方式，失败不回退到静态令牌。登录仅为现有读取接口提供授权，发布、调价等写操作仍走独立配置和审批。正式环境还需以获准账号核验地区登录页面、风控验证和实际订单库存数值。
+
+### 使用已有卖家令牌
 
 在 TikTok Shop Partner Center 为应用开通授权店铺、订单查询、商品及库存读取权限，并取得卖家授权的访问令牌。在 `TIKTOK_ACCOUNTS_DIR` 指定的宿主目录创建 `<企业编号>/<本地店铺编号>.json`。默认目录为 `.local/tiktok`，例如 `.local/tiktok/voyage/us.json`。文件仅供服务端读取，Compose 将目录只读挂载给 Java 容器（UID 10001）。
 
@@ -131,7 +169,7 @@ Linux 或 macOS 部署可在授权文件补充 `refreshToken` 和 `accessTokenEx
 | `ecom-server` | Java 21、Spring Boot、Spring Security、Spring JDBC、Flyway、MySQL、Redis。负责成员与套餐校验、任务调度、金额核算、证据入库及用量结算 |
 | `ecom-agent` | FastAPI、Pydantic。接收有期限的执行批次，匹配候选资料，提交引用和分析理由 |
 | `tiktok-demo` | 独立的 TikTok Shop 签名读取模拟服务，以每页 2 条的数据覆盖分页与分仓场景 |
-| `ecom-computer` | FastAPI、Playwright。每个获准的浏览器批次启动独立 Chromium 进程，提供短期票据控制的 WebSocket 阅读与接管 |
+| `ecom-computer` | FastAPI、Playwright。调研提供只读现场，店铺登录通过 Xvfb、x11vnc 与 noVNC 提供独立人工桌面 |
 
 SaaS 层参考 MES-AI 的租户状态与有效期校验、套餐权限上限、企业开通时创建管理员的做法。当前登录账号可有多条企业成员关系。Java 在业务请求、调度、恢复、报告回传和浏览器输入前核对相应授权。平台界面提供套餐、企业额度、模型及浏览器实际用量和授权审计，商家业务资料由企业入口访问。
 
@@ -141,7 +179,7 @@ Java 在事务内绑定企业身份，查询按企业编号限定，成员通过
 
 默认运行可复算的证据匹配流程，优先比较单款资金适配程度，同档按保守贡献利润率排序。离线生成上架资料与每日清单也可直接运行。启用主模型时，在 `.env` 显式填写 `OPENAI_MODEL` 和 `OPENAI_API_KEY`，再执行 `docker compose up -d agent`。编排服务将本次候选的必要摘要发给配置的模型。Java 校验返回的报价行号、数量和原始证据，正式金额取自 Java。报告会列出实际使用的方法。
 
-网页采集默认使用本地合成资料页。接入获准的 HTTPS 资料页时，在 `sources.json` 中映射固定地址，通过 `RESEARCH_SOURCE` 为新店铺指定来源。执行器将文本放入禁用脚本和网络的阅读视图。接管支持独占滚动核对，交还时旧票据失效。商家私有网页登录和 noVNC 桌面仍待试点。TikTok Shop 读写从 Java 的卖家授权接口执行。[授权来源目录](ecom-computer/catalog) · [页面适配示例](ecom-computer/catalog/travel-us.html)
+网页采集默认使用本地合成资料页。接入获准的 HTTPS 资料页时，在 `sources.json` 中映射固定地址，通过 `RESEARCH_SOURCE` 为新店铺指定来源。执行器将文本放入禁用脚本和网络的阅读视图。接管支持独占滚动核对，交还时旧票据失效。店铺登录使用独立的人工桌面。TikTok Shop 读写从 Java 的卖家授权接口执行。[授权来源目录](ecom-computer/catalog) · [页面适配示例](ecom-computer/catalog/travel-us.html)
 
 ## 文件与核算口径
 
@@ -180,6 +218,8 @@ Java 在事务内绑定企业身份，查询按企业编号限定，成员通过
 python3 -m venv .venv
 .venv/bin/pip install -r ecom-agent/requirements.txt -r ecom-computer/requirements.txt
 .venv/bin/playwright install chromium
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+.venv/bin/python tests/seller_desktop.py
 .venv/bin/python tests/pilot.py
 .venv/bin/python tests/workspace_ui.py
 .venv/bin/python tests/tiktok_sync.py

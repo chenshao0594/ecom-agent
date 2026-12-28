@@ -69,7 +69,7 @@ class Tasks {
         }
         var allowance=s.one("""
             select w.quota-coalesce(sum(t.billed+t.reserved),0) as credit,
-                   w.concurrency-coalesce(sum(t.reserved),0) as slots
+                   w.concurrency-coalesce(sum(t.reserved),0)-(select count(*) from seller_login l where l.tenant=w.id and l.active) as slots
             from workspace w left join task t on t.tenant=w.id where w.id=? group by w.id,w.quota,w.concurrency
             """,tenant);
         if (((Number)allowance.get("credit")).longValue()<1 || ((Number)allowance.get("slots")).longValue()<1) {

@@ -1,0 +1,174 @@
+package cn.ecom.pilot;
+
+import java.net.URI;
+import java.nio.file.*;
+import java.time.*;
+import java.util.*;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+
+import static cn.ecom.pilot.Store.id;
+import static cn.ecom.pilot.TikTokShop.digest;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+@SpringBootTest
+@ActiveProfiles("test")
+class SellerLoginTest {
+    @Autowired Store s;
+    @Autowired SellerLogin login;
+    @Autowired PlatformSync sync;
+    @MockitoBean TikTokShop api;
+    final String tenant=id(), session=digest(id());
+    final TikTokShop.Account account=new TikTokShop.Account("seller-1","app","secret","token",URI.create("https://demo.invalid"),true);
+    String job,nonce;
+    SellerLogin.Ref ref;
+
+    @BeforeEach void setup() {
+        s.db.update("insert into workspace(id,name,concurrency) values(?,?,1)",tenant,tenant);
+        s.db.update("insert into account values(?,'unusable',false)",tenant);
+        s.db.update("insert into membership(tenant,login,role) values(?,?,'ADMIN')",tenant,tenant);
+        s.db.update("insert into shop(tenant,id,name,market,source_key,time_zone) values(?,'us','店铺','US','','UTC')",tenant);
+        when(api.modes(tenant,"us")).thenReturn(List.of("DEMO"));
+        when(api.account(tenant,"us","US","DEMO")).thenReturn(account);
+        when(api.authorize(account,"US")).thenReturn("cipher");
+    }
+    String start(String key) {
+        return s.scoped(tenant,()->login.start("us",tenant,session,"DEMO",key)).get("id");
+    }
+    Map<String,?> action(String command) {
+        return s.scoped(tenant,()->login.action("us",tenant,session,job,command));
+    }
+    String status() { return (String)s.one("select state from seller_login where tenant=? and id=?",tenant,job).get("state"); }
+    void open() {
+        String key=id();
+        job=start(key);
+        assertThat(start(key)).isEqualTo(job);
+        assertThatThrownBy(()->start(id())).hasMessageContaining("已有登录任务");
+        var claim=login.claim();
+        assertThat(claim.get("id")).isEqualTo(job);
+        nonce=(String)claim.get("nonce");
+        ref=new SellerLogin.Ref(tenant,job,(String)claim.get("run"));
+        login.desktop(ref,"opened");
+    }
+    void handBack() {
+        open();
+        action("takeover");
+        assertThatThrownBy(()->action("return")).hasMessageContaining("当前阶段");
+        login.desktop(ref,"ready");
+        action("return");
+    }
+    @Test void ticketBindsOwnerSessionRunStageAndSingleUse() {
+        open();
+        String token=(String)action("ticket").get("ticket");
+        assertThatThrownBy(()->login.ticket(ref,token,digest(id()),true)).hasMessageContaining("404");
+        assertThatThrownBy(()->login.ticket(new SellerLogin.Ref(tenant,job,id()),token,session,true)).hasMessageContaining("404");
+        assertThat(login.ticket(ref,token,session,true)).containsEntry("permission","VIEW");
+        assertThatThrownBy(()->login.ticket(ref,token,session,true)).hasMessageContaining("票据不可用");
+        assertThatThrownBy(()->s.scoped(tenant,()->login.action("us",tenant,digest(id()),job,"takeover"))).hasMessageContaining("403");
+        action("takeover");
+        assertThatThrownBy(()->login.ticket(ref,token,session,false)).hasMessageContaining("票据不可用");
+        String control=(String)action("ticket").get("ticket");
+        assertThat(login.ticket(ref,control,session,true)).containsEntry("permission","CONTROL");
+        action("pause");
+        assertThat(status()).isEqualTo("SUSPENDED");
+        assertThatThrownBy(()->action("ticket")).hasMessageContaining("当前阶段");
+        action("resume");
+        String fresh=(String)action("ticket").get("ticket");
+        assertThatThrownBy(()->login.ticket(ref,control,session,false)).hasMessageContaining("404");
+        s.db.update("update seller_desktop_ticket set expires_at=? where tenant=?",java.sql.Timestamp.from(Instant.now().minusSeconds(1)),tenant);
+        assertThatThrownBy(()->login.ticket(ref,fresh,session,true)).hasMessageContaining("票据不可用");
+        action("stop");
+        assertThat(status()).isEqualTo("STOPPED");
+        assertThatThrownBy(()->login.desktop(ref,"scope")).hasMessageContaining("失效");
+        assertThat(s.db.queryForList("select reason from access_log where tenant=?",tenant).toString())
+                .doesNotContain(token,control,fresh,session,nonce);
+    }
+    @Test void onlyVerifiedCallbackCanCreateOneReadOnlyConnection() {
+        handBack();
+        assertThatThrownBy(()->login.complete(ref,id(),"demo-seller-1")).hasMessageContaining("回调状态无效");
+        login.complete(ref,nonce,"demo-seller-1");
+        assertThat(status()).isEqualTo("AUTHORIZED");
+        assertThatThrownBy(()->login.complete(ref,nonce,"demo-seller-1")).hasMessageContaining("失效");
+        verify(api,times(1)).authorize(account,"US");
+        String connection=(String)s.one("select * from platform_connection where tenant=?",tenant).get("id");
+        assertThat(s.scoped(tenant,()->sync.connection("us",connection))).containsEntry("scheduled",false);
+        assertThat(s.scoped(tenant,()->login.status("us",tenant,session)).toString())
+                .doesNotContain("nonce_hash","session_hash","request_key",ref.run(),nonce,"demo-seller-1");
+        open();
+        s.scoped(tenant,()->{sync.disable("us",connection,tenant);return null;});
+        assertThat(status()).isEqualTo("STOPPED");
+        handBack();
+        login.complete(ref,nonce,"demo-seller-1");
+        assertThat(s.scoped(tenant,()->sync.connection("us",connection))).containsEntry("enabled",false);
+    }
+    @Test void mismatchedAccountOrShopFailsClosedAndAllowsNewLogin() {
+        handBack();
+        login.complete(ref,nonce,"demo-other");
+        assertThat(status()).isEqualTo("PAUSED");
+        verify(api,never()).authorize(account,"US");
+        handBack();
+        when(api.authorize(account,"US")).thenThrow(new TikTokShop.Failure("private response",false,0));
+        login.complete(ref,nonce,"demo-seller-1");
+        assertThat(status()).isEqualTo("PAUSED");
+        assertThat(s.one("select message from seller_login where tenant=? and id=?",tenant,job).toString()).doesNotContain("private response");
+        assertThat(s.db.queryForList("select * from platform_connection where tenant=?",tenant)).isEmpty();
+    }
+    @Test void revokeDuringExternalRequestCannotInstallGrant() {
+        handBack();
+        when(api.authorize(account,"US")).thenAnswer(invocation->{
+            s.db.update("update membership set active=false where tenant=?",tenant);
+            return "cipher";
+        });
+        assertThatThrownBy(()->login.complete(ref,nonce,"demo-seller-1")).hasMessageContaining("失效");
+        login.reap();
+        assertThat(status()).isEqualTo("STOPPED");
+        assertThat(s.db.queryForList("select * from platform_connection where tenant=?",tenant)).isEmpty();
+    }
+    @Test void siteChangeHeartbeatLossAndTimeoutReleaseExclusiveSlot() {
+        open();
+        action("takeover");
+        s.db.update("update shop set market='UK' where tenant=?",tenant);
+        assertThatThrownBy(()->login.desktop(ref,"ready")).hasMessageContaining("失效");
+        login.reap();
+        assertThat(status()).isEqualTo("STOPPED");
+        s.db.update("update shop set market='US' where tenant=?",tenant);
+        for (String field:List.of("heartbeat","deadline")) {
+            open();
+            s.db.update("update seller_login set "+field+"=? where tenant=?",java.sql.Timestamp.from(Instant.now().minusSeconds(1)),tenant);
+            login.reap();
+            assertThat(status()).isEqualTo("STOPPED");
+        }
+    }
+    @Test void liveGrantRequiresExpectedSellerIsEncryptedAndExpires(@TempDir Path dir) throws Exception {
+        var auth=new SellerOAuth(s,dir.toString());
+        var settings=Map.of("appKey","key","appSecret","secret","shopId","12345","market","US","openId","expected",
+                "serviceId","42","redirectUri","https://merchant.example/callback","encryptionKey",Base64.getEncoder().encodeToString(new byte[32]));
+        var file=Files.createDirectory(dir.resolve(tenant)).resolve("us.login.json");
+        Files.writeString(file,s.encode(settings));
+        var profile=auth.live(tenant,"us","US");
+        assertThat(profile.start("test")).isEqualTo("https://services.us.tiktokshop.com/open/authorize?service_id=42&state=test");
+        assertThatThrownBy(()->auth.live(tenant,"us","GB")).hasMessageContaining("配置无效");
+        var data=s.json.createObjectNode().put("user_type",0).put("open_id","expected").put("access_token","private-token")
+                .put("access_token_expire_in",Instant.now().plusSeconds(7200).getEpochSecond());
+        var reply=s.json.createObjectNode().put("code",0);
+        reply.set("data",data);
+        var grant=auth.parse(profile,reply);
+        auth.save(profile,grant);
+        assertThat(auth.account(tenant,"us","US").token()).isEqualTo("private-token");
+        assertThat(s.one("select * from seller_grant where tenant=?",tenant).toString()).doesNotContain("private-token","secret");
+        data.put("open_id","other");
+        assertThatThrownBy(()->auth.parse(profile,reply)).hasMessageContaining("身份");
+        data.put("open_id","expected").put("user_type",1);
+        assertThatThrownBy(()->auth.parse(profile,reply)).hasMessageContaining("身份");
+        s.db.update("update seller_grant set expires_at=current_timestamp where tenant=?",tenant);
+        assertThatThrownBy(()->auth.account(tenant,"us","US")).hasMessageContaining("重新登录");
+        auth.save(profile,grant);
+        Files.writeString(file,s.encode(settings).replace("expected","other"));
+        assertThatThrownBy(()->auth.account(tenant,"us","US")).hasMessageContaining("重新登录");
+    }
+}
