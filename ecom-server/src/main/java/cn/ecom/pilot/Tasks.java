@@ -45,6 +45,7 @@ class Tasks {
         }
         var shop=s.one("select * from shop where tenant=? and id=?",tenant,r.shop);
         if (!Boolean.TRUE.equals(shop.get("enabled"))) throw conflict("店铺授权已撤销");
+        s.checkMaterial(actor,r.quoteId); s.checkMaterial(actor,r.evidenceId);
         materials.rows(r.quoteId,"QUOTE",r.shop); materials.rows(r.evidenceId,"EVIDENCE",r.shop);
         if (r.usePage && Objects.toString(shop.get("source_key"),"").isBlank()) throw bad("此店铺未配置网页来源");
         if ((r.capitalLimit==null)!=(r.budgetCurrency==null)) throw bad("请同时填写首批资金上限和预算币种");
@@ -88,7 +89,7 @@ class Tasks {
                 and (not ? or locate(',browser,',concat(',',w.capabilities,','))>0)
                 and m.login=? and m.active and m.role in ('ADMIN','OPERATOR') and sh.id=? and sh.enabled and sh.market=?)
             """,Boolean.class,tenant,t.get("use_page"),t.get("owner_login"),t.get("shop_id"),t.get("market")));
-        if (!ok || !s.hasShop((String)t.get("owner_login"),(String)t.get("shop_id"))) return "发起人的成员权限、店铺授权或套餐能力已失效";
+        if (!ok || !s.rbac.has(tenant,(String)t.get("owner_login"),"ecom:task:create") || !s.hasShop((String)t.get("owner_login"),(String)t.get("shop_id"))) return "发起人的成员权限、店铺授权或套餐能力已失效";
         if (Integer.valueOf(1).equals(t.get("reserved")) && Boolean.TRUE.equals(s.db.queryForObject("""
             select coalesce(sum(t.reserved+t.billed),0)>w.quota or coalesce(sum(t.reserved),0)>w.concurrency
             from workspace w left join task t on t.tenant=w.id where w.id=? group by w.id,w.quota,w.concurrency
@@ -106,6 +107,7 @@ class Tasks {
                 if (!Set.of("PAUSED","WAITING_INPUT").contains(status)) throw conflict("当前任务不能恢复或更换资料");
                 if (input!=null) {
                     String shop=(String)t.get("shop_id");
+                    s.checkMaterial(actor,input.quoteId); s.checkMaterial(actor,input.evidenceId);
                     materials.rows(input.quoteId,"QUOTE",shop); materials.rows(input.evidenceId,"EVIDENCE",shop);
                     boolean page=input.usePage==null?(boolean)t.get("use_page"):input.usePage;
                     if (page) s.require(tenant,actor,"browser");

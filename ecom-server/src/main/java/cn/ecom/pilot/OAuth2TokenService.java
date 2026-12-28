@@ -62,7 +62,7 @@ class OAuth2TokenService {
         select u.id,u.username,o.tenant_id,t.workspace_id,m.role,o.client_type,o.session_hash,o.expires_time
         from system_oauth2_session o join system_users u on u.tenant_id=o.tenant_id and u.id=o.user_id
         join system_tenant t on t.id=o.tenant_id left join membership m on m.tenant=t.workspace_id and m.login=u.username and m.active
-        where o.access_hash=? and o.expires_time>current_timestamp(6)
+        where o.access_hash=? and o.expires_time>current_timestamp(6) and u.status=0 and not u.deleted
         """;
     LoginUser checkAccessToken(String token) {
         if (token==null || !token.matches("[a-f0-9]{32}")) return null;

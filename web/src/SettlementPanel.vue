@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, time, type Material } from './api'
 type Batch = {
@@ -157,7 +158,7 @@ onUnmounted(() => {
     <p>
       按当前批次的下单经营日逐单读取最新结算。正式账号需开通财务读取权限。商家台账请在企业资料导入，成本只填平台净额外的支出。
     </p>
-    <form v-if="writable && enabled" class="form-stack" @submit.prevent="start">
+    <form v-if="enabled" class="form-stack" @submit.prevent="start">
       <div class="fields">
         <label>
           下单经营日
@@ -187,7 +188,10 @@ onUnmounted(() => {
         {{ labels[info.batch.state] }} · 平台订单 {{ info.batch.processed }} / {{ info.batch.total }}　{{
           info.batch.message
         }}
-        <a v-if="info.batch.book_id" :href="base + '/materials/' + info.batch.book_id + '/file'">
+        <a
+          v-if="info.batch.book_id && can('ecom:material:download')"
+          :href="base + '/materials/' + info.batch.book_id + '/file'"
+        >
           下载本批结算台账
         </a>
       </p>

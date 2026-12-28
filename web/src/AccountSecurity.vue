@@ -5,8 +5,6 @@ import { system, logoutApi } from './auth'
 
 const props = defineProps<{
   canAudit: boolean
-  members?: { user_id: number; login: string }[]
-  login?: string
 }>()
 type Log = {
   id: number
@@ -28,8 +26,7 @@ const labels: Record<string, string> = {
 }
 const list = ref<Log[]>([]),
   page = ref(1),
-  total = ref(0),
-  target = ref(0)
+  total = ref(0)
 const old = ref(''),
   next = ref(''),
   confirm = ref(''),
@@ -60,19 +57,12 @@ async function save() {
   }
   busy.value = true
   try {
-    if (target.value) {
-      await system('/user/update-password', 'PUT', { id: target.value, password: next.value })
-      reset()
-      message.value = '密码已重置，成员需要重新登录'
-      await logs()
-    } else {
-      await system('/user/profile/update-password', 'PUT', {
-        oldPassword: old.value,
-        newPassword: next.value,
-      })
-      reset()
-      await logoutApi('密码已修改，请重新登录').catch(() => {})
-    }
+    await system('/user/profile/update-password', 'PUT', {
+      oldPassword: old.value,
+      newPassword: next.value,
+    })
+    reset()
+    await logoutApi('密码已修改，请重新登录').catch(() => {})
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -85,16 +75,7 @@ onMounted(() => logs())
   <section class="panel">
     <h2>账号安全</h2>
     <form class="fields inputs" @submit.prevent="save">
-      <label v-if="canAudit && members">
-        修改对象
-        <select v-model="target" @change="reset">
-          <option :value="0">我的账号</option>
-          <option v-for="m in members.filter((m) => m.login !== login)" :key="m.user_id" :value="m.user_id">
-            {{ m.login }}
-          </option>
-        </select>
-      </label>
-      <label v-if="!target">
+      <label>
         当前密码
         <input v-model="old" type="password" required autocomplete="current-password" />
       </label>
@@ -113,7 +94,7 @@ onMounted(() => logs())
         确认新密码
         <input v-model="confirm" type="password" required autocomplete="new-password" minlength="10" />
       </label>
-      <button :disabled="busy">{{ target ? '重置成员密码' : '修改密码' }}</button>
+      <button :disabled="busy">修改密码</button>
     </form>
     <small>修改成功后，该账号在本企业的所有终端都需要重新登录。</small>
     <p v-if="error" role="alert" class="alert">{{ error }}</p>

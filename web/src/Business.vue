@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import AccountSecurity from './AccountSecurity.vue'
 import { computed, onMounted, ref } from 'vue'
 import { Download, FileSpreadsheet, Store as ShopIcon, Upload, Users } from 'lucide-vue-next'
@@ -44,17 +45,10 @@ const kind = ref(kinds[0]),
   busy = ref(false),
   error = ref(''),
   message = ref('')
-const members = ref<{ user_id: number; login: string; role: string; active: boolean }[]>([]),
-  name = ref(''),
-  password = ref(''),
-  role = ref('OPERATOR'),
-  initialShops = ref<string[]>([p.shop.id])
 const shopCode = ref(''),
   shopName = ref(''),
   market = ref('US'),
   zone = ref('America/Los_Angeles')
-const grantMember = ref(''),
-  grants = ref<string[]>([])
 async function createShop() {
   await run(async () => {
     await api(p.base + '/shops', 'POST', {
@@ -69,20 +63,6 @@ async function createShop() {
     message.value = '店铺已添加，可分配给成员'
   })
 }
-async function editGrants(login: string) {
-  await run(async () => {
-    grants.value = await api<string[]>(p.base + '/members/' + login + '/shops')
-    grantMember.value = login
-  })
-}
-async function saveGrants() {
-  await run(async () => {
-    await api(p.base + '/members/' + grantMember.value + '/shops', 'PUT', { shops: grants.value })
-    grantMember.value = ''
-    message.value = '成员店铺范围已保存'
-  })
-}
-const roles: Record<string, string> = { ADMIN: '企业管理员', OPERATOR: '运营成员', VIEWER: '只读成员' }
 const meters: Record<string, string> = {
   browser_seconds: '浏览器秒数',
   model_input: '模型输入 Token',
@@ -121,9 +101,6 @@ async function query() {
     daily.value = await api(p.base + '/shops/' + p.shop.id + '/daily')
   })
 }
-async function loadMembers() {
-  members.value = await api(p.base + '/members')
-}
 function showSamplePeriod() {
   from.value = '2026-10-01'
   to.value = '2026-10-31'
@@ -132,26 +109,10 @@ function showSamplePeriod() {
 async function access(resource: string, id: string, enabled: boolean) {
   await run(async () => {
     await api(p.base + '/access/' + resource + '/' + id, 'PUT', { enabled })
-    await loadMembers()
     emit('changed')
   })
 }
-async function add() {
-  await run(async () => {
-    await api(p.base + '/members', 'POST', {
-      login: name.value,
-      password: password.value || null,
-      role: role.value,
-      shopIds: initialShops.value,
-    })
-    name.value = ''
-    password.value = ''
-    await loadMembers()
-    message.value = '成员已添加'
-  })
-}
 onMounted(() => {
-  if (p.page === 'settings') void run(loadMembers)
   if (p.page === 'diagnosis') void query()
 })
 </script>
@@ -192,7 +153,7 @@ onMounted(() => {
         <p>按批次保存供应商报价、市场证据与经营报表。</p>
       </div>
     </div>
-    <section class="panel" v-if="org.role !== 'VIEWER'">
+    <section class="panel" v-if="can('ecom:material:create')">
       <h2>
         <Upload :size="18" />
         导入资料
@@ -258,7 +219,7 @@ onMounted(() => {
           <strong>{{ f.filename }}</strong>
           <small>{{ kindNames[f.kind] }} · {{ f.count }} 行 · {{ time(f.created_at) }}</small>
         </div>
-        <a :href="base + '/materials/' + f.id + '/file'">下载原件</a>
+        <a v-if="can('ecom:material:download')" :href="base + '/materials/' + f.id + '/file'">下载原件</a>
       </div>
       <p v-if="!assets.length" class="empty">该店铺尚无导入资料</p>
     </section>
@@ -279,7 +240,7 @@ onMounted(() => {
         <small>{{ c.source_mode === 'DEMO' ? '合成演示' : '卖家授权' }} · {{ time(c.created_at) }}</small>
       </p>
     </section>
-    <DailyBrief :base="base" :shop="shop" :writable="org.role !== 'VIEWER'" />
+    <DailyBrief :base="base" :shop="shop" :writable="can('ecom:diagnosis:update')" />
     <Performance :base="base" :shop="shop" />
     <section class="panel">
       <form class="fields" @submit.prevent="query">
@@ -371,7 +332,11 @@ onMounted(() => {
           <strong>{{ shop.name }}</strong>
           <small>{{ shop.market }} · 商家导入 / 只读资料页</small>
         </div>
-        <button v-if="org.role === 'ADMIN'" @click="access('shops', shop.id, !shop.enabled)" :disabled="busy">
+        <button
+          v-if="can('system:shop:manage')"
+          @click="access('shops', shop.id, !shop.enabled)"
+          :disabled="busy"
+        >
           {{ shop.enabled ? '暂停授权' : '恢复授权' }}
         </button>
       </div>
@@ -383,14 +348,14 @@ onMounted(() => {
           </small>
         </div>
         <button
-          v-if="org.role === 'ADMIN'"
+          v-if="can('system:shop:manage')"
           :disabled="busy"
           @click="access('daily', shop.id, !shop.daily_owner)"
         >
           {{ shop.daily_owner ? '停止每日诊断' : '启用每日诊断' }}
         </button>
       </div>
-      <details v-if="org.role === 'ADMIN'" class="inputs">
+      <details v-if="can('system:shop:manage')" class="inputs">
         <summary>添加店铺</summary>
         <form class="fields" @submit.prevent="createShop">
           <label>
@@ -417,74 +382,17 @@ onMounted(() => {
       v-if="caps.includes('research')"
       :base="base"
       :shop="shop.id"
-      :admin="org.role === 'ADMIN' && shop.enabled"
+      :admin="can('system:shop:strategy') && shop.enabled"
     />
-    <section class="panel">
+    <section class="panel" v-if="can('system:user:query')">
       <h2>
         <Users :size="18" />
         企业成员
       </h2>
-      <div v-for="m in members" class="record" :key="m.login">
-        <div class="grow">
-          <strong>{{ m.login }}</strong>
-          <small>{{ roles[m.role] }} · {{ m.active ? '启用' : '停用' }}</small>
-        </div>
-        <button
-          v-if="org.role === 'ADMIN' && m.role !== 'ADMIN'"
-          :disabled="busy"
-          @click="editGrants(m.login)"
-        >
-          分配店铺
-        </button>
-        <button
-          v-if="org.role === 'ADMIN' && m.login !== login"
-          :disabled="busy"
-          @click="access('members', m.login, !m.active)"
-        >
-          {{ m.active ? '停用' : '启用' }}
-        </button>
-      </div>
-      <form v-if="grantMember" class="inputs" @submit.prevent="saveGrants">
-        <strong>{{ grantMember }} 可访问的店铺</strong>
-        <label v-for="sh in data.shops" :key="sh.id" class="check">
-          <input type="checkbox" v-model="grants" :value="sh.id" />
-          {{ sh.name }} · {{ sh.market }}
-        </label>
-        <button :disabled="busy">保存成员授权</button>
-      </form>
-      <form v-if="org.role === 'ADMIN'" class="fields inputs" @submit.prevent="add">
-        <label>
-          成员账号
-          <input v-model="name" required pattern="[A-Za-z0-9_-]{2,40}" />
-        </label>
-        <label>
-          新账号初始密码
-          <input
-            type="password"
-            v-model="password"
-            minlength="10"
-            autocomplete="new-password"
-            required
-            placeholder="至少 10 位"
-          />
-        </label>
-        <label>
-          角色
-          <select v-model="role">
-            <option v-for="(label, key) in roles" :value="key" :key="key">{{ label }}</option>
-          </select>
-        </label>
-        <div v-if="role !== 'ADMIN'">
-          <small>初始可访问店铺</small>
-          <label v-for="sh in data.shops" :key="sh.id" class="check">
-            <input type="checkbox" v-model="initialShops" :value="sh.id" />
-            {{ sh.name }}
-          </label>
-        </div>
-        <button :disabled="busy">添加成员</button>
-      </form>
+      <p>在用户管理中维护部门、角色、店铺范围和登录状态。</p>
+      <button class="link" @click="emit('go', 'users')">打开用户管理</button>
     </section>
-    <AccountSecurity :can-audit="org.role === 'ADMIN'" :members="members" :login="login" />
+    <AccountSecurity v-if="can('system:profile:query')" :can-audit="can('system:login-log:query')" />
     <section class="panel">
       <h2>用量</h2>
       <p>

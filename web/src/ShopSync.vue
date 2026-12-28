@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
@@ -94,7 +95,7 @@ const busy = ref(false),
   notice = ref(''),
   from = ref(''),
   showConfig = ref(false)
-const writable = p.org.role !== 'VIEWER' && p.shop.enabled
+const writable = can('ecom:sync:review') && p.shop.enabled
 const running = computed(() => runs.value.some((r) => ['QUEUED', 'RUNNING'].includes(r.state)))
 let timer: ReturnType<typeof setTimeout> | undefined,
   sequence = 0,
@@ -295,7 +296,9 @@ onUnmounted(() => {
   <section class="panel">
     <div class="section-head">
       <h2>店铺连接</h2>
-      <button v-if="org.role === 'ADMIN' && shop.enabled" class="link" @click="configure">配置连接</button>
+      <button v-if="can('ecom:sync:connect') && shop.enabled" class="link" @click="configure">
+        配置连接
+      </button>
     </div>
     <label v-if="connections.length">
       数据来源
@@ -314,7 +317,7 @@ onUnmounted(() => {
         <small>负责人 {{ connection.owner_login }} · 历史起点 {{ connection.start_date }}</small>
       </div>
       <button
-        v-if="connection.enabled && org.role === 'ADMIN' && shop.enabled"
+        v-if="connection.enabled && can('ecom:sync:connect') && shop.enabled"
         @click="disable"
         :disabled="busy"
       >
@@ -329,7 +332,7 @@ onUnmounted(() => {
       <button v-if="writable" @click="unfollow">停止自动复核</button>
     </div>
     <form
-      v-if="showConfig && org.role === 'ADMIN' && shop.enabled && modes.length"
+      v-if="showConfig && can('ecom:sync:connect') && shop.enabled && modes.length"
       class="fields"
       @submit.prevent="bind"
     >
@@ -361,7 +364,11 @@ onUnmounted(() => {
         <h2>同步批次</h2>
         <button class="link" @click="refresh().catch(fail)">刷新批次</button>
       </div>
-      <form v-if="writable && connection.enabled" class="fields" @submit.prevent="sync">
+      <form
+        v-if="can('ecom:sync:run') && shop.enabled && connection.enabled"
+        class="fields"
+        @submit.prevent="sync"
+      >
         <label>
           历史补拉起始日（可选）
           <input type="date" v-model="from" />
@@ -460,7 +467,7 @@ onUnmounted(() => {
       :initial="chosen === linkedRun && connection.id === connectionId ? linkedBatch : ''"
       :books="materials.filter((m) => m.shop_id === shop.id && m.kind === 'SETTLEMENT_BOOK')"
       :writable="writable"
-      :enabled="connection.enabled"
+      :enabled="connection.enabled && can('ecom:sync:run') && shop.enabled"
       :yesterday="regionDay(1)"
     />
   </template>

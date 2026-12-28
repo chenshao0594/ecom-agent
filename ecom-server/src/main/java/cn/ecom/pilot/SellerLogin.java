@@ -24,8 +24,8 @@ class SellerLogin {
     SellerLogin(Store s,TikTokShop api,SellerOAuth oauth,PlatformSync sync) {
         this.s=s; this.api=api; this.oauth=oauth; this.sync=sync;
     }
-    private boolean admin(String actor) {
-        return !s.db.queryForList("select 1 from membership where tenant=? and login=? and active and role='ADMIN'",s.tenant(),actor).isEmpty();
+    private boolean mayLogin(String actor) {
+        return s.rbac.has(s.tenant(),actor,"ecom:sync:login") && s.rbac.has(s.tenant(),actor,"ecom:sync:connect");
     }
     Map<String,Object> status(String shop,String actor,String session) {
         var modes=new ArrayList<String>();
@@ -44,7 +44,7 @@ class SellerLogin {
     }
     Map<String,String> start(String shop,String actor,String session,String mode,String key) {
         String tenant=s.tenant();
-        if (!admin(actor)) throw s.denied(tenant,actor,shop,"仅企业管理员可登录店铺");
+        if (!mayLogin(actor)) throw s.denied(tenant,actor,shop,"登录需要店铺登录和连接配置权限");
         var existing=s.db.queryForList("select * from seller_login where tenant=? and shop_id=? and request_key=?",tenant,shop,key);
         if (!existing.isEmpty()) {
             var row=existing.getFirst();
@@ -75,7 +75,8 @@ class SellerLogin {
                 && job.get("market").equals(job.get("current_market"))
                 && ((Timestamp)job.get("deadline")).after(after(0)) && ((Timestamp)job.get("heartbeat")).after(after(0))
                 && s.sessionAlive(s.tenant(),(String)job.get("actor"),(String)job.get("session_hash"))
-                && admin((String)job.get("actor")) && s.entitled(s.tenant(),"diagnosis") && s.entitled(s.tenant(),"browser");
+                && s.hasShop((String)job.get("actor"),(String)job.get("shop_id"))
+                && mayLogin((String)job.get("actor")) && s.entitled(s.tenant(),"diagnosis") && s.entitled(s.tenant(),"browser");
     }
     private void change(Map<String,Object> job,String state,String message,boolean terminal) {
         int changed=s.db.update("""
@@ -87,14 +88,14 @@ class SellerLogin {
     Map<String,?> action(String shop,String actor,String session,String id,String command) {
         var job=s.one(CURRENT+" and l.shop_id=?",s.tenant(),id,shop);
         boolean owner=session.equals(job.get("session_hash")) && actor.equals(job.get("actor"));
-        if ("stop".equals(command) && admin(actor)) {
+        if ("stop".equals(command) && mayLogin(actor)) {
             if (Boolean.TRUE.equals(job.get("active"))) change(job,"STOPPED","管理员 "+actor+" 已终止登录",true);
             return Map.of();
         }
         if (!valid(job)) throw conflict("登录已结束、超时或授权已失效");
         String state=(String)job.get("state");
         boolean viewing=state.equals("WAITING") && command.equals("ticket");
-        if (!viewing && (!owner || !admin(actor))) throw s.denied(s.tenant(),actor,id,"仅发起登录的管理员会话可接管");
+        if (!viewing && (!owner || !mayLogin(actor))) throw s.denied(s.tenant(),actor,id,"仅发起登录的授权会话可接管");
         if (viewing || (command.equals("ticket") && state.equals("MANUAL"))) {
             String token=id(), permission=viewing?"VIEW":"CONTROL";
             if (s.db.update("""
@@ -181,7 +182,7 @@ class SellerLogin {
             boolean view=t.get("permission").equals("VIEW");
             if (connect==Boolean.TRUE.equals(t.get("consumed")) || (connect && !((Timestamp)t.get("expires_at")).after(after(0)))
                     || !job.get("state").equals(view?"WAITING":"MANUAL")
-                    || (view && !s.sessionAlive(r.tenant,(String)t.get("actor"),session))
+                    || (view && (!s.sessionAlive(r.tenant,(String)t.get("actor"),session) || !s.rbac.has(r.tenant,(String)t.get("actor"),"ecom:sync:query")))
                     || !s.hasShop((String)t.get("actor"),(String)job.get("shop_id"))
                     || (!view && (!session.equals(job.get("session_hash")) || !job.get("actor").equals(t.get("actor")))))
                 throw conflict("桌面票据不可用");

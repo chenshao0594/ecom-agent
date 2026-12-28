@@ -1,5 +1,7 @@
 package cn.ecom.pilot;
 
+import org.springframework.security.access.prepost.PreAuthorize;
+
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -31,25 +33,33 @@ class WorkspaceApi {
         this.briefs=briefs; this.ledger=ledger;
         this.s=s; this.tasks=tasks; this.materials=materials; this.ops=ops; this.workers=workers; this.tenancy=tenancy;
     }
+    @PreAuthorize("isAuthenticated()")
     @GetMapping("/overview") Object overview(@PathVariable String tenant,Principal user) {
         String actor=user.getName();
-        return s.member(tenant,actor,"overview",false,() -> Map.of(
+        return s.member(tenant,actor,"overview",false,() -> {
+            var grant=s.rbac.access(tenant,actor);
+            if (grant.permissions().isEmpty()) throw s.denied(tenant,actor,"overview","当前账号未获授权");
+            boolean task=grant.has("ecom:task:query"), product=grant.has("ecom:product:query");
+            boolean sync=grant.has("ecom:sync:query"),actions=grant.has("ecom:action:query");
+            return Map.of(
                 "shops",s.db.queryForList("select id,name,market,source_key,enabled,time_zone,daily_owner from shop where tenant=? and id in ("
                         +Store.VISIBLE_SHOPS+") order by id",tenant,tenant,actor),
                 "usage",s.one("""
                     select w.quota,w.concurrency,coalesce(sum(t.reserved),0) as reserved,coalesce(sum(t.billed),0) as billed
                     from workspace w left join task t on t.tenant=w.id where w.id=? group by w.id,w.quota,w.concurrency""",tenant),
-                "resources",s.db.queryForList("select u.kind,sum(u.amount) as amount from usage_event u join task t on t.tenant=u.tenant "
-                        +"and t.id=u.task_id where u.tenant=? and t.shop_id in ("+Store.VISIBLE_SHOPS+") group by u.kind",tenant,tenant,actor),
-                "actionInbox",s.entitled(tenant,"execution")?s.db.queryForList("""
+                "resources",task?s.db.queryForList("select u.kind,sum(u.amount) as amount from usage_event u join task t on t.tenant=u.tenant "
+                        +"and t.id=u.task_id where u.tenant=? and "+s.scope(actor,"task","t.owner_login")+" and t.shop_id in ("+Store.VISIBLE_SHOPS+") group by u.kind",tenant,tenant,actor):List.of(),
+                "actionInbox",actions?s.db.queryForList("""
                     select id,shop_id,kind,object_id,state,reason from merchant_action where tenant=? and shop_id in (
                     """+Store.VISIBLE_SHOPS+"""
                     ) and (product_id is null or ?) and (kind<>'PURCHASE' or ?) and state in ('PENDING','APPROVED','SUBMITTED','UNCERTAIN')
                     and (kind<>'AD_BUDGET' or product_id is null or ?)
-                    and (requester=? or approver=? or exists(select 1 from membership m where m.tenant=merchant_action.tenant and m.login=? and m.role='ADMIN' and m.active))
+                    and (requester=? or approver=? or ?)
+                    """+" and "+s.scope(actor,"action","requester")+"""
+
                     order by case when state='UNCERTAIN' then 0 else 1 end,seq desc limit 100
-                    """,tenant,tenant,actor,s.entitled(tenant,"research"),s.entitled(tenant,"procurement"),s.entitled(tenant,"diagnosis"),actor,actor,actor):List.of(),
-                "settlementChecks",s.entitled(tenant,"diagnosis")?s.db.queryForList("""
+                    """,tenant,tenant,actor,s.entitled(tenant,"research"),s.entitled(tenant,"procurement"),s.entitled(tenant,"diagnosis"),actor,actor,grant.has("ecom:action:approve")):List.of(),
+                "settlementChecks",sync?s.db.queryForList("""
                     with latest as (
                       select c.shop_id,c.source_mode,c.id as connection_id,b.tenant,b.run_id,b.id,b.business_date,
                              row_number() over(partition by c.id,b.business_date order by b.seq desc) as pos
@@ -65,7 +75,7 @@ class WorkspaceApi {
                     order by v.revision desc limit 1),'OPEN')<>'REVIEWED'
                     group by b.shop_id,b.connection_id,b.source_mode,b.run_id,b.id,b.business_date order by b.business_date desc limit 100
                     """,tenant,tenant,actor):List.of(),
-                "platformChecks",s.entitled(tenant,"diagnosis")?s.db.queryForList("""
+                "platformChecks",sync?s.db.queryForList("""
                     with reports as (
                       select c.shop_id,c.source_mode,c.id as connection_id,p.tenant,p.id,p.created_at,
                       row_number() over(partition by c.id order by r.seq desc,p.created_at desc,p.id desc) as pos
@@ -79,29 +89,32 @@ class WorkspaceApi {
                     and v.line_no=d.line_no order by v.revision desc limit 1),'OPEN')<>'REVIEWED'
                     group by p.shop_id,p.connection_id,p.source_mode,p.created_at order by p.created_at desc
                     """,tenant,tenant,actor):List.of(),
-                "trialAlerts",s.entitled(tenant,"research") && s.entitled(tenant,"diagnosis")?s.db.queryForList(
+                "trialAlerts",product && grant.has("ecom:diagnosis:query")?s.db.queryForList(
                         "select r.id,r.product_id,r.owner_login,r.checked_at,r.tracking,p.sku,p.shop_id from review r join product p "
-                        +"on p.tenant=r.tenant and p.id=r.product_id where r.tenant=? and r.alerting and p.shop_id in ("
+                        +"on p.tenant=r.tenant and p.id=r.product_id where r.tenant=? and r.alerting and p.task_id in (select src.id from task src where src.tenant=p.tenant and "+s.scope(actor,"product","src.owner_login")+") and p.shop_id in ("
                         +Store.VISIBLE_SHOPS+") order by r.checked_at desc limit 50",tenant,tenant,actor).stream().map(row -> {
                             row.put("tracking",s.decode(row.get("tracking"),new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){}));
                             return row;
                         }).toList():List.of(),
-                "materials",s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count from material where tenant=? and shop_id in ("
+                "materials",grant.has("ecom:material:query")?s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count from material where tenant=? and "+s.scope(actor,"material","created_by")+" and shop_id in ("
                         +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE') and ?) or (kind not in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE') and ?)) order by created_at desc",
-                        tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research")),
-                "tasks",s.entitled(tenant,"research")?s.db.queryForList("select "+Tasks.SUMMARY+" from task where tenant=? and shop_id in ("
-                        +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of()));
+                        tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research")):List.of(),
+                "tasks",task?s.db.queryForList("select "+Tasks.SUMMARY+" from task where tenant=? and "+s.scope(actor,"task","owner_login")+" and shop_id in ("
+                        +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of());
+        });
     }
     private void checkTask(String tenant,String actor,String id) {
-        var t=s.one("select shop_id from task where tenant=? and id=?",tenant,id);
-        s.checkShop(actor,(String)t.get("shop_id"));
+        s.checkTask(actor,id);
     }
+    @PreAuthorize("@ss.hasPermission('ecom:material:create')")
     @PostMapping("/materials") Object upload(@PathVariable String tenant,Principal user,@RequestParam String kind,
                                              @RequestParam String shop,@RequestParam MultipartFile file) {
-        return s.feature(tenant,user.getName(),"materials",true,Materials.BUSINESS.contains(kind)?"diagnosis":"research",() -> { s.checkShop(user.getName(),shop); return materials.upload(tenant,shop,kind,file); });
+        return s.feature(tenant,user.getName(),"materials",true,Materials.BUSINESS.contains(kind)?"diagnosis":"research",() -> { s.checkShop(user.getName(),shop); return materials.upload(tenant,shop,kind,file,user.getName()); });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:material:download')")
     @GetMapping("/materials/{id}/file") ResponseEntity<byte[]> download(@PathVariable String tenant,Principal user,@PathVariable String id) {
         return s.member(tenant,user.getName(),id,false,() -> {
+            s.checkMaterial(user.getName(),id);
             var row=s.one("select filename,kind,raw_file,shop_id from material where tenant=? and id=?",tenant,id);
             s.checkShop(user.getName(),(String)row.get("shop_id"));
             s.require(tenant,user.getName(),Materials.BUSINESS.contains(row.get("kind"))?"diagnosis":"research");
@@ -110,23 +123,31 @@ class WorkspaceApi {
                     .body((byte[])row.get("raw_file"));
         });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:task:create')")
     @PostMapping("/tasks") Object create(@PathVariable String tenant,Principal user,@Valid @RequestBody Tasks.Request request) {
         return s.feature(tenant,user.getName(),"tasks",true,"research",() -> {
             if (request.usePage()) s.require(tenant,user.getName(),"browser");
             return tasks.create(tenant,user.getName(),request);
         });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:task:query')")
     @GetMapping("/tasks/{id}") Object snapshot(@PathVariable String tenant,Principal user,@PathVariable String id) {
         return s.feature(tenant,user.getName(),id,false,"research",() -> { checkTask(tenant,user.getName(),id); return tasks.snapshot(id); });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:task:update')")
     @PostMapping("/tasks/{id}/{action}") Object action(@PathVariable String tenant,Principal user,@PathVariable String id,
                                                        @PathVariable String action,@RequestBody(required=false) Tasks.Inputs inputs) {
         return s.feature(tenant,user.getName(),id,true,"research",() -> { checkTask(tenant,user.getName(),id); return tasks.action(tenant,id,action,user.getName(),inputs); });
     }
+    @PreAuthorize("#control ? @ss.hasPermission('ecom:task:update') : @ss.hasPermission('ecom:task:query')")
     @PostMapping("/tasks/{id}/browser-ticket") Object ticket(@PathVariable String tenant,Principal user,@PathVariable String id,
                                                              @RequestParam(defaultValue="false") boolean control,@AuthenticationPrincipal LoginUser identity) {
-        return s.member(tenant,user.getName(),id,control,() -> workers.issue(tenant,id,user.getName(),control,identity.sessionHash()));
+        return s.member(tenant,user.getName(),id,control,() -> {
+            s.checkTask(user.getName(),id);
+            return workers.issue(tenant,id,user.getName(),control,identity.sessionHash());
+        });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:task:query')")
     @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
     SseEmitter events(@PathVariable String tenant,Principal user,@AuthenticationPrincipal LoginUser session,@PathVariable String id,
                       @RequestHeader(value="Last-Event-ID",required=false) Long last,@RequestParam(defaultValue="0") long after) {
@@ -137,7 +158,7 @@ class WorkspaceApi {
             long cursor=Math.max(after,last==null?0:last);
             try {
                 for (int poll=0;poll<24;poll++) {
-                    if (!s.sessionAlive(tenant,actor,session.sessionHash())) break;
+                    if (!s.sessionAlive(tenant,actor,session.sessionHash()) || !s.rbac.has(tenant,actor,"ecom:task:query")) break;
                     final long offset=cursor;
                     var rows=s.feature(tenant,actor,id,false,"research",() -> { checkTask(tenant,actor,id); return s.db.queryForList("""
                         select seq,code,message from task_event where tenant=? and task_id=? and seq>? order by seq limit 100
@@ -154,34 +175,41 @@ class WorkspaceApi {
         });
         return stream;
     }
+    @PreAuthorize("@ss.hasPermission('ecom:product:query')")
     @GetMapping("/products") Object products(@PathVariable String tenant,Principal user) {
         return s.feature(tenant,user.getName(),"products",false,"research",() -> ops.products(user.getName()));
     }
+    @PreAuthorize("@ss.hasPermission('ecom:product:update')")
     @PutMapping("/products/{id}/draft") void draft(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Operations.Draft draft) {
         s.feature(tenant,user.getName(),id,true,"research",() -> { ops.draft(user.getName(),id,draft); return null; });
     }
+    @PreAuthorize("#request.method == 'PUT' ? @ss.hasPermission('ecom:product:update') : @ss.hasPermission('ecom:product:query')")
     @RequestMapping(value="/products/{id}/listing",method={RequestMethod.POST,RequestMethod.PUT})
     Object listing(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Listing.Request input,
                    jakarta.servlet.http.HttpServletRequest request) {
         boolean save="PUT".equals(request.getMethod());
         return s.feature(tenant,user.getName(),id,save,"research",() -> ops.listing(user.getName(),id,input,save));
     }
+    @PreAuthorize("#request.method == 'PUT' ? @ss.hasPermission('ecom:product:price') : @ss.hasPermission('ecom:product:query')")
     @RequestMapping(value="/products/{id}/pricing",method={RequestMethod.POST,RequestMethod.PUT})
     Object price(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Operations.Price input,
                  jakarta.servlet.http.HttpServletRequest request) {
         boolean save="PUT".equals(request.getMethod());
         return s.feature(tenant,user.getName(),id,save,"research",() -> ops.price(user.getName(),id,input,save));
     }
+    @PreAuthorize("@ss.hasPermission('ecom:product:review')")
     @PostMapping("/products/{id}/reviews") void review(@PathVariable String tenant,Principal user,@PathVariable String id,@Valid @RequestBody Operations.Review review) {
         s.feature(tenant,user.getName(),id,true,"research",() -> {
             s.require(tenant,user.getName(),"diagnosis"); ops.review(tenant,id,user.getName(),review); return null;
         });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:diagnosis:query')")
     @GetMapping("/diagnosis") Object diagnosis(@PathVariable String tenant,Principal user,@RequestParam String shop,
                                               @RequestParam LocalDate from,@RequestParam LocalDate to,@RequestParam(required=false) Instant asOf) {
         return s.feature(tenant,user.getName(),"diagnosis",false,"diagnosis",() -> { s.checkShop(user.getName(),shop); return ledger.metrics(shop,"",asOf==null?Instant.now():asOf,from,to); });
     }
     record Access(boolean enabled) {}
+    @PreAuthorize("@ss.hasPermission('ecom:diagnosis:query')")
     @GetMapping("/shops/{shop}/daily") Object daily(@PathVariable String tenant,Principal user,@PathVariable String shop) {
         return s.feature(tenant,user.getName(),shop,false,"diagnosis",() -> {
             s.checkShop(user.getName(),shop);
@@ -190,6 +218,7 @@ class WorkspaceApi {
             return rows;
         });
     }
+    @PreAuthorize("#request.method == 'POST' ? @ss.hasPermission('ecom:diagnosis:generate') : @ss.hasPermission('ecom:diagnosis:query')")
     @RequestMapping(value="/shops/{shop}/briefs",method={RequestMethod.GET,RequestMethod.POST})
     Object briefs(@PathVariable String tenant,Principal user,@PathVariable String shop,@RequestParam(required=false) LocalDate day,
                   jakarta.servlet.http.HttpServletRequest request) {
@@ -203,13 +232,13 @@ class WorkspaceApi {
                 if (!Boolean.TRUE.equals(sh.get("enabled"))) throw Store.conflict("店铺已停用");
                 if (date.isAfter(yesterday)) throw Store.bad("请选择店铺时区内已结束的经营日");
                 String owner=(String)sh.get("daily_owner");
-                boolean eligible=owner!=null && s.hasShop(owner,shop) && !s.db.queryForList(
-                        "select 1 from membership where tenant=? and login=? and role<>'VIEWER'",tenant,owner).isEmpty();
+                boolean eligible=owner!=null && s.hasShop(owner,shop) && s.rbac.has(tenant,owner,"ecom:diagnosis:update");
                 briefs.generate(shop,date,eligible?owner:user.getName());
             }
             return Map.of("date",date,"versions",briefs.read(shop,date));
         });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:diagnosis:update')")
     @PutMapping("/shops/{shop}/briefs/{brief}/actions/{index}") void decide(@PathVariable String tenant,Principal user,@PathVariable String shop,
                 @PathVariable String brief,@PathVariable int index,@Valid @RequestBody DailyBriefs.Decision input) {
         s.feature(tenant,user.getName(),brief,true,"diagnosis",() -> {
@@ -218,19 +247,23 @@ class WorkspaceApi {
             briefs.decide(shop,brief,index,user.getName(),input); return null;
         });
     }
+    @PreAuthorize("@ss.hasPermission('system:user:query')")
     @GetMapping("/members") Object members(@PathVariable String tenant,Principal user) {
         return s.member(tenant,user.getName(),"members",false,() -> s.db.queryForList(
                 """
                 select m.login,m.role,m.active,u.id as user_id,u.last_login_time from membership m
                 join system_tenant t on t.workspace_id=m.tenant join system_users u on u.tenant_id=t.id and u.username=m.login
-                where m.tenant=? order by m.login""",tenant));
+                where m.tenant=? and not u.deleted order by m.login""",tenant));
     }
+    @PreAuthorize("#resource == 'members' ? @ss.hasPermission('system:user:update') : @ss.hasPermission('system:shop:manage')")
     @PutMapping("/access/{resource}/{id}") void access(@PathVariable String tenant,Principal user,@PathVariable String resource,
                                                        @PathVariable String id,@RequestBody Access body) {
         s.member(tenant,user.getName(),id,true,() -> {
             s.lockWorkspace(tenant);
-            if (!"ADMIN".equals(s.one("select role from membership where tenant=? and login=?",tenant,user.getName()).get("role")))
-                throw s.denied(tenant,user.getName(),id,"只有企业管理员可变更授权");
+            if (resource.equals("members")) {
+                if (!s.rbac.access(tenant,user.getName()).admin())
+                    throw s.denied(tenant,user.getName(),id,"只有企业管理员可变更成员授权");
+            } else s.checkShop(user.getName(),id);
             int count=switch(resource) {
                 case "shops" -> s.db.update("update shop set enabled=? where tenant=? and id=?",body.enabled,tenant,id);
                 case "daily" -> {
@@ -241,6 +274,9 @@ class WorkspaceApi {
                     if (user.getName().equals(id)) throw Store.bad("不能停用自己的管理员身份");
                     if (body.enabled && !Boolean.TRUE.equals(s.one("select active from membership where tenant=? and login=?",tenant,id).get("active")))
                         tenancy.checkSeat(tenant);
+                    if (s.db.update("""
+                        update system_users set status=? where tenant_id=(select id from system_tenant where workspace_id=?)
+                        and username=? and not deleted""",body.enabled?0:1,tenant,id)!=1) throw Store.bad("成员不存在");
                     yield s.db.update("update membership set active=? where tenant=? and login=?",body.enabled,tenant,id);
                 }
                 default -> throw Store.bad("无效的授权资源");

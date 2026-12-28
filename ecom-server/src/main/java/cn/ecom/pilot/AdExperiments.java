@@ -1,5 +1,7 @@
 package cn.ecom.pilot;
 
+import org.springframework.security.access.prepost.PreAuthorize;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -28,16 +30,17 @@ class AdExperiments {
     private final Store s;
     AdExperiments(Store s) { this.s=s; }
 
+    @PreAuthorize("@ss.hasPermission('ecom:product:query')")
     @GetMapping
     Object history(@PathVariable String tenant,@PathVariable String shop,@RequestParam String productId,Principal user) {
         return s.feature(tenant,user.getName(),shop,false,"diagnosis",()->{
             s.require(tenant,user.getName(),"research");
             s.checkShop(user.getName(),shop);
+            s.checkProduct(user.getName(),productId);
             s.one("select id from product where tenant=? and shop_id=? and id=?",tenant,shop,productId);
             var rows=s.db.queryForList("""
                 select id,actor,created_at,inputs,result from ad_experiment where tenant=? and shop_id=? and product_id=?
-                order by seq desc limit 100
-                """,tenant,shop,productId);
+                """+" and "+s.scope(user.getName(),"experiment","actor")+" order by seq desc limit 100",tenant,shop,productId);
             for (var r:rows) {
                 r.put("inputs",s.decode(r.get("inputs"),MAP));
                 r.put("result",s.decode(r.get("result"),MAP));
@@ -45,12 +48,13 @@ class AdExperiments {
             return rows;
         });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:product:query')")
     @GetMapping("/{id}")
     Object detail(@PathVariable String tenant,@PathVariable String shop,@PathVariable String id,Principal user) {
         return s.feature(tenant,user.getName(),shop,false,"diagnosis",()->{
             s.require(tenant,user.getName(),"research");
             s.checkShop(user.getName(),shop);
-            var row=s.one("select inputs,result from ad_experiment where tenant=? and shop_id=? and id=?",tenant,shop,id);
+            var row=s.one("select inputs,result from ad_experiment where tenant=? and shop_id=? and id=? and "+s.scope(user.getName(),"experiment","actor"),tenant,shop,id);
             row.put("inputs",s.decode(row.get("inputs"),MAP));
             row.put("result",s.decode(row.get("result"),MAP));
             return row;
@@ -106,13 +110,15 @@ class AdExperiments {
             if (result.hasNonNull(k)) facts.put(k,result.get(k).asText());
         return facts;
     }
+    @PreAuthorize("@ss.hasPermission('ecom:diagnosis:experiment')")
     @PostMapping
     Object save(@PathVariable String tenant,@PathVariable String shop,@Valid @RequestBody Trial trial,Principal user) {
         String actor=user.getName();
         return s.feature(tenant,actor,shop,true,"diagnosis",()->{
             s.require(tenant,actor,"research");
             OperatingPlans.writable(s,shop,actor);
-            var prior=s.db.queryForList("select id,inputs from ad_experiment where tenant=? and shop_id=? and request_key=?",
+            s.checkProduct(actor,trial.productId);
+            var prior=s.db.queryForList("select id,inputs from ad_experiment where tenant=? and shop_id=? and request_key=? and "+s.scope(actor,"experiment","actor"),
                     tenant,shop,trial.requestId.toString());
             if (!prior.isEmpty()) {
                 var first=prior.getFirst();

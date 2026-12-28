@@ -66,10 +66,12 @@ class TenantService {
         try {
             if (create) s.db.update("insert into system_tenant(workspace_id,login_name,website) values(?,?,?)",workspace,name,domain);
             else s.db.update("update system_tenant set login_name=?,website=? where workspace_id=?",name,domain,workspace);
+            if (create) s.rbac.initialize(idFor(workspace));
         } catch (org.springframework.dao.DuplicateKeyException duplicate) { throw conflict("企业登录简称或域名已被占用"); }
     }
-    void createUser(long tenantId,String login,String encoded,boolean ifAbsent) {
-        if (s.insertOnce("insert into system_users(tenant_id,username,password_hash) values(?,?,?)",tenantId,login,encoded)==0 && !ifAbsent)
-            throw conflict("该企业已有同名账号");
+    void createUser(long tenantId,String login,String encoded,boolean ifAbsent,String role) {
+        if (s.insertOnce("insert into system_users(tenant_id,username,password_hash) values(?,?,?)",tenantId,login,encoded)==0) {
+            if (!ifAbsent) throw conflict("该企业已有同名账号");
+        } else if (role!=null) s.rbac.bindInitial(tenantId,login,role);
     }
 }

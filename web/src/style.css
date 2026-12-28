@@ -208,9 +208,12 @@ h2 > svg {
   color: #3159ac;
 }
 .sidebar nav {
+  overflow-y: auto;
+  min-height: 0;
   display: grid;
   gap: 4px;
 }
+.nav-group { padding: 12px 13px 2px; color: #6b7b90; font-size: 12px; }
 .sidebar nav a,
 .sidebar nav button {
   display: flex;
@@ -743,6 +746,7 @@ blockquote p {
     margin: 0;
     padding: 4px;
   }
+  .nav-group { display: none; }
   .sidebar nav {
     grid-column: 1 / -1;
     display: flex;

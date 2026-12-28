@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import type RFB from '@novnc/novnc'
 import { api, time, type Shop, type Workspace } from './api'
@@ -29,7 +30,8 @@ const jobs = ref<Job[]>([]),
   busy = ref(false)
 const job = computed(() => jobs.value[0])
 const active = computed(() => job.value && !job.value.finished_at)
-const owner = computed(() => job.value?.owned === 1 && p.org.role === 'ADMIN')
+const mayLogin = can('ecom:sync:login') && can('ecom:sync:connect')
+const owner = computed(() => job.value?.owned === 1 && mayLogin)
 const control = computed(() => job.value?.state === 'MANUAL' && owner.value)
 const canConnect = computed(() => job.value?.state === 'WAITING' || control.value)
 const stage: Record<string, string> = {
@@ -198,7 +200,7 @@ onUnmounted(() => {
       正式店铺 {{ grant.remote_id }} 的授权令牌将于 {{ time(grant.expires_at) }} 到期，请及时重新登录。
     </p>
     <template v-if="!active">
-      <div v-if="org.role === 'ADMIN' && shop.enabled && modes.length" class="desk-row">
+      <div v-if="mayLogin && shop.enabled && modes.length" class="desk-row">
         <label>
           登录环境
           <select v-model="mode">
@@ -212,7 +214,7 @@ onUnmounted(() => {
         </button>
       </div>
       <p v-else-if="!modes.length">当前店铺还未配置卖家登录。</p>
-      <p v-else-if="org.role !== 'ADMIN'">请由企业管理员发起登录。接管前可查看等待桌面。</p>
+      <p v-else-if="!mayLogin">请由同时拥有店铺登录和连接配置权限的成员发起登录。接管前可查看等待桌面。</p>
       <p v-if="blocked" class="alert">请通过 HTTPS 打开工作台。仅本机演示支持 HTTP。</p>
       <p v-else-if="modes.length">
         登录限时 10 分钟。核验通过后可手动同步订单和库存，首次连接默认读取近 7 天。
@@ -238,7 +240,7 @@ onUnmounted(() => {
         <button v-if="owner && job.state === 'READY'" :disabled="busy" @click="act('return')">
           交还并核验
         </button>
-        <button v-if="org.role === 'ADMIN'" class="link stop-login" :disabled="busy" @click="act('stop')">
+        <button v-if="mayLogin" class="link stop-login" :disabled="busy" @click="act('stop')">
           停止并清理
         </button>
       </div>

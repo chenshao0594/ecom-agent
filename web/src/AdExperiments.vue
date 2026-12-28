@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { onMounted, reactive, ref } from 'vue'
 import {
   api,
@@ -16,7 +17,7 @@ const emit = defineEmits<{ apply: [id: string] }>()
 const endpoint = p.base + '/shops/' + p.shop.id + '/experiments'
 const day = shopDay(p.shop.time_zone, -1),
   currency = p.item.candidate.candidate.forecast.currency
-const writable = p.shop.enabled && p.org.role !== 'VIEWER'
+const writable = p.shop.enabled && can('ecom:diagnosis:experiment')
 const show = ref(false),
   error = ref(''),
   busy = ref(false),
@@ -260,16 +261,23 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
             触达 {{ i.funnel.reached }} → 点击 {{ i.funnel.clicked }} → 加购 {{ i.funnel.added }} → 购买
             {{ i.funnel.purchased }}
           </p>
-          <a :href="base + '/materials/' + r.quoteBatch + '/file'">报价第 {{ r.quoteLine }} 行</a>
+          <a v-if="can('ecom:material:download')" :href="base + '/materials/' + r.quoteBatch + '/file'">
+            报价第 {{ r.quoteLine }} 行
+          </a>
           　
           <p v-if="r.stockBasis">{{ r.stockBasis }}</p>
           <p v-if="r.stockRef">{{ r.stockRef }}</p>
-          <a v-if="r.stock.batch" :href="base + '/materials/' + r.stock.batch + '/file'">
+          <a
+            v-if="r.stock.batch && can('ecom:material:download')"
+            :href="base + '/materials/' + r.stock.batch + '/file'"
+          >
             库存第 {{ r.stock.line }} 行
           </a>
         </details>
         <button
-          v-if="writable && org.capabilities.split(',').includes('execution')"
+          v-if="
+            can('ecom:action:create') && shop.enabled && org.capabilities.split(',').includes('execution')
+          "
           @click="emit('apply', id)"
         >
           带入预算审批

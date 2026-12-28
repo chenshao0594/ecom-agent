@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ChevronLeft, CircleCheck, Monitor, Pause, Play, Square, ScrollText } from 'lucide-vue-next'
 import { api, states, time, type Detail, type Material } from './api'
@@ -275,7 +276,9 @@ function scroll(direction: string) {
       </div>
       <div v-for="item in task.report.items" :key="item.candidate.line" class="report-item">
         <Candidate :item="item" :base="base" />
-        <button class="link" @click="emit('go', 'products', item.productId)">打开商品档案 →</button>
+        <button v-if="can('ecom:product:query')" class="link" @click="emit('go', 'products', item.productId)">
+          打开商品档案 →
+        </button>
       </div>
       <div v-if="task.report.gaps.length" class="inputs">
         <h3>证据缺口</h3>

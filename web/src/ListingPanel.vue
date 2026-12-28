@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, ref, watch } from 'vue'
 import { api, money, time, type ListingPack, type Product } from './api'
 const props = defineProps<{ base: string; item: Product; writable: boolean }>()
@@ -106,7 +107,9 @@ async function generate(save: boolean) {
         由 {{ item.draft.adoptedBy }} 于 {{ time(item.draft.adoptedAt) }} 采用
       </small>
       <p v-if="pack.testReference">供方实测依据 · {{ pack.testReference }}</p>
-      <a :href="base + '/materials/' + pack.quoteBatch + '/file'">供应商依据 · 第 {{ pack.line }} 行</a>
+      <a v-if="can('ecom:material:download')" :href="base + '/materials/' + pack.quoteBatch + '/file'">
+        供应商依据 · 第 {{ pack.line }} 行
+      </a>
       <details>
         <summary>市场样本、主图与视频脚本</summary>
         <p v-for="r in pack.evidence" :key="r.source">

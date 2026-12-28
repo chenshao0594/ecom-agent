@@ -62,6 +62,8 @@ class PlatformReconciliation {
         String label() { return warehouse.isEmpty()?id:id+" / "+warehouse; }
     }
     String reconcile(Map<String,Object> c,String runId,LocalDate day,String orderBook,String stockBook,String actor) {
+        s.checkMaterial(actor,orderBook);
+        s.checkMaterial(actor,stockBook);
         if (orderBook==null && stockBook==null) throw bad("至少选择一份独立核对表");
         String conn=(String)c.get("id");
         var run=published(conn,runId);

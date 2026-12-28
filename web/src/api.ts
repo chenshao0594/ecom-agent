@@ -6,11 +6,22 @@ export interface Workspace {
   capabilities: string
   package_name: string
 }
+export interface MenuNode {
+  id: number
+  parentId: number
+  name: string
+  path: string
+  component: string | null
+  visible: boolean
+  children: MenuNode[]
+}
 export interface Session {
   user: { id: number; username: string; tenantId: number }
   roles: string[]
   permissions: string[]
-  menus: { path: string }[]
+  menus: MenuNode[]
+  docScopes?: Record<string, number[]>
+  shopIds?: string[]
   workspace?: Workspace
 }
 export interface Shop {

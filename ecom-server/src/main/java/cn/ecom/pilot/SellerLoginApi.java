@@ -1,5 +1,7 @@
 package cn.ecom.pilot;
 
+import org.springframework.security.access.prepost.PreAuthorize;
+
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -28,14 +30,17 @@ class SellerLoginApi {
             return body.get();
         });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query')")
     @GetMapping(PUBLIC)
     Object status(@PathVariable String tenant,@PathVariable String shop,Principal user,@AuthenticationPrincipal LoginUser session) {
         return scoped(tenant,shop,user,false,()->login.status(shop,user.getName(),session.sessionHash()));
     }
+    @PreAuthorize("@ss.hasPermission('ecom:sync:login')")
     @PostMapping(PUBLIC)
     Object start(@PathVariable String tenant,@PathVariable String shop,Principal user,@AuthenticationPrincipal LoginUser session,@Valid @RequestBody Start body) {
         return scoped(tenant,shop,user,true,()->login.start(shop,user.getName(),session.sessionHash(),body.mode,body.requestId.toString()));
     }
+    @PreAuthorize("#command == 'ticket' ? @ss.hasPermission('ecom:sync:query') : @ss.hasPermission('ecom:sync:login')")
     @PostMapping(PUBLIC+"/{id}/{command:ticket|takeover|pause|resume|return|stop}")
     Object action(@PathVariable String tenant,@PathVariable String shop,@PathVariable String id,@PathVariable String command,
                   Principal user,@AuthenticationPrincipal LoginUser session) {

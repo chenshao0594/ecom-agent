@@ -167,7 +167,7 @@ class PlatformSyncTest {
     @BeforeEach void setup() {
         tenant=Store.id();
         s.db.update("insert into workspace(id,name) values(?,?)",tenant,tenant);
-        s.db.update("insert into account values(?,'unusable',false)",tenant);
+        TestIdentity.create(s,tenant,tenant,"ADMIN");
         s.db.update("insert into membership(tenant,login,role) values(?,?,'ADMIN')",tenant,tenant);
         s.db.update("insert into shop(tenant,id,name,market,source_key,time_zone) values(?,'us','店铺','US','','UTC')",tenant);
         when(client.account(tenant,"us","US","DEMO")).thenReturn(demo);

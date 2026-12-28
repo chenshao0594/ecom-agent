@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, onMounted, ref } from 'vue'
 import { Boxes, ChevronLeft } from 'lucide-vue-next'
 import Candidate from './Candidate.vue'
@@ -148,7 +149,7 @@ onMounted(() =>
   </template>
   <template v-else-if="item">
     <button
-      v-if="org.capabilities.split(',').includes('execution') && org.role !== 'VIEWER'"
+      v-if="org.capabilities.split(',').includes('execution') && can('ecom:action:create')"
       @click="emit('go', 'actions', 'new-' + item.id)"
     >
       发起经营操作
@@ -159,14 +160,14 @@ onMounted(() =>
     </button>
     <div class="page-heading">
       <h1>商品档案</h1>
-      <button @click="emit('go', 'tasks', item.task_id)">查看来源报告</button>
+      <button v-if="can('ecom:task:query')" @click="emit('go', 'tasks', item.task_id)">查看来源报告</button>
     </div>
     <section class="panel"><Candidate :item="item.candidate" :base="base" /></section>
     <ProductStage
       :item="item"
       :shop="shop"
       :base="base"
-      :writable="shop.enabled && org.role !== 'VIEWER'"
+      :writable="shop.enabled && can('ecom:product:stage')"
       @changed="load().catch((e) => (error = e.message))"
     />
     <AdExperiments
@@ -220,7 +221,7 @@ onMounted(() =>
         </div>
         <div class="actions">
           <button :disabled="busy" value="preview">重新测算</button>
-          <button v-if="org.role !== 'VIEWER'" class="primary" :disabled="busy" value="save">
+          <button v-if="can('ecom:product:price')" class="primary" :disabled="busy" value="save">
             保存定价草案
           </button>
         </div>
@@ -242,13 +243,13 @@ onMounted(() =>
         </small>
       </div>
     </section>
-    <ListingPanel :base="base" :item="item" :writable="org.role !== 'VIEWER'" @adopted="load" />
+    <ListingPanel :base="base" :item="item" :writable="can('ecom:product:update')" @adopted="load" />
     <section class="panel">
       <h2>内部刊登草案</h2>
       <form class="form-stack" @submit.prevent="act('draft')">
         <label>
           目标市场标题
-          <input v-model="title" maxlength="180" required :readonly="org.role === 'VIEWER'" />
+          <input v-model="title" maxlength="180" required :readonly="!can('ecom:product:update')" />
         </label>
         <label>
           商品描述
@@ -256,14 +257,14 @@ onMounted(() =>
             v-model="description"
             maxlength="3000"
             required
-            :readonly="org.role === 'VIEWER'"
+            :readonly="!can('ecom:product:update')"
           ></textarea>
         </label>
         <label>
           待核实事项
-          <input v-model="checks" maxlength="600" :readonly="org.role === 'VIEWER'" />
+          <input v-model="checks" maxlength="600" :readonly="!can('ecom:product:update')" />
         </label>
-        <button v-if="org.role !== 'VIEWER'" class="primary" :disabled="busy">保存草案</button>
+        <button v-if="can('ecom:product:update')" class="primary" :disabled="busy">保存草案</button>
       </form>
     </section>
     <section class="panel" v-if="org.capabilities.includes('diagnosis')">
@@ -272,7 +273,7 @@ onMounted(() =>
         <button class="link" @click="load().catch((e) => (error = e.message))">刷新实绩</button>
       </div>
       <small>实绩按店铺、SKU 和币种归集。同一 SKU 有多个规格时，订单需填写规格才能归入该款试卖。</small>
-      <form v-if="org.role !== 'VIEWER'" class="fields" @submit.prevent="act('reviews')">
+      <form v-if="can('ecom:product:review')" class="fields" @submit.prevent="act('reviews')">
         <label class="check">
           <input v-model="trial" type="checkbox" @change="trialMode" />
           跟踪试卖预算与利润

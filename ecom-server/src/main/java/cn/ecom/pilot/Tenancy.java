@@ -1,5 +1,7 @@
 package cn.ecom.pilot;
 
+import org.springframework.security.access.prepost.PreAuthorize;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,8 +30,9 @@ class Tenancy {
     private final TenantService tenants;
     private final OAuth2TokenService tokens;
     private final SellerLogin sellerLogin;
-    Tenancy(Store s,BCryptPasswordEncoder encoder,@Value("${ecom.page-key}") String source,SellerLogin sellerLogin,TenantService tenants,OAuth2TokenService tokens) {
-        this.tenants=tenants; this.tokens=tokens;
+    private final Iam iam;
+    Tenancy(Iam iam,Store s,BCryptPasswordEncoder encoder,@Value("${ecom.page-key}") String source,SellerLogin sellerLogin,TenantService tenants,OAuth2TokenService tokens) {
+        this.iam=iam; this.tenants=tenants; this.tokens=tokens;
         this.sellerLogin=sellerLogin;
         this.s=s; this.encoder=encoder; this.source=source;
     }
@@ -38,16 +41,18 @@ class Tenancy {
             if (!password.isBlank()) {
                 if (password.length()<12 || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72)
                     throw new IllegalArgumentException("平台初始密码至少 12 位，最多 72 个 UTF-8 字节");
-                tenants.createUser(TenantService.PLATFORM,"platform",encoder.encode(password),true);
+                tenants.createUser(TenantService.PLATFORM,"platform",encoder.encode(password),true,"PLATFORM");
             }
         };
     }
+    @PreAuthorize("@ss.hasPermission('system:tenant:query')")
     @GetMapping("/api/platform/workspaces") Object workspaces() {
         return s.db.queryForList("""
             select w.id,w.name,w.active,w.available,w.package_id,w.package_name,w.expires_at,w.member_limit,w.quota,w.concurrency,
                    t.id as tenant_id,t.login_name,t.website from workspace_access w join system_tenant t on t.workspace_id=w.id order by w.name
             """);
     }
+    @PreAuthorize("@ss.hasPermission('system:usage:query')")
     @GetMapping("/api/platform/usage") Object usage() {
         return s.db.queryForList("""
             select w.id,w.name,w.quota,coalesce(t.delivered,0) as delivered,coalesce(t.reserved,0) as reserved,
@@ -68,12 +73,15 @@ class Tenancy {
             ) u on u.tenant=w.id order by w.name
             """);
     }
+    @PreAuthorize("@ss.hasPermission('system:tenant-package:query')")
     @GetMapping("/api/platform/packages") Object packages() {
         return s.db.queryForList("select id,name,active,capabilities from tenant_package order by id");
     }
+    @PreAuthorize("@ss.hasPermission('system:audit:query')")
     @GetMapping("/api/platform/audit") Object audit() {
         return s.db.queryForList("select * from platform_audit order by id desc limit 100");
     }
+    @PreAuthorize("@ss.hasPermission('system:tenant-package:manage')")
     @PutMapping("/api/platform/packages/{id}") void plan(@PathVariable String id,@Valid @RequestBody Plan plan,Principal user) {
         if (!id.matches("[a-z0-9_-]{2,40}") || !Set.of("research","browser","diagnosis","execution","procurement").containsAll(plan.capabilities)
             || (plan.capabilities.contains("browser") && !plan.capabilities.contains("research"))) throw bad("套餐能力组合无效");
@@ -97,6 +105,7 @@ class Tenancy {
             s.record("",user.getName(),"packages/"+id,"更新套餐与能力范围"); return null;
         });
     }
+    @PreAuthorize("@ss.hasPermission('system:tenant:create')")
     @PostMapping("/api/platform/workspaces") void provision(@Valid @RequestBody Provision form,Principal user) {
         s.scoped(form.id,() -> {
             if (!"ADMIN".equals(form.admin.role)) throw bad("首个成员须为企业管理员");
@@ -111,6 +120,7 @@ class Tenancy {
             return null;
         });
     }
+    @PreAuthorize("@ss.hasPermission('system:tenant:update')")
     @PutMapping("/api/platform/workspaces/{id}") void update(@PathVariable String id,@Valid @RequestBody Subscription data,Principal user) {
         s.scoped(id,() -> {
             s.lockWorkspace(id);
@@ -138,6 +148,7 @@ class Tenancy {
         if (activeMembers(id)>=(int)s.one("select member_limit from workspace where id=?",id).get("member_limit"))
             throw conflict("企业启用账号数已达上限");
     }
+    @PreAuthorize("@ss.hasPermission('system:user:create')")
     @PostMapping("/api/w/{tenant}/members") void invite(@PathVariable String tenant,Principal user,@Valid @RequestBody Member member) {
         s.member(tenant,user.getName(),"members",true,() -> {
             s.lockWorkspace(tenant);
@@ -152,9 +163,10 @@ class Tenancy {
     record Shops(@NotNull @Size(max=1000) Set<@NotBlank String> shops) {}
     private void admin(String tenant,String actor) {
         s.lockWorkspace(tenant);
-        if (!"ADMIN".equals(s.one("select role from membership where tenant=? and login=?",tenant,actor).get("role")))
-            throw s.denied(tenant,actor,"shops","只有企业管理员可管理店铺范围");
+        if (!s.rbac.has(tenant,actor,"system:shop:assign") && !s.rbac.has(tenant,actor,"system:shop:manage"))
+            throw s.denied(tenant,actor,"shops","没有管理店铺的权限");
     }
+    @PreAuthorize("@ss.hasPermission('system:shop:manage')")
     @PostMapping("/api/w/{tenant}/shops") void addShop(@PathVariable String tenant,Principal user,@Valid @RequestBody Shop shop) {
         s.member(tenant,user.getName(),"shops",true,() -> {
             admin(tenant,user.getName());
@@ -163,21 +175,30 @@ class Tenancy {
             // Uploaded materials work in every shop. A browser source needs an explicit shop mapping.
             if (s.insertOnce("insert into shop(tenant,id,name,market,time_zone,source_key) values (?,?,?,?,?,'')",
                     tenant,shop.id,shop.name,shop.market,shop.timeZone)==0) throw conflict("店铺编号已存在");
+            if (!iam.access().admin()) s.db.update("insert into member_shop(tenant,login,shop_id) values(?,?,?)",tenant,user.getName(),shop.id);
             s.record(tenant,user.getName(),shop.id,"添加店铺 "+shop.market); return null;
         });
     }
+    private void checkMember(String login) {
+        if (!iam.access().admin()) iam.checkTarget(((Number)s.one(
+                "select id from system_users where tenant_id=? and username=?",iam.tenant(),login).get("id")).longValue());
+    }
+    @PreAuthorize("@ss.hasPermission('system:shop:assign')")
     @GetMapping("/api/w/{tenant}/members/{login}/shops") Object shops(@PathVariable String tenant,@PathVariable String login,Principal user) {
         return s.member(tenant,user.getName(),"shops",false,() -> {
             admin(tenant,user.getName());
+            checkMember(login);
             return s.db.queryForList("select shop_id from member_shop where tenant=? and login=? order by shop_id",String.class,tenant,login);
         });
     }
+    @PreAuthorize("@ss.hasPermission('system:shop:assign')")
     @PutMapping("/api/w/{tenant}/members/{login}/shops") void grants(@PathVariable String tenant,@PathVariable String login,Principal user,@Valid @RequestBody Shops grants) {
         s.member(tenant,user.getName(),"shops",true,() -> {
             admin(tenant,user.getName());
+            checkMember(login);
             var member=s.one("select role from membership where tenant=? and login=?",tenant,login);
             if ("ADMIN".equals(member.get("role"))) throw bad("企业管理员负责企业全部店铺");
-            for (String shop:grants.shops) s.one("select id from shop where tenant=? and id=?",tenant,shop);
+            for (String shop:grants.shops) s.checkShop(user.getName(),shop);
             s.db.update("update seller_desktop_ticket set ticket_hash='' where tenant=? and actor=?",tenant,login);
             s.db.update("delete from member_shop where tenant=? and login=?",tenant,login);
             for (String shop:grants.shops) s.db.update("insert into member_shop values (?,?,?)",tenant,login,shop);
@@ -188,7 +209,7 @@ class Tenancy {
         checkSeat(tenant);
         if (member.password==null || member.password.isBlank() || member.password.length()<10 || member.password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72)
             throw bad("新账号需要至少 10 位初始密码，最多 72 个 UTF-8 字节");
-        tenants.createUser(tenants.idFor(tenant),member.login,encoder.encode(member.password),false);
+        tenants.createUser(tenants.idFor(tenant),member.login,encoder.encode(member.password),false,member.role);
         if (s.insertOnce("insert into membership(tenant,login,role) values (?,?,?)",tenant,member.login,member.role)==0)
             throw conflict("账号已是该企业成员");
         for (String shop:member.shopIds==null?Set.of("us"):member.shopIds) {

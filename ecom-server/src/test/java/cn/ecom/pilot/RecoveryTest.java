@@ -20,7 +20,7 @@ class RecoveryTest {
     @Test void expiredLeaseCannotOverwriteNewResultsAndActualUsageSurvivesRetries() {
         String tenant="test-"+Store.id(), user=tenant;
         s.db.update("insert into workspace(id,name,quota) values (?,?,1)",tenant,tenant);
-        s.db.update("insert into account values (?,'test',false)",user);
+        TestIdentity.create(s,tenant,user,"ADMIN");
         s.db.update("insert into membership(tenant,login,role) values (?,?,'ADMIN')",tenant,user);
         String task=s.scoped(tenant,()->{
             s.db.update("insert into shop(tenant,id,name,market,source_key,enabled) values (?,'us','测试','US','travel-us',true)",tenant);

@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+import { can, iamPages, type Page } from './access'
+import AccountSecurity from './AccountSecurity.vue'
+import { ShieldCheck, Users, Network, LockKeyhole } from 'lucide-vue-next'
+const AdminPanel = defineAsyncComponent(() => import('./AdminPanel.vue'))
 import {
   Activity,
   ArrowRight,
@@ -28,38 +32,53 @@ import logo from './assets/logo.svg'
 import plane from './assets/plane.svg'
 const props = defineProps<{
   org: Workspace
-  menus: string[]
+  menus: Page[]
+  identity: { id: number; username: string }
+  roles: string[]
   canSwitch: boolean
   login: string
-  page: string
+  route: string
   itemId: string
 }>()
 defineEmits<{ logout: []; switchTenant: [] }>()
 const data = ref<Overview>(),
   error = ref(''),
   base = wsPath(props.org.id)
-const canWrite = props.org.role !== 'VIEWER',
+const canWrite = can('ecom:task:create'),
   caps = props.org.capabilities.split(',')
-const nav = [
-  { id: 'home', title: '工作台', icon: LayoutDashboard, enabled: true },
-  { id: 'tasks', title: '任务中心', icon: ClipboardList, enabled: caps.includes('research') },
-  { id: 'products', title: '商品中心', icon: Boxes, enabled: caps.includes('research') },
-  { id: 'diagnosis', title: '经营分析', icon: ChartNoAxesCombined, enabled: caps.includes('diagnosis') },
-  { id: 'sync', title: '平台同步与对账', icon: Activity, enabled: caps.includes('diagnosis') },
-  { id: 'actions', title: '操作审批', icon: ClipboardList, enabled: caps.includes('execution') },
-  { id: 'materials', title: '企业资料', icon: Files, enabled: caps.length > 0 },
-  { id: 'settings', title: '企业设置', icon: Settings2, enabled: true },
-].filter((n) => n.enabled && props.menus.includes(n.id))
-const section = computed(() => nav.find((n) => n.id === props.page))
+const icons: Record<string, typeof Users> = {
+  home: LayoutDashboard,
+  tasks: ClipboardList,
+  products: Boxes,
+  diagnosis: ChartNoAxesCombined,
+  sync: Activity,
+  actions: ClipboardList,
+  materials: Files,
+  settings: Settings2,
+  users: Users,
+  roles: ShieldCheck,
+  depts: Network,
+  logins: LockKeyhole,
+}
+const nav = props.menus.filter((n) => n.visible)
+const section = computed(() => props.menus.find((n) => n.path === props.route))
+const page = computed(() => section.value?.component || '')
+const roleLabels: Record<string, string> = {
+  tenant_admin: '企业管理员',
+  operator: '运营成员',
+  viewer: '只读成员',
+}
 const shopId = ref('')
 const shop = computed(() => data.value?.shops.find((s) => s.id === shopId.value) || data.value?.shops[0])
 function go(page: string, id = '') {
-  location.hash = '/' + props.org.id + '/' + page + (id ? '/' + id : '')
+  const target = props.menus.find((n) => n.path === page) ?? props.menus.find((n) => n.component === page)
+  if (target) location.hash = '/' + props.org.id + '/' + target.path + (id ? '/' + id : '')
 }
 function download(event: MouseEvent) {
   void downloadFile(event).catch((e) => (error.value = e.message))
 }
 async function refresh() {
+  if (!props.menus.length) return
   try {
     data.value = await api<Overview>(base + '/overview')
     if (!data.value.shops.some((s) => s.id === shopId.value)) shopId.value = data.value.shops[0]?.id ?? ''
@@ -69,13 +88,10 @@ async function refresh() {
   }
 }
 onMounted(refresh)
-watch(
-  () => props.page,
-  (page, previous) => {
-    if ((previous === 'sync' || previous === 'actions') && (page === 'home' || page === 'diagnosis'))
-      void refresh()
-  },
-)
+watch(page, (page, previous) => {
+  if ((previous === 'sync' || previous === 'actions') && (page === 'home' || page === 'diagnosis'))
+    void refresh()
+})
 const shopTasks = computed(() => data.value?.tasks.filter((t) => t.shop_id === shop.value?.id) ?? [])
 const alerts = computed(() => data.value?.trialAlerts.filter((t) => t.shop_id === shop.value?.id) ?? [])
 const inbox = computed(() => data.value?.actionInbox.filter((a) => a.shop_id === shop.value?.id) ?? [])
@@ -126,22 +142,25 @@ const metrics = computed(() => [
         </button>
       </div>
       <nav>
-        <a
-          v-for="n in nav"
-          :key="n.id"
-          :href="'#/' + org.id + '/' + n.id"
-          :class="{ selected: page === n.id }"
-          :aria-current="page === n.id ? 'page' : undefined"
-        >
-          <component :is="n.icon" :size="18" />
-          {{ n.title }}
-        </a>
+        <template v-for="(n, i) in nav" :key="n.id">
+          <small v-if="n.group && i > 0 && n.group !== nav[i - 1].group" class="nav-group">
+            {{ n.group }}
+          </small>
+          <a
+            :href="'#/' + org.id + '/' + n.path"
+            :class="{ selected: route === n.path }"
+            :aria-current="route === n.path ? 'page' : undefined"
+          >
+            <component :is="icons[n.component] || Files" :size="18" />
+            {{ n.name }}
+          </a>
+        </template>
       </nav>
       <footer>
         <span class="avatar">{{ login.slice(0, 1).toUpperCase() }}</span>
         <div>
           <strong>{{ login }}</strong>
-          <small>{{ { ADMIN: '企业管理员', OPERATOR: '运营成员', VIEWER: '只读成员' }[org.role] }}</small>
+          <small>{{ roles.map((r) => roleLabels[r] || r).join('、') || '未分配角色' }}</small>
         </div>
         <button class="icon" aria-label="退出登录" @click="$emit('logout')"><LogOut :size="16" /></button>
       </footer>
@@ -151,9 +170,13 @@ const metrics = computed(() => [
         <span>
           {{ org.name }}
           <i>/</i>
-          <b>{{ section?.title || '企业工作台' }}</b>
+          <b>{{ section?.name || '企业工作台' }}</b>
         </span>
-        <select v-if="data?.shops.length" v-model="shopId" aria-label="当前店铺">
+        <select
+          v-if="data?.shops.length && !iamPages.includes(page) && page !== 'logins'"
+          v-model="shopId"
+          aria-label="当前店铺"
+        >
           <option v-for="sh in data.shops" :key="sh.id" :value="sh.id">{{ sh.name }}</option>
         </select>
       </header>
@@ -162,7 +185,17 @@ const metrics = computed(() => [
           {{ error }}
           <button @click="refresh">重新加载</button>
         </p>
-        <template v-if="data && shop">
+        <AdminPanel
+          v-if="iamPages.includes(page)"
+          :key="page"
+          :page="page"
+          :identity="identity"
+          :shops="data?.shops || []"
+          :base="base"
+        />
+        <AccountSecurity v-else-if="page === 'logins'" :can-audit="can('system:login-log:query')" />
+        <p v-else-if="!section" class="empty">当前账号未获得该页面权限，请联系企业管理员。</p>
+        <template v-else-if="data && shop">
           <template v-if="page === 'home'">
             <header class="hero">
               <div>
@@ -178,7 +211,7 @@ const metrics = computed(() => [
               <img :src="plane" alt="" />
             </header>
             <ResearchForm
-              v-if="caps.includes('research') && canWrite"
+              v-if="can('ecom:task:query') && canWrite"
               :base="base"
               :shop="shop"
               :materials="data.materials"
@@ -200,11 +233,11 @@ const metrics = computed(() => [
               </div>
             </div>
             <DailyBrief
-              v-if="caps.includes('diagnosis')"
+              v-if="can('ecom:diagnosis:query')"
               :key="shop.id"
               :base="base"
               :shop="shop"
-              :writable="canWrite"
+              :writable="can('ecom:diagnosis:update')"
               compact
               @open="go('diagnosis')"
             />
@@ -253,7 +286,7 @@ const metrics = computed(() => [
             <section class="panel">
               <div class="section-head">
                 <h2>最近任务</h2>
-                <a v-if="caps.includes('research')" href="#" @click.prevent="go('tasks')">
+                <a v-if="can('ecom:task:query')" href="#" @click.prevent="go('tasks')">
                   全部任务
                   <ArrowRight :size="14" />
                 </a>
@@ -274,7 +307,7 @@ const metrics = computed(() => [
             :key="itemId"
             :id="itemId"
             :base="base"
-            :can-write="canWrite"
+            :can-write="can('ecom:task:update')"
             :login="login"
             :materials="data.materials"
             @changed="refresh"
@@ -283,11 +316,20 @@ const metrics = computed(() => [
           <template v-else-if="page === 'tasks' && section">
             <div class="page-heading">
               <h1>任务中心</h1>
-              <button v-if="canWrite" class="primary" @click="go('home')">
+              <button v-if="canWrite && can('ecom:home:query')" class="primary" @click="go('home')">
                 <Sparkles :size="16" />
                 委派任务
               </button>
             </div>
+            <ResearchForm
+              v-if="canWrite && !can('ecom:home:query')"
+              :base="base"
+              :shop="shop"
+              :materials="data.materials"
+              :browser="caps.includes('browser')"
+              @changed="refresh"
+              @open="(id) => go('tasks', id)"
+            />
             <section class="panel">
               <p v-if="!shopTasks.length" class="empty">暂无任务</p>
               <div v-for="t in shopTasks" :key="t.id" class="record">

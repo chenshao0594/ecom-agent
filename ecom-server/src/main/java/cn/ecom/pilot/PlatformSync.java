@@ -30,8 +30,8 @@ class PlatformSync {
     }
     Map<String,Object> configure(String shop,String actor,String mode,LocalDate start,boolean enabled,boolean scheduled) {
         var sh=s.one("select market,time_zone,enabled from shop where tenant=? and id=?",s.tenant(),shop);
-        if (!"ADMIN".equals(s.one("select role from membership where tenant=? and login=?",s.tenant(),actor).get("role")))
-            throw s.denied(s.tenant(),actor,shop,"只有企业管理员可配置平台连接");
+        if (!s.rbac.has(s.tenant(),actor,"ecom:sync:connect"))
+            throw s.denied(s.tenant(),actor,shop,"未授权配置平台连接");
         if (enabled && !Boolean.TRUE.equals(sh.get("enabled"))) throw conflict("店铺已停用");
         if (!Set.of("DEMO","LIVE").contains(mode)) throw bad("平台来源无效");
         if (start.isAfter(LocalDate.now(ZoneId.of((String)sh.get("time_zone")))) || start.isBefore(LocalDate.of(1970,1,2))) throw bad("历史起始日期无效");
@@ -58,7 +58,7 @@ class PlatformSync {
     }
     void disable(String shop,String id,String actor) {
         connection(shop,id);
-        if (!"ADMIN".equals(s.one("select role from membership where tenant=? and login=?",s.tenant(),actor).get("role")))
+        if (!s.rbac.has(s.tenant(),actor,"ecom:sync:connect"))
             throw s.denied(s.tenant(),actor,shop,"只有企业管理员可停用平台连接");
         s.db.update("update platform_connection set enabled=false,scheduled=false where tenant=? and id=?",s.tenant(),id);
         cancel(id); s.record(s.tenant(),actor,"tiktok/"+id,"停用只读连接");
@@ -79,7 +79,7 @@ class PlatformSync {
         s.db.update("update platform_sync set state='STOPPED',finished_at=current_timestamp(6),lease_id=null,message='连接已停用' where tenant=? and connection_id=? and state in ('QUEUED','RUNNING')",s.tenant(),id);
     }
     private boolean eligible(String actor,String shop) {
-        return !s.db.queryForList("select 1 from membership where tenant=? and login=? and active and role<>'VIEWER'",s.tenant(),actor).isEmpty()
+        return s.rbac.has(s.tenant(),actor,"ecom:sync:run")
                 && s.hasShop(actor,shop);
     }
     boolean allowed(Map<String,Object> c,String actor) {

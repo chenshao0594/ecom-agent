@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, ref, watch } from 'vue'
 import { ArrowUp, FileSpreadsheet, Globe2, Paperclip, Sparkles } from 'lucide-vue-next'
 import { api, type Shop, type Material, type Task } from './api'
@@ -85,7 +86,7 @@ async function submit() {
     ></textarea>
     <div class="actions">
       <button
-        v-if="shop.market === 'US'"
+        v-if="shop.market === 'US' && can('ecom:material:create') && can('ecom:task:sample')"
         type="button"
         class="soft"
         :disabled="busy || !shop.enabled"

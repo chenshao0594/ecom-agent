@@ -57,13 +57,13 @@ class MerchantActions {
             boolean research=s.entitled(c.tenant,"research");
             boolean purchase=research && s.entitled(c.tenant,"procurement");
             var rows=s.db.queryForList("select id,kind,source_mode,object_id,state,requester,approver,revision,reason,expires_at,created_at "
-                    +"from merchant_action where tenant=? and shop_id=? and (product_id is null or ?) and (kind<>'PURCHASE' or ?) "
+                    +"from merchant_action where tenant=? and shop_id=? and "+s.scope(c.actor,"action","requester")+" and (product_id is null or ?) and (kind<>'PURCHASE' or ?) "
                     +"and (kind<>'AD_BUDGET' or product_id is null or ?) order by seq desc limit 26 offset ?",
                     c.tenant,c.shop,research,purchase,s.entitled(c.tenant,"diagnosis"),offset);
             var modes=gateway.modes(c.tenant,c.shop,purchase);
             if (!research) modes.keySet().removeIf(k->k!=Kind.AD_BUDGET);
             return Map.of("rows",rows.stream().limit(25).toList(),"more",rows.size()>25,"modes",modes,
-                    "products",research?s.db.queryForList("select id,sku,spec,draft_version from product where tenant=? and shop_id=? order by sku,spec",c.tenant,c.shop):List.of());
+                    "products",research?s.db.queryForList("select id,sku,spec,draft_version from product where tenant=? and shop_id=? and "+s.productsFor(c.actor,"task_id")+" order by sku,spec",c.tenant,c.shop):List.of());
         });
     }
     private Map<String,Object> row(Context c,String id) {
@@ -71,6 +71,7 @@ class MerchantActions {
                 +"where a.tenant=? and a.shop_id=? and a.id=?",c.tenant,c.shop,id);
     }
     private Map<String,Object> checked(Context c,String id) {
+        s.one("select id from merchant_action where tenant=? and shop_id=? and id=? and "+s.scope(c.actor,"action","requester"),c.tenant,c.shop,id);
         var r=row(c,id);
         checkKind(c,Kind.valueOf((String)r.get("kind")));
         if ("AD_BUDGET".equals(r.get("kind")) && r.get("product_id")!=null) checkExperiment(c);
@@ -92,7 +93,8 @@ class MerchantActions {
         });
     }
     private String replay(Context c,Proposal in,String hash) {
-        var found=s.db.queryForList("select id,request_hash from merchant_action where tenant=? and shop_id=? and request_key=?",
+        var found=s.db.queryForList("select id,request_hash from merchant_action where tenant=? and shop_id=? and request_key=? and "
+                +s.scope(c.actor,"action","requester"),
                 c.tenant,c.shop,in.requestId.toString());
         if (found.isEmpty()) return null;
         if (!hash.equals(found.getFirst().get("request_hash"))) throw conflict("此请求号已用于另一份方案");
@@ -144,7 +146,7 @@ class MerchantActions {
         if (in.experimentId!=null) {
             checkExperiment(c);
             if (in.kind!=Kind.AD_BUDGET) throw bad("仅广告预算可关联实验");
-            var data=s.one("select inputs from ad_experiment where tenant=? and shop_id=? and id=?",c.tenant,c.shop,in.experimentId);
+            var data=s.one("select inputs from ad_experiment where tenant=? and shop_id=? and id=? and "+s.scope(c.actor,"experiment","actor"),c.tenant,c.shop,in.experimentId);
             var trial=s.decode(data.get("inputs"),new TypeReference<AdExperiments.Trial>(){});
             if (!trial.campaign().equals(in.objectId) || !trial.currency().equals(in.currency)
                     || (in.mode==Mode.DEMO ? trial.advertiser()!=null : !t.account().equals(trial.advertiser())))
@@ -153,9 +155,11 @@ class MerchantActions {
             if (evidence==null) throw conflict("实验依据已更新，请重新测算");
             desired.putAll(evidence);
             product=trial.productId();
+            s.checkProduct(c.actor,product);
         }
         if (in.kind!=Kind.AD_BUDGET) {
             if (in.productId==null) throw bad("请选择当前店铺的商品档案");
+            s.checkProduct(c.actor,in.productId);
             var p=s.one("select id,task_id,sku,candidate,draft,draft_version from product where tenant=? and shop_id=? and id=?",c.tenant,c.shop,in.productId);
             product=(String)p.get("id");
             desired.put("sellerSku",(String)p.get("sku"));
@@ -218,8 +222,7 @@ class MerchantActions {
         if (!eligible(c,c.actor,true)) throw s.denied(c.tenant,c.actor,c.shop,"此操作需要当前企业管理员批准");
     }
     private boolean eligible(Context c,String login,boolean admin) {
-        return login!=null && s.hasShop(login,c.shop) && !s.db.queryForList("select 1 from membership where tenant=? and login=? and active and "
-                +(admin?"role='ADMIN'":"role<>'VIEWER'"),c.tenant,login).isEmpty();
+        return login!=null && s.hasShop(login,c.shop) && s.rbac.has(c.tenant,login,admin?"ecom:action:approve":"ecom:action:create");
     }
     private boolean sourceValid(Map<String,Object> r,Map<String,String> d) {
         if (r.get("product_id")==null) return true;

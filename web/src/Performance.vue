@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { onMounted, ref } from 'vue'
 import { api, money, shopDay, time, type Shop } from './api'
 
@@ -108,7 +109,9 @@ onMounted(load)
             </small>
             <small>报表修订于 {{ time(s.revision_at) }}</small>
           </div>
-          <a :href="base + '/materials/' + s.material_id + '/file'">原件第 {{ s.line }} 行</a>
+          <a v-if="can('ecom:material:download')" :href="base + '/materials/' + s.material_id + '/file'">
+            原件第 {{ s.line }} 行
+          </a>
         </div>
       </details>
     </div>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, onMounted, ref } from 'vue'
 import { ClipboardCheck, Plus } from 'lucide-vue-next'
 import { api, time, type Shop, type Workspace } from './api'
@@ -42,7 +43,7 @@ const amount = ref(''),
   reason = ref(''),
   minutes = ref(1440)
 const key = ref(crypto.randomUUID())
-const write = computed(() => p.org.role !== 'VIEWER' && p.shop.enabled)
+const write = computed(() => can('ecom:action:create') && p.shop.enabled)
 const modes = computed(() => data.value?.modes[kind.value] ?? [])
 const seller = computed(() => kind.value === 'PRICE' || kind.value === 'PUBLISH')
 async function load() {

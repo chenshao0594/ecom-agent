@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, ref, watch } from 'vue'
 import { api, time, type Material } from './api'
 type Index = { id: string; run_id: string; business_date: string; created_at: string }
@@ -172,7 +173,13 @@ function move(n: number) {
   <section class="panel">
     <div class="section-head">
       <h2>订单与库存对账</h2>
-      <button class="link" @click="emit('materials')">导入独立台账</button>
+      <button
+        v-if="can('ecom:material:query') && can('ecom:material:create')"
+        class="link"
+        @click="emit('materials')"
+      >
+        导入独立台账
+      </button>
     </div>
     <form v-if="writable" class="form-stack" @submit.prevent="create">
       <div class="fields">
@@ -267,7 +274,7 @@ function move(n: number) {
         </p>
         <small v-if="r.detail.platform">平台请求 {{ r.detail.platform.request_id }}</small>
         <a
-          v-if="r.detail.book"
+          v-if="r.detail.book && can('ecom:material:download')"
           :href="
             base +
             '/materials/' +

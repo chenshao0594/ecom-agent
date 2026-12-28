@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { defineAsyncComponent, onMounted, ref } from 'vue'
+import { can, iamPages, type Page } from './access'
+import { Users, ShieldCheck, Network, ListTree } from 'lucide-vue-next'
+const props = defineProps<{ pages: Page[]; identity: { id: number; username: string } }>()
+const AdminPanel = defineAsyncComponent(() => import('./AdminPanel.vue'))
 import { Activity, Building2, Layers, LogOut, LockKeyhole, Plus, ScrollText } from 'lucide-vue-next'
 import { api, time } from './api'
 import AccountSecurity from './AccountSecurity.vue'
@@ -41,7 +45,8 @@ interface Plan {
 }
 const tenants = ref<Tenant[]>([]),
   plans = ref<Plan[]>([]),
-  tab = ref('tenants'),
+  tab = ref(''),
+  tabPath = ref(location.hash.slice(1) || 'tenants'),
   editing = ref(false),
   isNew = ref(false),
   busy = ref(false),
@@ -71,18 +76,35 @@ const labels: Record<string, string> = {
   execution: '逐次审批执行',
   procurement: '采购签发',
 }
-const tabs = [
-  { id: 'tenants', title: '企业管理', icon: Building2 },
-  { id: 'plans', title: '套餐管理', icon: Layers },
-  { id: 'usage', title: '资源用量', icon: Activity },
-  { id: 'audit', title: '授权审计', icon: ScrollText },
-  { id: 'logins', title: '账号安全', icon: LockKeyhole },
-]
+const icons: Record<string, typeof Users> = {
+  users: Users,
+  roles: ShieldCheck,
+  menus: ListTree,
+  depts: Network,
+  tenants: Building2,
+  plans: Layers,
+  usage: Activity,
+  audit: ScrollText,
+  logins: LockKeyhole,
+}
+const tabs = props.pages
+  .filter((p) => p.visible)
+  .map((p) => ({
+    id: p.component,
+    path: p.path,
+    title: p.name,
+    icon: icons[p.component] || Layers,
+    group: p.group,
+  }))
+if (!tabs.some((t) => t.path === tabPath.value)) tabPath.value = tabs[0]?.path || ''
 const audit = ref<
   { id: number; tenant: string; actor: string; resource: string; reason: string; created_at: string }[]
 >([])
-async function openTab(id: string) {
+async function openTab(path: string) {
+  const id = tabs.find((t) => t.path === path)?.id || ''
   tab.value = id
+  tabPath.value = path
+  if (path) history.replaceState(null, '', '#' + path)
   editing.value = false
   error.value = ''
   if (id === 'audit' || id === 'usage') {
@@ -96,8 +118,8 @@ async function openTab(id: string) {
 }
 async function load() {
   ;[tenants.value, plans.value] = await Promise.all([
-    api<Tenant[]>('/api/platform/workspaces'),
-    api<Plan[]>('/api/platform/packages'),
+    can('system:tenant:query') ? api<Tenant[]>('/api/platform/workspaces') : [],
+    can('system:tenant-package:query') ? api<Plan[]>('/api/platform/packages') : [],
   ])
 }
 function newForm() {
@@ -172,7 +194,7 @@ async function save() {
   }
 }
 onMounted(() =>
-  load().catch((e) => {
+  Promise.all([load(), openTab(tabPath.value)]).catch((e) => {
     error.value = e.message
   }),
 )
@@ -186,7 +208,12 @@ onMounted(() =>
       </div>
       <strong class="platform-name">平台管理</strong>
       <nav>
-        <button v-for="n in tabs" :key="n.id" :class="{ selected: tab === n.id }" @click="openTab(n.id)">
+        <button
+          v-for="n in tabs"
+          :key="n.path"
+          :class="{ selected: tabPath === n.path }"
+          @click="openTab(n.path)"
+        >
           <component :is="n.icon" :size="17" />
           {{ n.title }}
         </button>
@@ -200,8 +227,15 @@ onMounted(() =>
     </aside>
     <main class="main content">
       <div class="page-heading">
-        <h1>{{ tabs.find((n) => n.id === tab)?.title }}</h1>
-        <button v-if="tab === 'plans' || tab === 'tenants'" class="primary" @click="newForm">
+        <h1>{{ tabs.find((n) => n.path === tabPath)?.title }}</h1>
+        <button
+          v-if="
+            (tab === 'plans' && can('system:tenant-package:manage')) ||
+            (tab === 'tenants' && can('system:tenant:create'))
+          "
+          class="primary"
+          @click="newForm"
+        >
           <Plus :size="16" />
           {{ tab === 'tenants' ? '开通企业' : '创建套餐' }}
         </button>
@@ -316,7 +350,7 @@ onMounted(() =>
             </small>
           </div>
           <span class="tag">{{ t.available ? '可用' : '已停用或到期' }}</span>
-          <button @click="editTenant(t)">调整订阅</button>
+          <button v-if="can('system:tenant:update')" @click="editTenant(t)">调整订阅</button>
         </div>
         <p v-if="!tenants.length" class="empty">暂无企业</p>
       </section>
@@ -334,7 +368,7 @@ onMounted(() =>
             </small>
           </div>
           <span class="tag">{{ p.active ? '启用' : '停用' }}</span>
-          <button @click="editPlan(p)">调整套餐</button>
+          <button v-if="can('system:tenant-package:manage')" @click="editPlan(p)">调整套餐</button>
         </div>
       </section>
       <section class="panel" v-else-if="tab === 'usage'">
@@ -353,7 +387,16 @@ onMounted(() =>
         </div>
         <p v-if="!usage.length" class="empty">暂无企业用量</p>
       </section>
-      <AccountSecurity v-else-if="tab === 'logins'" :can-audit="true" />
+      <AdminPanel
+        v-else-if="iamPages.includes(tab)"
+        :key="tab"
+        :page="tab"
+        :identity="identity"
+        :shops="[]"
+        base=""
+      />
+      <p v-else-if="!tab" class="empty">当前账号未分配菜单，请联系平台管理员。</p>
+      <AccountSecurity v-else-if="tab === 'logins'" :can-audit="can('system:login-log:query')" />
       <section class="panel" v-else>
         <div v-for="row in audit" :key="row.id" class="record">
           <div class="grow">

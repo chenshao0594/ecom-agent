@@ -15,6 +15,7 @@ import java.util.function.Supplier;
 @Component
 class Store {
     final JdbcTemplate db;
+    final PermissionService rbac;
     final ObjectMapper json;
     private final TransactionTemplate tx;
     private final ThreadLocal<String> workspace = new ThreadLocal<>();
@@ -24,7 +25,8 @@ class Store {
         (select 1 from member_shop g where g.tenant=sh.tenant and g.login=m.login and g.shop_id=sh.id))
         """;
     private final TransactionTemplate auditTx;
-    Store(JdbcTemplate db, ObjectMapper json, TransactionTemplate tx) {
+    Store(JdbcTemplate db, ObjectMapper json, TransactionTemplate tx, PermissionService rbac) {
+        this.rbac=rbac;
         this.db = db; this.json = json; this.tx = tx;
         this.auditTx = new TransactionTemplate(tx.getTransactionManager());
         auditTx.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
@@ -53,6 +55,23 @@ class Store {
             join system_users u on u.tenant_id=o.tenant_id and u.id=o.user_id
             where t.workspace_id=? and u.username=? and o.session_hash=? and o.refresh_expires_time>current_timestamp(6))
             """,Boolean.class,tenant,actor,session));
+    }
+    String scope(String actor,String resource,String column) {
+        return rbac.scope(tenant(),actor,resource,column);
+    }
+    String productsFor(String actor,String taskColumn) {
+        return taskColumn+" in (select src.id from task src where src.tenant=product.tenant and "+
+                scope(actor,"product","src.owner_login")+")";
+    }
+    void checkProduct(String actor,String product) {
+        one("select id from product where tenant=? and id=? and "+productsFor(actor,"task_id"),tenant(),product);
+    }
+    void checkMaterial(String actor,String id) {
+        if (id!=null) one("select id from material where tenant=? and id=? and "+scope(actor,"material","created_by"),tenant(),id);
+    }
+    void checkTask(String actor,String id) {
+        var t=one("select shop_id from task where tenant=? and id=? and "+scope(actor,"task","owner_login"),tenant(),id);
+        checkShop(actor,(String)t.get("shop_id"));
     }
     boolean hasShop(String actor,String shop) {
         return Boolean.TRUE.equals(db.queryForObject("select exists("+VISIBLE_SHOPS+" and sh.id=?)",

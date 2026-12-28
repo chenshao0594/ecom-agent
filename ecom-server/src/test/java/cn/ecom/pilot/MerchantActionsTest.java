@@ -30,7 +30,7 @@ class MerchantActionsTest {
         tenant=Store.id(); operator=Store.id();
         s.db.update("insert into workspace(id,name) values(?,?)",tenant,tenant);
         for (var name:List.of(tenant,operator)) {
-            s.db.update("insert into account values(?,'unusable',false)",name);
+            TestIdentity.create(s,tenant,name,name.equals(tenant)?"ADMIN":"OPERATOR");
             s.db.update("insert into membership(tenant,login,role) values(?,?,?)",tenant,name,name.equals(tenant)?"ADMIN":"OPERATOR");
         }
         s.db.update("insert into shop(tenant,id,name,market,source_key,time_zone) values(?,'us','店铺','US','','UTC')",tenant);

@@ -21,6 +21,7 @@ import java.security.MessageDigest;
 import java.util.List;
 
 @Configuration
+@org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity
 class Security {
     @Bean BCryptPasswordEncoder passwords() { return new BCryptPasswordEncoder(); }
     @Bean @Order(1)

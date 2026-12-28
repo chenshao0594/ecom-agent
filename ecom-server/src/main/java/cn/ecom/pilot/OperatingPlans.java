@@ -1,5 +1,7 @@
 package cn.ecom.pilot;
 
+import org.springframework.security.access.prepost.PreAuthorize;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
@@ -56,6 +58,7 @@ class OperatingPlans {
         if (!Boolean.TRUE.equals(s.one("select enabled from shop where tenant=? and id=?",s.tenant(),shop).get("enabled")))
             throw conflict("店铺已停用");
     }
+    @PreAuthorize("@ss.hasAnyPermissions('system:shop:query','ecom:task:create')")
     @GetMapping("/strategy")
     Object strategy(@PathVariable String tenant,@PathVariable String shop,Principal user) {
         return s.feature(tenant,user.getName(),shop,false,"research",()->{
@@ -65,13 +68,13 @@ class OperatingPlans {
             return rows;
         });
     }
+    @PreAuthorize("@ss.hasPermission('system:shop:strategy')")
     @PutMapping("/strategy")
     void strategy(@PathVariable String tenant,@PathVariable String shop,Principal user,@Valid @RequestBody Strategy input) {
         String actor=user.getName();
         s.feature(tenant,actor,shop,true,"research",()->{
             writable(s,shop,actor);
-            if (!"ADMIN".equals(s.one("select role from membership where tenant=? and login=?",tenant,actor).get("role")))
-                throw s.denied(tenant,actor,shop,"只有管理员可调整选品约束");
+
             if ((input.capital==null)!=(input.currency==null)) throw bad("请同时填写资金上限和币种");
             if (input.currency!=null) currency(input.currency);
             String prior=snapshot(s,shop);
@@ -83,12 +86,14 @@ class OperatingPlans {
             return null;
         });
     }
+    @PreAuthorize("@ss.hasPermission('ecom:product:stage')")
     @PutMapping("/products/{product}/stage")
     void stage(@PathVariable String tenant,@PathVariable String shop,@PathVariable String product,Principal user,
                @Valid @RequestBody Stage input) {
         String actor=user.getName();
         s.feature(tenant,actor,shop,true,"research",()->{
             writable(s,shop,actor);
+            s.checkProduct(actor,product);
             s.one("select id from product where tenant=? and shop_id=? and id=?",tenant,shop,product);
             currency(input.currency);
             int next=s.db.queryForObject("select coalesce(max(revision),0)+1 from product_stage where tenant=? and product_id=?",

@@ -222,8 +222,7 @@ class DailyBriefs {
         if (index<0 || index>=actions.size()) throw Store.bad("行动不存在");
         if (input.status.equals("DEFERRED") && (input.reason==null || input.reason.isBlank())) throw Store.bad("请填写暂缓原因");
         if (input.reviewOn.isBefore(((java.sql.Date)row.get("business_date")).toLocalDate())) throw Store.bad("复查日不能早于经营日期");
-        var eligible=s.db.queryForList("select login from membership where tenant=? and login=? and active and role<>'VIEWER'",s.tenant(),input.owner);
-        if (eligible.isEmpty() || !s.hasShop(input.owner,shop)) throw Store.bad("负责人须为有该店铺操作权限的成员");
+        if (!s.rbac.has(s.tenant(),input.owner,"ecom:diagnosis:update") || !s.hasShop(input.owner,shop)) throw Store.bad("负责人须为有该店铺操作权限的成员");
         int version=s.db.queryForObject("select coalesce(max(version),0) from daily_decision where tenant=? and brief_id=? and action_no=?",
                 Integer.class,s.tenant(),brief,index);
         if (version!=input.version) throw Store.conflict("行动已被修改，请刷新");

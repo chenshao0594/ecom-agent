@@ -37,6 +37,9 @@ class Materials {
         this.s=s; this.cache=cache; this.cacheEnabled=cacheEnabled;
     }
     Map<String,Object> upload(String tenant, String shop, String kind, MultipartFile file) {
+        return upload(tenant,shop,kind,file,null);
+    }
+    Map<String,Object> upload(String tenant,String shop,String kind,MultipartFile file,String actor) {
         if (!HEADERS.containsKey(kind)) throw bad("资料类型无效");
         var store=s.one("select market,enabled from shop where tenant=? and id=?",tenant,shop);
         if (!Boolean.TRUE.equals(store.get("enabled"))) throw bad("店铺已撤权");
@@ -53,11 +56,12 @@ class Materials {
             s.lockWorkspace(tenant);
             var prior=s.db.queryForList("select id from material where tenant=? and shop_id=? and kind=? and digest=?",
                     String.class,tenant,shop,kind,digest);
+            if (!prior.isEmpty() && actor!=null) s.checkMaterial(actor,prior.getFirst());
             if (!prior.isEmpty()) return Map.of("id",prior.getFirst(),"duplicate",true,"count",rows.size());
             s.db.update("""
-                insert into material(tenant,id,shop_id,kind,filename,digest,raw_file,row_data,row_count)
-                values (?,?,?,?,?,?,?,?,?)
-                """,tenant,id,shop,kind,filename,digest,raw,s.encode(rows),rows.size());
+                insert into material(tenant,id,shop_id,kind,filename,digest,raw_file,row_data,row_count,created_by)
+                values (?,?,?,?,?,?,?,?,?,?)
+                """,tenant,id,shop,kind,filename,digest,raw,s.encode(rows),rows.size(),actor);
             if (kind.equals("PERFORMANCE")) for (int i=0;i<rows.size();i++) ShopPerformance.save(s,tenant,shop,id,i+2,rows.get(i));
             if (kind.equals("SALES")) for (int i=0;i<rows.size();i++) saveOrder(tenant,shop,id,i+2,rows.get(i));
             if (kind.equals("OBSERVATION")) for (int i=0;i<rows.size();i++) {

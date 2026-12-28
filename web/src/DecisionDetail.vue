@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, onMounted, ref } from 'vue'
 import { api, shopDay, time, type Shop, type Workspace } from './api'
 import { actionNames, actionStates, modeNames, fieldNames, type ActionDetail } from './actions'
@@ -21,8 +22,8 @@ const record = ref<ActionDetail>(),
 const source = ref(''),
   finding = ref(''),
   observed = ref(shopDay(p.shop.time_zone))
-const admin = p.org.role === 'ADMIN',
-  writable = p.org.role !== 'VIEWER'
+const admin = can('ecom:action:approve'),
+  writable = can('ecom:action:execute')
 const receipt = computed(() => record.value && ['SUBMITTED', 'UNCERTAIN'].includes(record.value.state))
 const downloadable = computed(
   () =>
@@ -99,15 +100,23 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
           <h3>拟执行内容</h3>
           <p v-for="(v, k) in record.proposed" :key="k">
             <strong>{{ fieldNames[k] || k }}</strong>
-            <a v-if="k === 'quoteBatch'" :href="base + '/materials/' + v + '/file'">下载原始报价</a>
-            <span v-else>{{ v }}</span>
+            <a
+              v-if="k === 'quoteBatch' && can('ecom:material:download')"
+              :href="base + '/materials/' + v + '/file'"
+            >
+              下载原始报价
+            </a>
+            <span v-else>{{ k === 'quoteBatch' ? '无原件下载权限' : v }}</span>
           </p>
         </div>
       </div>
       <p v-if="record.submit_ref">提交回执 {{ record.submit_ref }}</p>
       <div
         class="form-stack"
-        v-if="['PENDING', 'APPROVED'].includes(record.state) && (admin || login === record.requester)"
+        v-if="
+          ['PENDING', 'APPROVED'].includes(record.state) &&
+          (admin || (can('ecom:action:create') && login === record.requester))
+        "
       >
         <label>
           处理说明
@@ -130,7 +139,12 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
         {{ record.source_mode === 'DOCUMENT' ? '签发采购单' : '执行已批准操作' }}
       </button>
       <div class="actions">
-        <a v-if="downloadable && record.kind === 'PURCHASE'" :href="path + '/order.csv'">下载采购单 CSV</a>
+        <a
+          v-if="can('ecom:action:export') && downloadable && record.kind === 'PURCHASE'"
+          :href="path + '/order.csv'"
+        >
+          下载采购单 CSV
+        </a>
         <button
           v-if="receipt && writable && record.source_mode !== 'DOCUMENT'"
           :disabled="busy"
@@ -140,7 +154,11 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
         </button>
         <button class="link" @click="load().catch((e) => (error = e.message))">刷新状态</button>
       </div>
-      <form v-if="receipt && admin" class="fields" @submit.prevent="act('receipt')">
+      <form
+        v-if="receipt && admin && can('ecom:action:review')"
+        class="fields"
+        @submit.prevent="act('receipt')"
+      >
         <label>
           导入接收方回执
           <input
@@ -150,11 +168,11 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
             @change="file = ($event.target as HTMLInputElement).files?.[0]"
           />
         </label>
-        <a :href="path + '/receipt-template.csv'">下载回执格式</a>
+        <a v-if="can('ecom:action:export')" :href="path + '/receipt-template.csv'">下载回执格式</a>
         <button :disabled="busy || !file">核对并登记回执</button>
       </form>
     </section>
-    <section class="panel" v-if="record.state === 'CONFIRMED' && writable">
+    <section class="panel" v-if="record.state === 'CONFIRMED' && can('ecom:action:review')">
       <h2>经营效果复盘</h2>
       <form class="form-stack" @submit.prevent="act('review')">
         <div class="fields">

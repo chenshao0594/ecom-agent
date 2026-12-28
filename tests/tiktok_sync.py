@@ -125,7 +125,7 @@ def main():
     workspace.call("GET", "/api/platform/workspaces", status=403)
     platform = User("admin", "admin0594", "platform")
     session = platform.system("GET", "/auth/get-permission-info")
-    assert session["roles"] == ["PLATFORM"] and "workspace" not in session
+    assert session["roles"] == ["super_admin"] and "workspace" not in session
     platform.call("GET", "/api/w/voyage/overview", status=403)
     tenant, user, path, report = verify_api(platform)
     workspace.call("GET", f"{user.base}{path}/reports/{report}", status=403)

@@ -19,9 +19,10 @@ class AdminAuthService {
     private final String demoHash, dummyHash;
     private final boolean demoPlatform;
 
-    AdminAuthService(LoginCaptchaService captcha,Store s,TenantService tenants,OAuth2TokenService tokens,BCryptPasswordEncoder encoder,
+    private final Iam iam;
+    AdminAuthService(Iam iam,LoginCaptchaService captcha,Store s,TenantService tenants,OAuth2TokenService tokens,BCryptPasswordEncoder encoder,
                      @Value("${ecom.demo-password:}") String demo,@Value("${PLATFORM_PASSWORD:}") String platform) {
-        this.captcha=captcha;
+        this.iam=iam; this.captcha=captcha;
         this.s=s; this.tenants=tenants; this.tokens=tokens; this.encoder=encoder;
         this.demoHash=demo.isBlank()?null:encoder.encode(demo);
         this.demoPlatform=platform.isBlank();
@@ -34,9 +35,12 @@ class AdminAuthService {
         return Set.of("voyage","forest").contains(workspace)
                 && Set.of(workspace,workspace+"-reader","operator").contains(name);
     }
+    boolean demoAlias(String workspace,String username) {
+        return "admin".equalsIgnoreCase(username) && sample(workspace,workspace==null?"platform":workspace);
+    }
     private String canonical(TenantService.Tenant tenant,String username) {
-        String alias=tenant.platform()?"platform":tenant.workspace();
-        return "admin".equals(username) && sample(tenant.workspace(),alias)?alias:username;
+        if (!demoAlias(tenant.workspace(),username)) return username;
+        return tenant.platform()?"platform":tenant.workspace();
     }
     static String scope(TenantService.Tenant tenant) { return tenant.platform()?"":tenant.workspace(); }
     private void log(long tenant,Long id,String name,int client,String result,String ip) {
@@ -58,7 +62,7 @@ class AdminAuthService {
                 log(tenantId,null,username,client,"TENANT_DISABLED",ip);
                 return unavailable(current);
             }
-            var rows=s.db.queryForList("select id,username,password_hash from system_users where tenant_id=? and username=? for update",
+            var rows=s.db.queryForList("select id,username,password_hash,status from system_users where tenant_id=? and username=? and not deleted for update",
                     tenantId,canonical(tenant,username));
             var row=rows.isEmpty()?null:rows.getFirst();
             String name=row==null?username:(String)row.get("username");
@@ -70,7 +74,7 @@ class AdminAuthService {
             }
             List<String> roles=tenant.platform()?List.of("PLATFORM"):s.db.queryForList(
                     "select role from membership where tenant=? and login=? and active",String.class,tenant.workspace(),name);
-            if (roles.isEmpty()) {
+            if (roles.isEmpty() || ((Number)row.get("status")).intValue()!=0) {
                 log(tenantId,id,name,client,"USER_DISABLED",ip);
                 return failure(DISABLED,"登录失败，账号被禁用");
             }
@@ -100,14 +104,17 @@ class AdminAuthService {
         });
     }
     AuthResult changePassword(LoginUser actor,long target,String oldPassword,String password,String ip) {
-        if (target!=actor.id() && !"ADMIN".equals(actor.role())) return failure(403,"无权重置此账号");
+        if (target!=actor.id() && !s.rbac.access(actor).admin() &&
+                (!s.rbac.access(actor).has("system:user:update-password") || s.rbac.isProtected(actor.tenantId(),target)))
+            return failure(403,"无权重置此账号");
         if (password==null || password.isBlank() || password.length()<10 || password.getBytes(StandardCharsets.UTF_8).length>72)
             return failure(400,"新密码至少 10 位，最多 72 个 UTF-8 字节");
         return s.scoped(actor.platform()?"":actor.workspace(),()->{
             if (!actor.platform()) s.lockWorkspace(actor.workspace());
-            var rows=s.db.queryForList("select username,password_hash from system_users where tenant_id=? and id=? for update",
+            var rows=s.db.queryForList("select username,password_hash from system_users where tenant_id=? and id=? and not deleted for update",
                     actor.tenantId(),target);
             if (rows.isEmpty()) return failure(404,"用户不存在");
+            if (target!=actor.id() && !s.rbac.access(actor).admin()) iam.checkTarget(target);
             String name=(String)rows.getFirst().get("username");
             if (sample(actor.workspace(),name)) return failure(400,"内置演示账号由演示配置管理");
             if (target==actor.id() && (oldPassword==null || oldPassword.getBytes(StandardCharsets.UTF_8).length>72

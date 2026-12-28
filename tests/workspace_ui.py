@@ -88,7 +88,7 @@ def main():
         page.get_by_label("经营日期").fill("2026-10-21")
         expect(brief.locator("article").first.get_by_label("处理备注（暂缓时必填）")).to_have_value("等待仓库确认到仓日期")
         page.set_viewport_size({"width":390,"height":844})
-        page.get_by_role("link",name="工作台",exact=True).click()
+        page.get_by_role("link",name="运营工作台",exact=True).click()
         expect(page.get_by_role("heading",name="运营工作台",exact=True)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "移动端出现水平溢出"
         page.screenshot(path=str(out / "workspace-mobile.png"),full_page=True)

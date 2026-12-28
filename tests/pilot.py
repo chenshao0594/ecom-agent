@@ -5,7 +5,7 @@ import os
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -175,7 +175,6 @@ def main():
     assert before["orders"] == 2 and before["profit"] == 8
     # Use the database clock on both sides of the cutoff. The material is inserted
     # before its order revisions, and the host can be ahead of the Docker VM.
-    from datetime import datetime, timedelta
     refund_id = a.upload("SALES", "refund.csv")["id"]
     imported = next(m["created_at"] for m in a.api("GET", "/overview")["materials"] if m["id"] == refund_id)
     asof = (datetime.fromisoformat(imported) - timedelta(microseconds=1)).isoformat()
@@ -188,7 +187,7 @@ def main():
     pricing=a.api("PUT",product+"/pricing",json=proposal)
     assert pricing["forecast"]["profitLow"]==7 and pricing["forecast"]["maxAd"]==8
     a.api("PUT", product + "/draft", json={"title":"Packing cubes","description":"Set of six","checks":"核实拉链寿命"})
-    a.api("POST", product + "/reviews", json={"dueOn":date.today().isoformat(),"criteria":"复核贡献利润"})
+    a.api("POST", product + "/reviews", json={"dueOn":datetime.now(UTC).date().isoformat(),"criteria":"复核贡献利润"})
     for _ in range(30):
         product_data = next(p for p in a.api("GET","/products") if p["id"] == bag["productId"])
         if product_data["reviews"][0]["result"]:

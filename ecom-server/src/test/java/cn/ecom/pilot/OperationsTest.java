@@ -14,6 +14,9 @@ import static org.assertj.core.api.Assertions.*;
 @ActiveProfiles("test")
 @SpringBootTest
 class OperationsTest {
+    @org.junit.jupiter.api.AfterEach void clearIdentity() {
+        org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    }
     @Autowired Store s;
     @Autowired Operations ops;
     @Autowired Materials materials;
@@ -134,7 +137,7 @@ class OperationsTest {
     String company() {
         String tenant=Store.id();
         s.db.update("insert into workspace(id,name) values(?,?)",tenant,tenant);
-        s.db.update("insert into account values (?,'test',false)",tenant);
+        TestIdentity.authenticate(TestIdentity.create(s,tenant,tenant,"ADMIN"));
         s.db.update("insert into membership(tenant,login,role) values (?,?,'ADMIN')",tenant,tenant);
         s.db.update("insert into shop(tenant,id,name,market,source_key) values (?,'us','店铺','US','')",tenant);
         return tenant;

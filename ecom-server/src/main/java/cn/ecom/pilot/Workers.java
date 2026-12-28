@@ -130,7 +130,10 @@ class Workers {
                 """,tenant,body.ticket,task,run);
             boolean control="control".equals(ticket.get("mode"));
             return s.member(tenant,(String)ticket.get("actor"),task,control,() -> {
-                s.checkShop((String)ticket.get("actor"),(String)t.get("shop_id"));
+                String actor=(String)ticket.get("actor");
+                s.checkTask(actor,task);
+                if (!s.rbac.has(tenant,actor,control?"ecom:task:update":"ecom:task:query"))
+                    throw s.denied(tenant,actor,task,"任务授权已撤回");
                 if (control && (!"MANUAL".equals(t.get("status")) || !ticket.get("actor").equals(t.get("controller"))) ||
                         !control && !"WAITING_REVIEW".equals(t.get("status")) || body.connect==(boolean)ticket.get("used"))
                     throw s.denied(tenant,"computer",task,"票据或控制权已失效");

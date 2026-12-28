@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { FileText, Quote } from 'lucide-vue-next'
 import Investment from './Investment.vue'
 import { money, type Item } from './api'
@@ -72,7 +73,7 @@ const costs: Record<string, string> = {
         换算汇率 {{ item.candidate.quote.fx_rate || '待补' }} · 汇率日期
         {{ item.candidate.quote.fx_date || '待补' }}
       </p>
-      <a :href="base + '/materials/' + item.quoteBatch + '/file'">
+      <a v-if="can('ecom:material:download')" :href="base + '/materials/' + item.quoteBatch + '/file'">
         <FileText :size="15" />
         原始供应商报价 · 第 {{ item.candidate.line }} 行
       </a>
@@ -85,7 +86,7 @@ const costs: Record<string, string> = {
         <p>需求 · {{ r.demand }}</p>
         <p>竞品 · {{ r.competitor }}</p>
         <p>差评 · {{ r.complaint }}</p>
-        <a v-if="r.batch" :href="base + '/materials/' + r.batch + '/file'">
+        <a v-if="r.batch && can('ecom:material:download')" :href="base + '/materials/' + r.batch + '/file'">
           查看原始资料 · 第 {{ r.line }} 行
         </a>
         <a

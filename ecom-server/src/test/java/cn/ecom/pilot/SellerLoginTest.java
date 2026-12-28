@@ -34,7 +34,7 @@ class SellerLoginTest {
         s.db.update("insert into workspace(id,name,concurrency) values(?,?,1)",tenant,tenant);
         tenants.save(tenant,tenant,null,true);
         long org=tenants.idFor(tenant);
-        tenants.createUser(org,tenant,"unusable",false);
+        tenants.createUser(org,tenant,"unusable",false,"ADMIN");
         long user=s.db.queryForObject("select id from system_users where tenant_id=? and username=?",Long.class,org,tenant);
         s.scoped(tenant,()->tokens.createAccessToken(new LoginUser(user,org,tenant,tenant,"ADMIN",1,session)));
         s.db.update("insert into membership(tenant,login,role) values(?,?,'ADMIN')",tenant,tenant);

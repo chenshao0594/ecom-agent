@@ -224,8 +224,30 @@ def controlled_demo(merchant, product):
     print(f"{merchant.tenant} · 操作审批 {merchant.url}/#/{merchant.tenant}/actions")
 
 
+def permission_demo(merchant):
+    """Create a reusable example, leaving existing grants and user assignments alone."""
+    system = "/admin-api/system/"
+    roles = merchant.request(system + "role/page?code=research_demo&pageSize=200")
+    if any(role["code"] == "research_demo" for role in roles["list"]):
+        return
+    if not any(d["name"] == "选品演示组" for d in merchant.request(system + "dept/list")):
+        merchant.request(system + "dept/create", "POST", {
+            "name": "选品演示组", "sort": 10, "parentId": 0, "status": 0, "dataScopeType": 5})
+    grants = {"ecom:home:query", "ecom:task:query", "ecom:product:query",
+              "ecom:material:query", "system:profile:query"}
+    menus = merchant.request(system + "menu/simple-list")
+    role = merchant.request(system + "role/create", "POST", {
+        "name": "选品演示员", "code": "research_demo", "sort": 30, "status": 0,
+        "remark": "仅查看授权店铺的任务和商品，资料默认只看本人，未授权创建或下载。"})
+    merchant.request(system + "permission/assign-role-menu", "POST", {
+        "roleId": role, "menuIds": [m["id"] for m in menus if m["permission"] in grants and m["builtin"]]})
+    merchant.request(system + "permission/doc-scopes", "PUT", {
+        "roleId": role, "scopes": [{"resourceCode": kind, "dataScope": 1} for kind in ("task", "product")]})
+
+
 def prepare(merchant):
     tenant = merchant.tenant
+    permission_demo(merchant)
     if not merchant.api("/shops/us/strategy"):
         merchant.api("/shops/us/strategy", "PUT", {"revision": 1, "positioning": "美国短途旅行，优先轻量收纳用品",
                      "exclusions": "易碎,玻璃", "maxMoq": 200})

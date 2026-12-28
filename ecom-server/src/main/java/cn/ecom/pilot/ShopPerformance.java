@@ -1,5 +1,7 @@
 package cn.ecom.pilot;
 
+import org.springframework.security.access.prepost.PreAuthorize;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import org.springframework.web.bind.annotation.*;
 import java.math.*;
@@ -61,6 +63,7 @@ class ShopPerformance {
         s.db.update("insert into shop_performance(tenant,shop_id,business_date,currency,revision_at,material_id,line,data) values(?,?,?,?,?,?,?,?)",
                 tenant,shop,day,row.get("currency"),at,batch,line,s.encode(row));
     }
+    @PreAuthorize("@ss.hasPermission('ecom:diagnosis:query')")
     @GetMapping("/api/w/{tenant}/shops/{shop}/performance")
     Object period(@PathVariable String tenant,@PathVariable String shop,Principal user,@RequestParam LocalDate from,@RequestParam LocalDate to,
                   @RequestParam(required=false) Instant asOf) {

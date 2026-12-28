@@ -35,7 +35,8 @@ class PlatformAutoCheck {
                 s.lockWorkspace(tenant);
                 var c=sync.connection(shop,id); String actor=(String)c.get("owner_login");
                 if (!Objects.equals(row.get("follow_report"),c.get("follow_report")) ||
-                    !Objects.equals(row.get("checked_run"),c.get("checked_run")) || !sync.allowed(c,actor)) return null;
+                    !Objects.equals(row.get("checked_run"),c.get("checked_run")) || !sync.allowed(c,actor)
+                    || !s.rbac.has(tenant,actor,"ecom:sync:review")) return null;
                 var source=recon.report(id,(String)c.get("follow_report"));
                 String report=recon.reconcile(c,run,((java.sql.Date)source.get("business_date")).toLocalDate(),(String)source.get("order_book"),(String)source.get("stock_book"),actor);
                 s.db.update("update platform_connection set checked_run=?,follow_report=?,check_error=null where tenant=? and id=?",run,report,tenant,id);

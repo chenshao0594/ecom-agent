@@ -28,14 +28,17 @@ class AccessApi {
                 s.scoped(tenant, () -> {
                     s.insertOnce("insert into workspace(id,name) values (?,?)",tenant,
                             tenant.equals("voyage") ? "远帆贸易" : "森屿家居");
-                    s.insertOnce("insert into system_tenant(workspace_id,login_name) values(?,?)",tenant,tenant);
+                    if (s.insertOnce("insert into system_tenant(workspace_id,login_name) values(?,?)",tenant,tenant)>0)
+                        s.rbac.initialize(tenants.idFor(tenant));
                     s.insertOnce("insert into shop(tenant,id,name,market,source_key,enabled) values (?,?,?,?,?,true)",
                             tenant,"us","美国站 · 商家资料","US",source);
                     for (String login : List.of(tenant,tenant+"-reader","operator","platform")) {
                         if (login.equals("platform") && !platformPassword.isBlank()) continue;
-                        tenants.createUser(login.equals("platform")?TenantService.PLATFORM:tenants.idFor(tenant),login,hash,true);
+                        String role=login.equals(tenant) ? "ADMIN" : login.endsWith("-reader") ? "VIEWER" : "OPERATOR";
+                        tenants.createUser(login.equals("platform")?TenantService.PLATFORM:tenants.idFor(tenant),login,hash,true,
+                                login.equals("platform")?"PLATFORM":role);
                         if (!login.equals("platform") && s.insertOnce("insert into membership(tenant,login,role) values (?,?,?)",
-                                tenant,login,login.equals(tenant) ? "ADMIN" : login.endsWith("-reader") ? "VIEWER" : "OPERATOR")>0)
+                                tenant,login,role)>0)
                             s.db.update("insert into member_shop values (?,?,?)",tenant,login,"us");
                     }
                     return null;

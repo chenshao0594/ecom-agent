@@ -1,5 +1,7 @@
 package cn.ecom.pilot;
 
+import org.springframework.security.access.prepost.PreAuthorize;
+
 import jakarta.servlet.http.*;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
@@ -76,52 +78,35 @@ class AuthController {
     AuthResult password(@AuthenticationPrincipal LoginUser user,@RequestBody Password body,HttpServletRequest req) {
         return auth.changePassword(user,user.id(),body.oldPassword,body.newPassword,req.getRemoteAddr());
     }
+    @PreAuthorize("@ss.hasPermission('system:user:update-password')")
     @PutMapping("/user/update-password")
     AuthResult reset(@AuthenticationPrincipal LoginUser user,@RequestBody Reset body,HttpServletRequest req) {
-        if (!user.role().equals("ADMIN")) return failure(403,"仅企业管理员可重置成员密码");
         return auth.changePassword(user,body.id,null,body.password,req.getRemoteAddr());
     }
     @GetMapping("/auth/get-permission-info")
     AuthResult permissions(@AuthenticationPrincipal LoginUser user) {
+        var grants=s.rbac.access(user);
+        if (grants==null) return failure(401,"账号已停用");
         var info=new LinkedHashMap<String,Object>();
-        info.put("user",Map.of("id",user.id(),"tenantId",user.tenantId(),"username",user.username(),"nickname",user.username()));
-        info.put("roles",List.of(user.role()));
-        var permissions=new LinkedHashSet<String>();
-        var menus=new ArrayList<Map<String,String>>();
-        if (user.platform()) {
-            permissions.addAll(List.of("system:tenant:manage","system:tenant-package:manage","system:login-log:query"));
-            for (String page:List.of("tenants","plans","usage","audit","logins")) menus.add(Map.of("path",page));
-        } else {
-            var org=s.one("""
+        info.put("user",grants.identity());
+        info.put("roles",grants.codes());
+        info.put("permissions",grants.permissions());
+        info.put("menus",grants.tree());
+        // Allow an existing session to refresh its open views when only data or store grants changed.
+        if (!user.platform()) {
+            info.put("docScopes",grants.scopes());
+            info.put("shopIds",s.db.queryForList(Store.VISIBLE_SHOPS+" order by sh.id",String.class,user.workspace(),user.username()));
+            info.put("workspace",s.one("""
                 select w.id,w.name,w.capabilities,w.package_name,m.role from membership m
                 join workspace_access w on w.id=m.tenant where m.tenant=? and m.login=? and m.active and w.available
-                """,user.workspace(),user.username());
-            info.put("workspace",org);
-            var caps=Arrays.asList(org.get("capabilities").toString().split(","));
-            for (String cap:caps) {
-                permissions.add("ecom:"+cap+":read");
-                if (!user.role().equals("VIEWER")) permissions.add("ecom:"+cap+":write");
-            }
-            if (user.role().equals("ADMIN"))
-                permissions.addAll(List.of("system:user:create","system:user:update-password","system:login-log:query","system:shop:manage"));
-            for (String page:List.of("home","tasks","products","diagnosis","sync","actions","materials","settings")) {
-                boolean visible=switch (page) {
-                    case "tasks","products" -> caps.contains("research");
-                    case "diagnosis","sync" -> caps.contains("diagnosis");
-                    case "actions" -> caps.contains("execution");
-                    default -> true;
-                };
-                if (visible) menus.add(Map.of("path",page));
-            }
+                """,user.workspace(),user.username()));
         }
-        info.put("permissions",permissions);
-        info.put("menus",menus);
         return success(info);
     }
+    @PreAuthorize("@ss.hasPermission('system:login-log:query')")
     @GetMapping("/login-log/page")
     AuthResult logs(@AuthenticationPrincipal LoginUser user,@RequestParam(defaultValue="1") int pageNo,
                     @RequestParam(defaultValue="20") int pageSize) {
-        if (!user.platform() && !user.role().equals("ADMIN")) return failure(403,"无权查看登录记录");
         if (pageNo<1 || pageSize<1 || pageSize>100) return failure(400,"分页参数无效");
         var list=s.db.queryForList("""
             select id,username,client_type,result,login_ip,created_at from system_login_log

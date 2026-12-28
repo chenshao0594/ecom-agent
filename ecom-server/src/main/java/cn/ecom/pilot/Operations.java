@@ -32,7 +32,7 @@ class Operations {
 
     List<Map<String,Object>> products(String actor) {
         String tenant=s.tenant();
-        var products=s.db.queryForList("select id,shop_id,sku,spec,task_id,candidate,draft,draft_version,pricing,(select updated_at from task t where t.tenant=p.tenant and t.id=p.task_id) as assessed_at,(select time_zone from shop sh where sh.tenant=p.tenant and sh.id=p.shop_id) as time_zone from product p where tenant=? and shop_id in ("
+        var products=s.db.queryForList("select id,shop_id,sku,spec,task_id,candidate,draft,draft_version,pricing,(select updated_at from task t where t.tenant=p.tenant and t.id=p.task_id) as assessed_at,(select time_zone from shop sh where sh.tenant=p.tenant and sh.id=p.shop_id) as time_zone from product p where tenant=? and p.task_id in (select src.id from task src where src.tenant=p.tenant and "+s.scope(actor,"product","src.owner_login")+") and shop_id in ("
                 +VISIBLE_SHOPS+") order by sku,spec",tenant,tenant,actor);
         boolean diagnosis=s.entitled(tenant,"diagnosis");
         var stages=s.db.queryForList("""
@@ -66,6 +66,7 @@ class Operations {
         return ((java.sql.Date)row.get(key)).toLocalDate();
     }
     private Map<String,Object> product(String actor,String id,boolean write) {
+        s.checkProduct(actor,id);
         var p=s.one("select shop_id,task_id,sku,candidate,pricing,draft,draft_version from product where tenant=? and id=? for update",s.tenant(),id);
         s.checkShop(actor,(String)p.get("shop_id"));
         if (write && !Boolean.TRUE.equals(s.one("select enabled from shop where tenant=? and id=?",s.tenant(),p.get("shop_id")).get("enabled")))
@@ -182,7 +183,7 @@ class Operations {
             for (var sh:shops) {
                 String shop=(String)sh.get("id"), owner=(String)sh.get("daily_owner");
                 LocalDate day=LocalDate.now(ZoneId.of((String)sh.get("time_zone"))).minusDays(1);
-                if (!s.hasShop(owner,shop)) continue;
+                if (!s.hasShop(owner,shop) || !s.rbac.has(tenant,owner,"ecom:diagnosis:generate")) continue;
                 briefs.generate(shop,day,owner);
                 if (!s.db.queryForList("select 1 from daily_report where tenant=? and shop_id=? and business_date=?",
                         tenant,shop,day).isEmpty()) continue;
@@ -198,7 +199,10 @@ class Operations {
                 """,tenant,LocalDate.now(ZoneOffset.UTC).plusDays(1),LocalDate.now(ZoneOffset.UTC).plusDays(1));
             for (var r:pending) {
                 String shop=(String)r.get("shop_id");
-                if (!s.hasShop((String)r.get("owner_login"),shop)) continue;
+                String owner=(String)r.get("owner_login");
+                if (!s.hasShop(owner,shop) || !s.rbac.has(tenant,owner,"ecom:product:review")) continue;
+                if (s.db.queryForList("select id from product where tenant=? and id=? and "+s.productsFor(owner,"task_id"),
+                        tenant,r.get("product_id")).isEmpty()) continue;
                 LocalDate end=day(r,"due_on");
                 boolean trial=r.get("start_on")!=null;
                 LocalDate today=LocalDate.now(ZoneId.of((String)r.get("time_zone")));

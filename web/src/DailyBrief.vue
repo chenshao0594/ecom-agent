@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { can } from './access'
 import { computed, onMounted, ref } from 'vue'
 import { api, money, time, type Shop, type Metric } from './api'
 type Source = { batch: string; line: number; rows: number; label: string }
@@ -151,7 +152,7 @@ onMounted(() => load())
         经营日期
         <input v-model="date" type="date" required @change="load()" />
       </label>
-      <button v-if="writable" :disabled="busy || !shop.enabled">按最新资料生成</button>
+      <button v-if="can('ecom:diagnosis:generate')" :disabled="busy || !shop.enabled">按最新资料生成</button>
       <label v-if="versions.length > 1">
         清单版本
         <select :value="selected" @change="choose(Number(($event.target as HTMLSelectElement).value))">
@@ -206,7 +207,7 @@ onMounted(() => load())
             </tr>
           </tbody>
         </table>
-        <details>
+        <details v-if="can('ecom:material:download')">
           <summary>核对订单和费用来源</summary>
           <a
             v-for="r in version.payload.sources[c]"
@@ -229,7 +230,7 @@ onMounted(() => load())
           <p v-if="a.kind === 'STOCK' && version.payload.stockRefs?.[a.subject]">
             {{ version.payload.stockRefs[a.subject] }}
           </p>
-          <p v-for="r in a.sources" :key="r.batch + '-' + r.line">
+          <p v-for="r in can('ecom:material:download') ? a.sources : []" :key="r.batch + '-' + r.line">
             <a :href="base + '/materials/' + r.batch + '/file'">
               {{ r.label }} · 第 {{ r.line }} 行起（{{ r.rows }} 行）
             </a>

@@ -26,6 +26,7 @@ class SellerSettlements {
     // Freeze the order population at a successful run. Later refunds are separate observations.
     String start(Map<String,Object> c,String runId,String actor,String key,LocalDate day,String book) {
         String tenant=s.tenant(),conn=(String)c.get("id"),shop=(String)c.get("shop_id");
+        s.checkMaterial(actor,book);
         var run=recon.published(conn,runId);
         var prior=s.db.queryForList("select id,business_date,book_id from platform_settlement where tenant=? and run_id=? and request_key=?",
                 tenant,runId,key);

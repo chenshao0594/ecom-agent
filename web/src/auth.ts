@@ -132,6 +132,7 @@ export async function authenticated(path: string, init: RequestInit = {}): Promi
     result = await send()
     if (result.status === 401) clear('登录已过期，请重新登录')
   }
+  if (result.status === 403) window.dispatchEvent(new Event('access-changed'))
   return result
 }
 export async function system<T>(path: string, method = 'GET', body?: unknown): Promise<T> {

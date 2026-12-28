@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { ArrowRight, Building2, LockKeyhole } from 'lucide-vue-next'
 import type { Session } from './api'
+import { routes, setAccess } from './access'
 import {
   hasSession,
   loginApi,
@@ -24,6 +25,8 @@ const state = ref<Session>(),
   error = ref(''),
   busy = ref(false)
 const route = ref(location.hash.slice(1).split('/').filter(Boolean))
+const revision = ref(0)
+const pages = computed(() => routes(state.value?.menus || []))
 const org = computed(() => state.value?.workspace)
 const loginName = ref(''),
   domainTenant = ref<TenantInfo | null>(null),
@@ -65,13 +68,22 @@ async function resolveTenantContext(forceInput = false) {
 async function load() {
   const data = await system<Session>('/auth/get-permission-info')
   if (
-    platformEntry !== data.roles.includes('PLATFORM') ||
+    platformEntry !== !data.workspace ||
     (domainTenant.value && data.user.tenantId !== domainTenant.value.id)
   )
     throw new Error('当前登录与企业入口不一致，请重新登录')
+  if (JSON.stringify(data) === JSON.stringify(state.value)) return
+  setAccess(data)
   state.value = data
-  if (data.workspace && route.value[0] !== data.workspace.id)
-    location.hash = '/' + data.workspace.id + '/home'
+  revision.value++
+  if (
+    data.workspace &&
+    (route.value[0] !== data.workspace.id || !pages.value.some((p) => p.path === route.value[1]))
+  ) {
+    const start =
+      pages.value.find((p) => p.visible && p.path === 'home') || pages.value.find((p) => p.visible)
+    location.hash = '/' + data.workspace.id + '/' + (start?.path || 'no-access')
+  }
 }
 async function initialize() {
   try {
@@ -123,6 +135,7 @@ async function authenticate(id: string, verification?: string) {
   }
 }
 async function signOut(switching = false) {
+  setAccess()
   state.value = undefined
   login.value = password.value = error.value = ''
   location.hash = ''
@@ -138,16 +151,35 @@ async function signOut(switching = false) {
   }
 }
 function expired(event: Event) {
+  setAccess()
   state.value = undefined
   password.value = ''
   error.value = (event as CustomEvent<string>).detail
 }
+let updating = false
+async function syncPermissions() {
+  if (!state.value || !hasSession() || updating || document.hidden) return
+  updating = true
+  try {
+    await load()
+  } catch {
+    /* next refresh retries transient errors */
+  } finally {
+    updating = false
+  }
+}
+const pollAccess = setInterval(syncPermissions, 30000)
 onMounted(() => {
+  window.addEventListener('focus', syncPermissions)
+  window.addEventListener('access-changed', syncPermissions)
   window.addEventListener('hashchange', current)
   window.addEventListener('session-expired', expired)
   void initialize()
 })
 onUnmounted(() => {
+  clearInterval(pollAccess)
+  window.removeEventListener('focus', syncPermissions)
+  window.removeEventListener('access-changed', syncPermissions)
   stop()
   window.removeEventListener('hashchange', current)
   window.removeEventListener('session-expired', expired)
@@ -207,14 +239,22 @@ onUnmounted(() => {
       @cancel="challenge = ''"
     />
   </main>
-  <Platform v-else-if="platformEntry" @logout="signOut()" />
+  <Platform
+    v-else-if="platformEntry"
+    :key="revision"
+    :pages="pages"
+    :identity="state.user"
+    @logout="signOut()"
+  />
   <WorkspaceView
     v-else-if="org"
-    :key="org.id"
+    :key="revision"
     :org="org"
-    :menus="state.menus.map((m) => m.path)"
+    :menus="pages"
+    :identity="state.user"
+    :roles="state.roles"
     :login="state.user.username"
-    :page="route[0] === org.id ? route[1] || 'home' : 'home'"
+    :route="route[0] === org.id ? route[1] || 'home' : 'home'"
     :item-id="route[2] || ''"
     :can-switch="!domainTenant"
     @logout="signOut()"
