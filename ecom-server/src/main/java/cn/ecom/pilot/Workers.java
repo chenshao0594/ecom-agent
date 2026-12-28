@@ -107,7 +107,7 @@ class Workers {
                                                @Valid @RequestBody BrowserUsage body) {
         s.scoped(tenant,() -> { tasks.meter(tenant,task,run,"browser_seconds",body.seconds); return null; });
     }
-    Map<String,Object> issue(String tenant,String task,String actor,boolean control) {
+    Map<String,Object> issue(String tenant,String task,String actor,boolean control,String session) {
         var t=s.one("select run_id,shop_id from task where tenant=? and id=?",tenant,task);
         s.checkShop(actor,(String)t.get("shop_id"));
         String run=(String)t.get("run_id");
@@ -115,8 +115,8 @@ class Workers {
         if (control && !actor.equals(state.get("controller"))) throw s.denied(tenant,actor,task,"接管权属于其他成员");
         String token=id();
         if (control) s.db.update("update browser_ticket set expires_at=current_timestamp(6) where tenant=? and task_id=? and mode='control'",tenant,task);
-        s.db.update("insert into browser_ticket(tenant,ticket,task_id,run_id,actor,mode,expires_at) values (?,?,?,?,?,?,timestampadd(second,30,current_timestamp(6)))",
-                tenant,token,task,run,actor,control?"control":"view");
+        s.db.update("insert into browser_ticket(tenant,ticket,task_id,run_id,actor,mode,session_hash,expires_at) values (?,?,?,?,?,?,?,timestampadd(second,30,current_timestamp(6)))",
+                tenant,token,task,run,actor,control?"control":"view",session);
         return Map.of("tenant",tenant,"task",task,"run",run,"ticket",token);
     }
     @PostMapping(COMPUTER+"/ticket") Object ticket(@PathVariable String tenant,@PathVariable String task,@PathVariable String run,
@@ -124,7 +124,9 @@ class Workers {
         return s.scoped(tenant,() -> {
             var t=browserGrant(tenant,task,run,Set.of("WAITING_REVIEW","MANUAL"));
             var ticket=s.one("""
-                select * from browser_ticket where tenant=? and ticket=? and task_id=? and run_id=? and expires_at>current_timestamp(6) for update
+                select * from browser_ticket where tenant=? and ticket=? and task_id=? and run_id=? and expires_at>current_timestamp(6)
+                and exists (select 1 from system_oauth2_session o where o.session_hash=browser_ticket.session_hash
+                    and o.refresh_expires_time>current_timestamp(6)) for update
                 """,tenant,body.ticket,task,run);
             boolean control="control".equals(ticket.get("mode"));
             return s.member(tenant,(String)ticket.get("actor"),task,control,() -> {

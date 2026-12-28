@@ -8,11 +8,10 @@ import subprocess
 import sys
 import time
 from datetime import datetime, timedelta
-from http.cookiejar import CookieJar
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
+from urllib.request import ProxyHandler, Request, build_opener
 from uuid import NAMESPACE_URL, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
@@ -25,23 +24,27 @@ class Merchant:
     def __init__(self, url, tenant, password):
         self.url = url.rstrip("/")
         self.tenant = tenant
-        self.http = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
-        self.csrf = self.request("/api/session")["csrf"]
-        self.request("/api/login", "POST", urlencode({"username": tenant, "password": password}).encode(),
-                     "application/x-www-form-urlencoded")
-        self.csrf = self.request("/api/session")["csrf"]
+        self.http = build_opener(ProxyHandler({}))
+        self.headers = {"client-type": "2"}
+        found = self.request("/admin-api/system/tenant/get-by-login-name?" + urlencode({"loginName": tenant}))
+        self.headers["tenant-id"] = str(found["id"])
+        auth = self.request("/admin-api/system/auth/login", "POST", {"username": tenant, "password": password})
+        self.headers["Authorization"] = "Bearer " + auth["accessToken"]
 
     def request(self, path, method="GET", data=None, content_type="application/json"):
-        headers = {"Content-Type": content_type}
-        if method != "GET":
-            headers["X-CSRF-TOKEN"] = self.csrf
+        headers = {"Content-Type": content_type, **self.headers}
         if data is not None and not isinstance(data, bytes):
             data = json.dumps(data, ensure_ascii=False).encode()
         req = Request(self.url + path, data=data, headers=headers, method=method)
         try:
             with self.http.open(req, timeout=15) as response:
                 payload = response.read()
-                return json.loads(payload) if payload else None
+                result = json.loads(payload) if payload else None
+                if path.startswith("/admin-api/"):
+                    if result["code"] != 0:
+                        raise RuntimeError(result["msg"])
+                    return result["data"]
+                return result
         except HTTPError as error:
             try:
                 reason = json.loads(error.read()).get("message", error.reason)
@@ -193,7 +196,7 @@ def experiment_demo(merchant, product_id, day):
 
 
 def controlled_demo(merchant, product):
-    scope = next(w for w in merchant.request("/api/session")["workspaces"] if w["id"] == merchant.tenant)
+    scope = merchant.request("/admin-api/system/auth/get-permission-info")["workspace"]
     caps = scope["capabilities"].split(",")
     if "execution" not in caps:
         return

@@ -30,6 +30,8 @@ class Store {
         auditTx.setPropagationBehavior(TransactionTemplate.PROPAGATION_REQUIRES_NEW);
     }
     <T> T scoped(String tenant, Supplier<T> body) {
+        String bound=TenantContextHolder.workspace();
+        if (bound!=null && !bound.equals(tenant)) throw new ResponseStatusException(HttpStatus.FORBIDDEN,"您无权访问该租户的数据");
         String previous=workspace.get();
         if (previous!=null && !previous.equals(tenant)) throw new IllegalStateException("事务不能跨企业");
         return tx.execute(status -> {
@@ -43,6 +45,15 @@ class Store {
         if (tenant==null || tenant.isBlank()) throw new IllegalStateException("缺少企业上下文");
         return tenant;
     }
+    // Streaming connections use a stable session proof while the access token rotates.
+    boolean sessionAlive(String tenant,String actor,String session) {
+        return Boolean.TRUE.equals(db.queryForObject("""
+            select exists(select 1 from system_oauth2_session o
+            join system_tenant t on t.id=o.tenant_id
+            join system_users u on u.tenant_id=o.tenant_id and u.id=o.user_id
+            where t.workspace_id=? and u.username=? and o.session_hash=? and o.refresh_expires_time>current_timestamp(6))
+            """,Boolean.class,tenant,actor,session));
+    }
     boolean hasShop(String actor,String shop) {
         return Boolean.TRUE.equals(db.queryForObject("select exists("+VISIBLE_SHOPS+" and sh.id=?)",
                 Boolean.class,tenant(),actor,shop));
@@ -55,6 +66,8 @@ class Store {
         catch (org.springframework.dao.DuplicateKeyException duplicate) { return 0; }
     }
     <T> T member(String tenant, String actor, String resource, boolean write, Supplier<T> body) {
+        if (TenantContextHolder.workspace()!=null && !tenant.equals(TenantContextHolder.workspace()))
+            throw denied(tenant,actor,resource,"您无权访问该租户的数据");
         return scoped(tenant, () -> {
             if (write) db.queryForList("select id from workspace where id=? for update",tenant);
             var roles = db.queryForList("""

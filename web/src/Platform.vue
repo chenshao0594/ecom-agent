@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { Activity, Building2, Layers, LogOut, Plus, ScrollText } from 'lucide-vue-next'
+import { Activity, Building2, Layers, LogOut, LockKeyhole, Plus, ScrollText } from 'lucide-vue-next'
 import { api, time } from './api'
+import AccountSecurity from './AccountSecurity.vue'
 import logo from './assets/logo.svg'
 defineEmits<{ logout: [] }>()
 interface Tenant {
+  tenant_id: number
+  login_name: string
+  website: string | null
   id: string
   name: string
   package_id: string
@@ -46,6 +50,8 @@ function blank() {
   return {
     id: '',
     name: '',
+    loginName: '',
+    website: '',
     packageId: 'pilot',
     active: true,
     expires: '',
@@ -70,6 +76,7 @@ const tabs = [
   { id: 'plans', title: '套餐管理', icon: Layers },
   { id: 'usage', title: '资源用量', icon: Activity },
   { id: 'audit', title: '授权审计', icon: ScrollText },
+  { id: 'logins', title: '账号安全', icon: LockKeyhole },
 ]
 const audit = ref<
   { id: number; tenant: string; actor: string; resource: string; reason: string; created_at: string }[]
@@ -107,6 +114,8 @@ function editTenant(t: Tenant) {
     ...blank(),
     id: t.id,
     name: t.name,
+    loginName: t.login_name,
+    website: t.website || '',
     packageId: t.package_id,
     active: t.active,
     expires: t.expires_at?.slice(0, 10) ?? '',
@@ -136,6 +145,8 @@ async function save() {
       const f = form.value,
         subscription = {
           name: f.name,
+          loginName: f.loginName.trim().toLowerCase() || f.id,
+          website: f.website.trim(),
           packageId: f.packageId,
           active: f.active,
           expiresAt: f.expires ? f.expires + 'T23:59:59Z' : null,
@@ -209,6 +220,14 @@ onMounted(() =>
               <input v-model="form.name" required />
             </label>
             <label>
+              企业简称
+              <input v-model.trim="form.loginName" :placeholder="form.id || '默认使用企业编号'" />
+            </label>
+            <label>
+              登录域名（选填）
+              <input v-model.trim="form.website" placeholder="shop.example.com" />
+            </label>
+            <label>
               套餐
               <select v-model="form.packageId">
                 <option v-for="p in plans.filter((p) => p.active)" :value="p.id" :key="p.id">
@@ -247,7 +266,8 @@ onMounted(() =>
                 v-model="form.password"
                 autocomplete="new-password"
                 minlength="10"
-                placeholder="已有账号可留空"
+                required
+                placeholder="至少 10 位"
               />
             </label>
           </div>
@@ -288,6 +308,9 @@ onMounted(() =>
         <div v-for="t in tenants" class="record" :key="t.id">
           <div class="grow">
             <strong>{{ t.name }}</strong>
+            <small>
+              租户 {{ t.tenant_id }} · 登录简称 {{ t.login_name }} {{ t.website ? ' · ' + t.website : '' }}
+            </small>
             <small>
               {{ t.id }} · {{ t.package_name }} · {{ t.member_limit }} 个账号 · {{ t.quota }} 次任务
             </small>
@@ -330,6 +353,7 @@ onMounted(() =>
         </div>
         <p v-if="!usage.length" class="empty">暂无企业用量</p>
       </section>
+      <AccountSecurity v-else-if="tab === 'logins'" :can-audit="true" />
       <section class="panel" v-else>
         <div v-for="row in audit" :key="row.id" class="record">
           <div class="grow">

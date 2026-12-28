@@ -1,6 +1,6 @@
 package cn.ecom.pilot;
 
-import jakarta.servlet.http.HttpSession;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.http.*;
@@ -23,8 +23,10 @@ class WorkspaceApi {
     private final DailyBriefs briefs;
     private final SalesLedger ledger;
     private final Tenancy tenancy;
+    private final OAuth2TokenService tokens;
     private final SellerLogin sellerLogin;
-    WorkspaceApi(Store s,Tasks tasks,Materials materials,Operations ops,Workers workers,Tenancy tenancy,DailyBriefs briefs,SalesLedger ledger,SellerLogin sellerLogin) {
+    WorkspaceApi(Store s,Tasks tasks,Materials materials,Operations ops,Workers workers,Tenancy tenancy,DailyBriefs briefs,SalesLedger ledger,SellerLogin sellerLogin,OAuth2TokenService tokens) {
+        this.tokens=tokens;
         this.sellerLogin=sellerLogin;
         this.briefs=briefs; this.ledger=ledger;
         this.s=s; this.tasks=tasks; this.materials=materials; this.ops=ops; this.workers=workers; this.tenancy=tenancy;
@@ -122,11 +124,11 @@ class WorkspaceApi {
         return s.feature(tenant,user.getName(),id,true,"research",() -> { checkTask(tenant,user.getName(),id); return tasks.action(tenant,id,action,user.getName(),inputs); });
     }
     @PostMapping("/tasks/{id}/browser-ticket") Object ticket(@PathVariable String tenant,Principal user,@PathVariable String id,
-                                                             @RequestParam(defaultValue="false") boolean control) {
-        return s.member(tenant,user.getName(),id,control,() -> workers.issue(tenant,id,user.getName(),control));
+                                                             @RequestParam(defaultValue="false") boolean control,@AuthenticationPrincipal LoginUser identity) {
+        return s.member(tenant,user.getName(),id,control,() -> workers.issue(tenant,id,user.getName(),control,identity.sessionHash()));
     }
     @GetMapping(value="/tasks/{id}/events",produces=MediaType.TEXT_EVENT_STREAM_VALUE)
-    SseEmitter events(@PathVariable String tenant,Principal user,HttpSession session,@PathVariable String id,
+    SseEmitter events(@PathVariable String tenant,Principal user,@AuthenticationPrincipal LoginUser session,@PathVariable String id,
                       @RequestHeader(value="Last-Event-ID",required=false) Long last,@RequestParam(defaultValue="0") long after) {
         String actor=user.getName();
         s.feature(tenant,actor,id,false,"research",() -> { checkTask(tenant,actor,id); return null; });
@@ -135,7 +137,7 @@ class WorkspaceApi {
             long cursor=Math.max(after,last==null?0:last);
             try {
                 for (int poll=0;poll<24;poll++) {
-                    session.getCreationTime();
+                    if (!s.sessionAlive(tenant,actor,session.sessionHash())) break;
                     final long offset=cursor;
                     var rows=s.feature(tenant,actor,id,false,"research",() -> { checkTask(tenant,actor,id); return s.db.queryForList("""
                         select seq,code,message from task_event where tenant=? and task_id=? and seq>? order by seq limit 100
@@ -218,7 +220,10 @@ class WorkspaceApi {
     }
     @GetMapping("/members") Object members(@PathVariable String tenant,Principal user) {
         return s.member(tenant,user.getName(),"members",false,() -> s.db.queryForList(
-                "select login,role,active from membership where tenant=? order by login",tenant));
+                """
+                select m.login,m.role,m.active,u.id as user_id,u.last_login_time from membership m
+                join system_tenant t on t.workspace_id=m.tenant join system_users u on u.tenant_id=t.id and u.username=m.login
+                where m.tenant=? order by m.login""",tenant));
     }
     @PutMapping("/access/{resource}/{id}") void access(@PathVariable String tenant,Principal user,@PathVariable String resource,
                                                        @PathVariable String id,@RequestBody Access body) {
@@ -242,8 +247,12 @@ class WorkspaceApi {
             };
             if (count==0) throw Store.bad("授权资源不存在");
             if (!body.enabled && !resource.equals("daily")) {
-                if (resource.equals("members"))
-                    s.db.update("update seller_desktop_ticket set ticket_hash='' where tenant=? and actor=?",tenant,id);
+                if (resource.equals("members")) {
+                    var userRow=s.one("""
+                        select u.tenant_id,u.id from system_users u join system_tenant t on t.id=u.tenant_id
+                        where t.workspace_id=? and u.username=?""",tenant,id);
+                    tokens.revokeUser(((Number)userRow.get("tenant_id")).longValue(),((Number)userRow.get("id")).longValue());
+                }
                 sellerLogin.reconcile();
             }
             s.record(tenant,user.getName(),resource+"/"+id,body.enabled?"启用授权":"停用授权");

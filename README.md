@@ -12,19 +12,26 @@ python3 infra/demo.py
 
 脚本为基础设施生成本机随机密钥，为两家样例企业准备选品、试卖、每日清单、TikTok Shop 对账、操作审批和经营效率报表，并输出入口链接。首次构建需要下载依赖。同一天重复执行会复用原任务、原件、计划、同步批次和审批申请。只需空工作区时可执行 `python3 infra/configure.py` 和 `docker compose up -d --build --wait`。
 
-默认本机 [企业工作台](http://127.0.0.1:8780) 和 [平台管理端](http://127.0.0.1:8780/platform) 的演示账号均为 **`admin`**，密码均为 **`admin0594`**。企业入口进入远帆贸易，平台入口进入平台管理。切换入口前可先退出当前会话。已有演示环境重新运行上面的命令即可启用这组凭据。停止服务可运行 `docker compose down`，业务数据保存在项目专属的 MySQL 卷。
+默认本机 [企业工作台](http://127.0.0.1:8780) 和 [平台管理端](http://127.0.0.1:8780/platform) 的演示账号均为 **`admin`**，密码均为 **`admin0594`**。企业入口默认填入远帆贸易的简称 `voyage`，改填 `forest` 可登录森屿家居。平台入口无需填写企业。两个入口分别保存登录状态。停止服务可运行 `docker compose down`，业务数据保存在项目专属的 MySQL 卷。
 
 | 账号 | 可演示的操作 |
 | --- | --- |
-| `admin`（企业入口），或 `voyage` | 远帆贸易管理员。工作台查看试卖提醒，从商品中心打开压缩收纳袋，比较两轮试卖的预测、预算和实绩 |
-| `forest` | 森屿家居管理员。同款商品、同名订单报表，各有自身采购资料、任务及试卖结果 |
-| `operator` | 在两个企业间切换，查看分配给本人的店铺 |
+| 简称 `voyage`，账号 `admin` 或 `voyage` | 远帆贸易管理员。工作台查看试卖提醒，从商品中心打开压缩收纳袋，比较两轮试卖的预测、预算和实绩 |
+| 简称 `forest`，账号 `admin` 或 `forest` | 森屿家居管理员。同款商品、同名订单报表，各有自身采购资料、任务及试卖结果 |
+| `operator` | 在 `voyage` 和 `forest` 分别登录，两家企业各有一个独立账号，只能查看分配的店铺 |
 | `voyage-reader`、`forest-reader` | 只读查看本企业的授权资料与报告 |
 | `admin`（平台入口），或 `platform` | 开通企业、管理套餐和订阅额度、查看按企业汇总的资源用量与授权审计 |
 
 **现场演示**　两家企业各生成 3 个候选和 1 份内部刊登草案。收纳袋按每件售价 30 美元、预计广告费 5 美元测算，预测贡献利润 4 美元。首轮 14 天模拟订单中，远帆卖出 60 件，广告费 480 美元，每件实际贡献利润为 1 美元；森屿同款每件为 5 美元。远帆第二轮广告费为 505 美元，超过 500 美元预算，负责人可以打开工作台提醒查看明细。试卖日期以首次创建演示任务为基准。脚本为运行当天的店铺昨日准备库存、反馈和订单对比，所有经营数字和网页样本均为合成资料。
 
-商家试点可使用独立 MySQL 卷，配置 `PLATFORM_PASSWORD` 并清空 `DEMO_PASSWORD`，由平台管理员开通企业。演示脚本只接受本机地址。工作台内新建的店铺可导入商家文件，企业管理员可在「企业设置」分配成员、店铺和站点范围。
+## 企业登录与账号管理
+
+1. 平台管理端开通企业时可设置唯一登录简称和专属域名，域名只填主机名。留空简称时使用企业编号。系统在同一事务中创建租户、首个管理员、默认店铺和套餐授权。域名解析和 HTTPS 由部署侧配置。
+2. 企业工作台优先识别当前域名，未绑定域名时记住上次登录的企业。点左上角「切换企业」将退出当前企业，输入另一家企业的简称、账号和密码。域名专属入口只显示绑定企业。
+3. 在「企业设置」分配成员、店铺和站点范围。成员在「账号安全」修改自己的密码，企业管理员还可重置其他成员的密码、查看登录日志。改密、停用成员立即撤销该成员在本企业的全部终端。演示内置账号的密码由演示配置管理。
+4. 试点使用独立 MySQL 卷，清空 `DEMO_PASSWORD`，首次启动前设置至少 12 位的 `PLATFORM_PASSWORD`，运行 `docker compose up -d --build --wait`，以 `platform` 登录管理端。初始密码只在创建账号时生效。演示脚本只接受本机地址。
+
+未配置演示密码时默认开启登录滑块验证，挑战保存在 Redis，按租户隔离。可用 `AUTH_CAPTCHA_ENABLED=true` 在独立验收环境打开滑块。自动演示和 H2 测试默认关闭该验证。TikTok Shop 的卖家验证码始终由本人在桌面中处理。
 
 ## 从选品到预算审批
 
@@ -171,7 +178,19 @@ Linux 或 macOS 部署可在授权文件补充 `refreshToken` 和 `accessTokenEx
 | `tiktok-demo` | 独立的 TikTok Shop 签名读取模拟服务，以每页 2 条的数据覆盖分页与分仓场景 |
 | `ecom-computer` | FastAPI、Playwright。调研提供只读现场，店铺登录通过 Xvfb、x11vnc 与 noVNC 提供独立人工桌面 |
 
-SaaS 层参考 MES-AI 的租户状态与有效期校验、套餐权限上限、企业开通时创建管理员的做法。当前登录账号可有多条企业成员关系。Java 在业务请求、调度、恢复、报告回传和浏览器输入前核对相应授权。平台界面提供套餐、企业额度、模型及浏览器实际用量和授权审计，商家业务资料由企业入口访问。
+### 与 mes-ai 共用的登录约定
+
+移植基线为 `mes-ai` 的 `4ebaf94ca`。租户上下文和请求过滤器来自 `matrix-ai-framework`，登录、租户识别、同端互斥及令牌续期按 `matrix-ai-platform` 的 IAM 实现适配。前端沿用 `apps/web/src/config/auth.ts` 的超时设置及登录请求约定。两个项目独立部署，账号和令牌分开存储。
+
+| 环节 | 实现 |
+| --- | --- |
+| 识别企业 | `/admin-api/system/tenant/` 下的 `get-by-website`、`get-simple-info`、`get-by-login-name` 返回数字租户编号、名称和简称。简称去首尾空格并转小写。浏览器只在本地长期记住 `lastTenantId` |
+| 登录 | `POST /admin-api/system/auth/login` 传 `tenant-id` 和 `client-type`，请求体包含 `username`、`password` 以及开启验证时的 `captchaVerification`。返回 `code/data/msg`，成功时 `code=0`，数据包含 `userId`、`accessToken`、`refreshToken` 和毫秒时间戳 `expiresTime` |
+| 鉴权 | 业务请求携带 `Authorization: Bearer <accessToken>`、`tenant-id`、`client-type`。从 `GET /admin-api/system/auth/get-permission-info` 加载身份、角色、权限、菜单。用户没有跨租户访问权限，伪造其他企业的请求头或业务路径会被拒绝 |
+| 续期与退出 | 同一租户同一账号仅保留一个 Web 登录（1）和一个 App 登录（2）。访问令牌默认 30 分钟，刷新令牌 30 天。前端提前 2 分钟续期，合并并发刷新，401 最多重试一次。空闲 30 分钟退出。`POST /admin-api/system/auth/refresh-token` 用表单提交 `refreshToken`，退出调用 `POST /admin-api/system/auth/logout` |
+| 数据和会话 | MySQL 保存 BCrypt 密码和令牌摘要，Redis 缓存登录身份。浏览器在 `sessionStorage` 分入口保存令牌。下载和 SSE 用请求头鉴权。仅桌面 WebSocket 使用限于 `/desktop` 的 HttpOnly Cookie 和单次票据，退出或撤权后停止接管 |
+
+**已有环境升级**　Flyway V23–V26 以原企业编号建立映射，将原账号按企业成员关系拆分并保留原密码摘要。旧的全局账号表保留作迁移快照，应用侧读写权限已撤回。历史任务、店铺和用量沿用原业务主键。升级会终止在途的店铺登录并使旧登录失效，需重新登录。外部脚本请切换到上述接口，可参考 `infra/demo.py`。
 
 Java 在事务内绑定企业身份，查询按企业编号限定，成员通过店铺授权访问业务资源。复合外键约束跨表归属，企业行锁协调额度预留和授权变更。Flyway 使用独立迁移账号，应用账号只获所需的数据权限。Redis 以企业、店铺、类型和批次为键，缓存解析结果 20 分钟。数据库和缓存分别在独立网络内，仅连接 Java；两个 Python 服务各持独立服务凭证。任务创建、并发名额和额度预留同时提交；正式报告、候选商品和对客计费在同一事务内落库。过期批次不能提交新业务结果，重试的实际模型和浏览器用量按批次记录。
 
@@ -221,6 +240,7 @@ python3 -m venv .venv
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py'
 .venv/bin/python tests/seller_desktop.py
 .venv/bin/python tests/pilot.py
+.venv/bin/python tests/tenant_auth.py
 .venv/bin/python tests/workspace_ui.py
 .venv/bin/python tests/tiktok_sync.py
 .venv/bin/python tests/controlled_actions.py

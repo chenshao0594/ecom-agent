@@ -21,6 +21,8 @@ import static org.mockito.Mockito.*;
 class SellerLoginTest {
     @Autowired Store s;
     @Autowired SellerLogin login;
+    @Autowired TenantService tenants;
+    @Autowired OAuth2TokenService tokens;
     @Autowired PlatformSync sync;
     @MockitoBean TikTokShop api;
     final String tenant=id(), session=digest(id());
@@ -30,7 +32,11 @@ class SellerLoginTest {
 
     @BeforeEach void setup() {
         s.db.update("insert into workspace(id,name,concurrency) values(?,?,1)",tenant,tenant);
-        s.db.update("insert into account values(?,'unusable',false)",tenant);
+        tenants.save(tenant,tenant,null,true);
+        long org=tenants.idFor(tenant);
+        tenants.createUser(org,tenant,"unusable",false);
+        long user=s.db.queryForObject("select id from system_users where tenant_id=? and username=?",Long.class,org,tenant);
+        s.scoped(tenant,()->tokens.createAccessToken(new LoginUser(user,org,tenant,tenant,"ADMIN",1,session)));
         s.db.update("insert into membership(tenant,login,role) values(?,?,'ADMIN')",tenant,tenant);
         s.db.update("insert into shop(tenant,id,name,market,source_key,time_zone) values(?,'us','店铺','US','','UTC')",tenant);
         when(api.modes(tenant,"us")).thenReturn(List.of("DEMO"));
@@ -61,6 +67,16 @@ class SellerLoginTest {
         assertThatThrownBy(()->action("return")).hasMessageContaining("当前阶段");
         login.desktop(ref,"ready");
         action("return");
+    }
+    @Test void expiredLoginCannotKeepControllingDesktop() {
+        open();
+        action("takeover");
+        var ticket=(String)action("ticket").get("ticket");
+        login.ticket(ref,ticket,session,true);
+        s.db.update("update system_oauth2_session set refresh_expires_time=current_timestamp(6) where session_hash=?",session);
+        assertThatThrownBy(()->login.ticket(ref,ticket,session,false)).hasMessageContaining("桌面已失效");
+        login.reap();
+        assertThat(status()).isEqualTo("STOPPED");
     }
     @Test void ticketBindsOwnerSessionRunStageAndSingleUse() {
         open();

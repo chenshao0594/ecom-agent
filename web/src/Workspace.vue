@@ -23,16 +23,18 @@ import TaskDetail from './TaskDetail.vue'
 import Business from './Business.vue'
 import DailyBrief from './DailyBrief.vue'
 import { actionNames, actionStates } from './actions'
+import { downloadFile } from './auth'
 import logo from './assets/logo.svg'
 import plane from './assets/plane.svg'
 const props = defineProps<{
   org: Workspace
-  orgs: Workspace[]
+  menus: string[]
+  canSwitch: boolean
   login: string
   page: string
   itemId: string
 }>()
-defineEmits<{ logout: [] }>()
+defineEmits<{ logout: []; switchTenant: [] }>()
 const data = ref<Overview>(),
   error = ref(''),
   base = wsPath(props.org.id)
@@ -47,15 +49,15 @@ const nav = [
   { id: 'actions', title: '操作审批', icon: ClipboardList, enabled: caps.includes('execution') },
   { id: 'materials', title: '企业资料', icon: Files, enabled: caps.length > 0 },
   { id: 'settings', title: '企业设置', icon: Settings2, enabled: true },
-].filter((n) => n.enabled)
+].filter((n) => n.enabled && props.menus.includes(n.id))
 const section = computed(() => nav.find((n) => n.id === props.page))
 const shopId = ref('')
 const shop = computed(() => data.value?.shops.find((s) => s.id === shopId.value) || data.value?.shops[0])
 function go(page: string, id = '') {
   location.hash = '/' + props.org.id + '/' + page + (id ? '/' + id : '')
 }
-function switchOrg(e: Event) {
-  location.hash = '/' + (e.target as HTMLSelectElement).value + '/home'
+function download(event: MouseEvent) {
+  void downloadFile(event).catch((e) => (error.value = e.message))
 }
 async function refresh() {
   try {
@@ -104,19 +106,25 @@ const metrics = computed(() => [
 ])
 </script>
 <template>
-  <div class="shell">
+  <div class="shell" @click.capture="download">
     <aside class="sidebar">
       <div class="brand">
         <img :src="logo" alt="" />
         Ecom Agent
       </div>
-      <label class="org-switch">
+      <div class="org-switch">
         <span class="org-icon"><Building2 :size="17" /></span>
-        <select aria-label="当前企业" :value="org.id" @change="switchOrg">
-          <option v-for="o in orgs" :key="o.id" :value="o.id">{{ o.name }}</option>
-        </select>
-        <ChevronDown :size="14" />
-      </label>
+        <span class="company-name">{{ org.name }}</span>
+        <button
+          v-if="canSwitch"
+          class="icon"
+          aria-label="切换企业"
+          title="切换企业并重新登录"
+          @click="$emit('switchTenant')"
+        >
+          <ChevronDown :size="16" />
+        </button>
+      </div>
       <nav>
         <a
           v-for="n in nav"
@@ -316,3 +324,11 @@ const metrics = computed(() => [
     </div>
   </div>
 </template>
+<style scoped>
+.company-name {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+</style>

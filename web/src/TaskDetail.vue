@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ChevronLeft, CircleCheck, Monitor, Pause, Play, Square, ScrollText } from 'lucide-vue-next'
 import { api, states, time, type Detail, type Material } from './api'
+import { authenticated } from './auth'
 import Candidate from './Candidate.vue'
 const p = defineProps<{ base: string; id: string; canWrite: boolean; login: string; materials: Material[] }>()
 const emit = defineEmits<{ changed: []; go: [page: string, id?: string] }>()
@@ -16,8 +17,8 @@ const task = ref<Detail>(),
 const path = p.base + '/tasks/' + p.id
 const usePage = ref(false)
 const terminal = computed(() => ['DELIVERED', 'FAILED', 'CANCELLED'].includes(task.value?.status || ''))
-let stream: EventSource | undefined,
-  socket: WebSocket | undefined,
+const stream = new AbortController()
+let socket: WebSocket | undefined,
   alive = true,
   version = 0
 function closeLive() {
@@ -42,7 +43,7 @@ async function load() {
     }
     if (task.value?.status !== t.status) closeLive()
     task.value = t
-    if (terminal.value) stream?.close()
+    if (terminal.value) stream.abort()
   } catch (e) {
     if (alive) error.value = (e as Error).message
   }
@@ -50,15 +51,37 @@ async function load() {
 onMounted(async () => {
   await load()
   if (!alive || !task.value || terminal.value) return
-  stream = new EventSource(path + '/events?after=' + (task.value.events.at(-1)?.seq || 0))
-  stream.onmessage = () => {
-    void load()
-    emit('changed')
+  while (alive && !terminal.value && !stream.signal.aborted) {
+    try {
+      const response = await authenticated(path + '/events?after=' + (task.value.events.at(-1)?.seq || 0), {
+        signal: stream.signal,
+      })
+      if (!response.ok || !response.body) {
+        await load()
+        break
+      }
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+      let buffer = ''
+      while (alive) {
+        const part = await reader.read()
+        if (part.done) break
+        buffer += part.value
+        const lines = buffer.split('\n')
+        buffer = lines.pop() || ''
+        if (lines.some((line) => line.startsWith('data:'))) {
+          await load()
+          emit('changed')
+        }
+      }
+    } catch {
+      if (stream.signal.aborted || !alive) break
+    }
+    if (alive && !stream.signal.aborted) await new Promise((done) => setTimeout(done, 1200))
   }
 })
 onUnmounted(() => {
   alive = false
-  stream?.close()
+  stream.abort()
   closeLive()
 })
 async function action(name: string) {

@@ -1,7 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { ArrowRight, Building2, LockKeyhole } from 'lucide-vue-next'
-import { api, session, type Session } from './api'
+import type { Session } from './api'
+import {
+  hasSession,
+  loginApi,
+  logoutApi,
+  lookup,
+  monitorSession,
+  normalizeTenantLoginName,
+  platformEntry,
+  system,
+  type TenantInfo,
+} from './auth'
 import WorkspaceView from './Workspace.vue'
 import Platform from './Platform.vue'
 import logo from './assets/logo.svg'
@@ -13,67 +24,138 @@ const state = ref<Session>(),
   error = ref(''),
   busy = ref(false)
 const route = ref(location.hash.slice(1).split('/').filter(Boolean))
-const org = computed(
-  () => state.value?.workspaces?.find((w) => w.id === route.value[0]) ?? state.value?.workspaces?.[0],
-)
-const platformEntry = location.pathname.startsWith('/platform')
+const org = computed(() => state.value?.workspace)
+const loginName = ref(''),
+  domainTenant = ref<TenantInfo | null>(null),
+  resolved = ref<TenantInfo | null>(null)
+const initializing = ref(true)
+const LoginCaptcha = defineAsyncComponent(() => import('./LoginCaptcha.vue'))
+const challenge = ref('')
+let captchaEnable = false
+let platformId = 0
+const stop = monitorSession()
+
 function current() {
   route.value = location.hash.slice(1).split('/').filter(Boolean)
 }
+async function resolveTenantContext(forceInput = false) {
+  const entry = await lookup<{ platformId: number; demoTenant: string; captchaEnable: boolean }>('entry')
+  platformId = entry.platformId
+  captchaEnable = entry.captchaEnable
+  if (platformEntry) return
+  resolved.value = null
+  domainTenant.value = null
+  loginName.value = ''
+  const website = await lookup<TenantInfo | null>(
+    'get-by-website?website=' + encodeURIComponent(location.hostname),
+  )
+  if (website) {
+    resolved.value = domainTenant.value = website
+    loginName.value = website.loginName
+    return
+  }
+  if (forceInput) return
+  const last = localStorage.getItem('lastTenantId')
+  if (last && /^[0-9]+$/.test(last)) {
+    resolved.value = await lookup<TenantInfo | null>('get-simple-info?id=' + last)
+    if (!resolved.value) localStorage.removeItem('lastTenantId')
+  }
+  loginName.value = resolved.value?.loginName || entry.demoTenant
+}
 async function load() {
+  const data = await system<Session>('/auth/get-permission-info')
+  if (
+    platformEntry !== data.roles.includes('PLATFORM') ||
+    (domainTenant.value && data.user.tenantId !== domainTenant.value.id)
+  )
+    throw new Error('当前登录与企业入口不一致，请重新登录')
+  state.value = data
+  if (data.workspace && route.value[0] !== data.workspace.id)
+    location.hash = '/' + data.workspace.id + '/home'
+}
+async function initialize() {
   try {
-    state.value = await session()
+    await resolveTenantContext()
+    if (hasSession()) await load()
   } catch (e) {
+    if (hasSession()) await logoutApi().catch(() => {})
     error.value = (e as Error).message
+  } finally {
+    initializing.value = false
   }
 }
 async function signIn() {
   busy.value = true
   error.value = ''
   try {
-    await session()
-    await api(
-      '/api/login',
-      'POST',
-      new URLSearchParams({
-        username: login.value,
-        password: password.value,
-        entry: platformEntry ? 'platform' : 'workspace',
-      }),
-    )
-    password.value = ''
-    await load()
+    let id = platformId
+    if (!platformEntry) {
+      const shortName = normalizeTenantLoginName(loginName.value)
+      const tenant =
+        domainTenant.value ||
+        (await lookup<TenantInfo>('get-by-login-name?loginName=' + encodeURIComponent(shortName)))
+      id = tenant.id
+      resolved.value = tenant
+    }
+    if (captchaEnable) {
+      challenge.value = String(id)
+      return
+    }
+    await authenticate(String(id))
   } catch (e) {
     error.value = (e as Error).message
   } finally {
     busy.value = false
   }
 }
-async function signOut() {
+async function authenticate(id: string, verification?: string) {
+  busy.value = true
+  challenge.value = ''
   try {
-    await api('/api/logout', 'POST')
-    location.hash = ''
+    await loginApi(id, login.value, password.value, verification)
+    password.value = ''
     await load()
   } catch (e) {
+    if (hasSession()) await logoutApi().catch(() => {})
     error.value = (e as Error).message
+  } finally {
+    busy.value = false
   }
 }
-function expired() {
+async function signOut(switching = false) {
   state.value = undefined
-  void load()
+  login.value = password.value = error.value = ''
+  location.hash = ''
+  initializing.value = true
+  try {
+    await logoutApi()
+    if (switching) localStorage.removeItem('lastTenantId')
+    await resolveTenantContext(switching)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    initializing.value = false
+  }
+}
+function expired(event: Event) {
+  state.value = undefined
+  password.value = ''
+  error.value = (event as CustomEvent<string>).detail
 }
 onMounted(() => {
-  void load()
   window.addEventListener('hashchange', current)
   window.addEventListener('session-expired', expired)
+  void initialize()
 })
 onUnmounted(() => {
+  stop()
   window.removeEventListener('hashchange', current)
   window.removeEventListener('session-expired', expired)
 })
 </script>
 <template>
-  <main v-if="!state?.login" class="login-page">
+  <main v-if="initializing" class="center">正在确认企业和登录状态…</main>
+  <main v-else-if="!state" class="login-page">
     <section class="login-art">
       <div class="brand">
         <img :src="logo" alt="" />
@@ -88,6 +170,18 @@ onUnmounted(() => {
     <form class="login-form" @submit.prevent="signIn">
       <div class="big-icon"><Building2 :size="28" /></div>
       <h2>{{ platformEntry ? '登录平台管理端' : '登录企业工作台' }}</h2>
+      <label v-if="!platformEntry">
+        企业简称
+        <input
+          v-model.trim="loginName"
+          :readonly="!!domainTenant"
+          autocomplete="organization"
+          placeholder="请输入企业登录简称"
+          required
+          @input="resolved = null"
+        />
+      </label>
+      <small v-if="resolved">{{ resolved.name }}{{ domainTenant ? ' · 已按域名识别' : '' }}</small>
       <label>
         账号
         <input v-model.trim="login" autocomplete="username" required autofocus />
@@ -106,21 +200,24 @@ onUnmounted(() => {
         {{ platformEntry ? '企业工作台入口' : '平台管理入口' }}
       </a>
     </form>
+    <LoginCaptcha
+      v-if="challenge"
+      :tenant-id="challenge"
+      @success="authenticate(challenge, $event)"
+      @cancel="challenge = ''"
+    />
   </main>
-  <Platform v-else-if="state.platform" @logout="signOut" />
+  <Platform v-else-if="platformEntry" @logout="signOut()" />
   <WorkspaceView
-    v-else-if="org && !platformEntry"
+    v-else-if="org"
     :key="org.id"
     :org="org"
-    :orgs="state.workspaces!"
-    :login="state.login"
+    :menus="state.menus.map((m) => m.path)"
+    :login="state.user.username"
     :page="route[0] === org.id ? route[1] || 'home' : 'home'"
     :item-id="route[2] || ''"
-    @logout="signOut"
+    :can-switch="!domainTenant"
+    @logout="signOut()"
+    @switch-tenant="signOut(true)"
   />
-  <main v-else class="center">
-    <h1>{{ platformEntry ? '当前账号没有平台管理权限' : '当前账号没有可用企业' }}</h1>
-    <a v-if="platformEntry" href="/">进入企业工作台</a>
-    <button @click="signOut">退出登录</button>
-  </main>
 </template>

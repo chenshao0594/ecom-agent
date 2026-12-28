@@ -1,7 +1,5 @@
 package cn.ecom.pilot;
 
-import jakarta.servlet.http.HttpSessionEvent;
-import jakarta.servlet.http.HttpSessionListener;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -14,7 +12,7 @@ import static cn.ecom.pilot.TikTokShop.digest;
 
 /** A human-only login is a separate, non-resumable job. Never attach the research agent. */
 @Component
-class SellerLogin implements HttpSessionListener {
+class SellerLogin {
     private final Store s;
     private final TikTokShop api;
     private final SellerOAuth oauth;
@@ -76,6 +74,7 @@ class SellerLogin implements HttpSessionListener {
         return Boolean.TRUE.equals(job.get("active")) && Boolean.TRUE.equals(job.get("enabled"))
                 && job.get("market").equals(job.get("current_market"))
                 && ((Timestamp)job.get("deadline")).after(after(0)) && ((Timestamp)job.get("heartbeat")).after(after(0))
+                && s.sessionAlive(s.tenant(),(String)job.get("actor"),(String)job.get("session_hash"))
                 && admin((String)job.get("actor")) && s.entitled(s.tenant(),"diagnosis") && s.entitled(s.tenant(),"browser");
     }
     private void change(Map<String,Object> job,String state,String message,boolean terminal) {
@@ -182,6 +181,7 @@ class SellerLogin implements HttpSessionListener {
             boolean view=t.get("permission").equals("VIEW");
             if (connect==Boolean.TRUE.equals(t.get("consumed")) || (connect && !((Timestamp)t.get("expires_at")).after(after(0)))
                     || !job.get("state").equals(view?"WAITING":"MANUAL")
+                    || (view && !s.sessionAlive(r.tenant,(String)t.get("actor"),session))
                     || !s.hasShop((String)t.get("actor"),(String)job.get("shop_id"))
                     || (!view && (!session.equals(job.get("session_hash")) || !job.get("actor").equals(t.get("actor")))))
                 throw conflict("桌面票据不可用");
@@ -231,8 +231,7 @@ class SellerLogin implements HttpSessionListener {
             desktop(r,"blocked");
         }
     }
-    @Override public void sessionDestroyed(HttpSessionEvent event) {
-        String hash=digest(event.getSession().getId());
+    void revoke(String hash) {
         s.db.update("update seller_desktop_ticket set ticket_hash='' where session_hash=?",hash);
         for (var row:s.db.queryForList("select tenant,id from seller_login where active and session_hash=?",hash))
             expire((String)row.get("tenant"),(String)row.get("id"),true);

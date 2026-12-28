@@ -6,13 +6,11 @@ import jakarta.servlet.http.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.*;
 import org.springframework.core.annotation.Order;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.core.userdetails.*;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
@@ -25,17 +23,6 @@ import java.util.List;
 @Configuration
 class Security {
     @Bean BCryptPasswordEncoder passwords() { return new BCryptPasswordEncoder(); }
-    static final java.util.Set<String> DEMO_USERS=java.util.Set.of("voyage","forest","voyage-reader","forest-reader","operator","platform");
-    @Bean UserDetailsService users(JdbcTemplate db, BCryptPasswordEncoder encoder,@Value("${ecom.demo-password}") String demo,
-                                   @Value("${PLATFORM_PASSWORD:}") String platformPassword) {
-        String demoHash=demo.isBlank()?null:encoder.encode(demo);
-        return name -> db.query("select * from account where login=?", (rs,i) -> {
-                    String login=rs.getString("login");
-                    boolean useDemo=demoHash!=null && DEMO_USERS.contains(login) && (!login.equals("platform") || platformPassword.isBlank());
-                    return User.withUsername(login).password(useDemo?demoHash:rs.getString("password_hash"))
-                            .roles(rs.getBoolean("platform_admin") ? "PLATFORM" : "MEMBER").build();
-                },name).stream().findFirst().orElseThrow(() -> new UsernameNotFoundException("账号不存在"));
-    }
     @Bean @Order(1)
     SecurityFilterChain internal(HttpSecurity http, @Value("${ecom.agent-key}") String agent,
                                 @Value("${ecom.computer-key}") String computer) throws Exception {
@@ -61,25 +48,22 @@ class Security {
     private static boolean same(String a, String b) {
         return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8),b.getBytes(StandardCharsets.UTF_8));
     }
-    @Bean SecurityFilterChain publicApi(HttpSecurity http,@Value("${ecom.demo-password}") String demo) throws Exception {
-        if (!demo.isBlank()) http.addFilterBefore(new OncePerRequestFilter() {
-            protected boolean shouldNotFilter(HttpServletRequest r) {
-                return !r.getServletPath().equals("/api/login") || !"POST".equals(r.getMethod()) || !"admin".equals(r.getParameter("username"));
-            }
-            protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain) throws IOException,ServletException {
-                String identity="platform".equals(req.getParameter("entry"))?"platform":"voyage";
-                chain.doFilter(new HttpServletRequestWrapper(req) {
-                    @Override public String getParameter(String key) { return key.equals("username")?identity:super.getParameter(key); }
-                },res);
-            }
-        },UsernamePasswordAuthenticationFilter.class);
-        return http.authorizeHttpRequests(a -> a.requestMatchers("/api/session","/api/health","/error").permitAll()
-                .requestMatchers("/api/platform/**").hasRole("PLATFORM").requestMatchers("/api/**").authenticated()
-                .anyRequest().permitAll())
-            .exceptionHandling(e -> e.authenticationEntryPoint((r,s,x) -> s.sendError(401)))
-            .formLogin(f -> f.loginProcessingUrl("/api/login").successHandler((r,s,a) -> s.setStatus(204))
-                    .failureHandler((r,s,e) -> s.sendError(401)).permitAll())
-            .logout(l -> l.logoutUrl("/api/logout").logoutSuccessHandler((r,s,a) -> s.setStatus(204)))
-            .requestCache(c -> c.disable()).build();
+    @Bean SecurityFilterChain publicApi(HttpSecurity http,OAuth2TokenService tokens,TenantService tenants) throws Exception {
+        return http.csrf(csrf->csrf.disable()).logout(logout->logout.disable()).formLogin(form->form.disable())
+            .sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .addFilterBefore(new TenantContextWebFilter(),UsernamePasswordAuthenticationFilter.class)
+            .addFilterAfter(new TokenAuthenticationFilter(tokens),TenantContextWebFilter.class)
+            .addFilterAfter(new TenantSecurityWebFilter(tenants),TokenAuthenticationFilter.class)
+            .authorizeHttpRequests(a->a.dispatcherTypeMatchers(jakarta.servlet.DispatcherType.ASYNC).permitAll()
+                .requestMatchers("/api/health","/error","/admin-api/system/tenant/entry","/admin-api/system/tenant/get-by-website",
+                        "/admin-api/system/tenant/get-simple-info","/admin-api/system/tenant/get-by-login-name",
+                        "/admin-api/system/captcha/get","/admin-api/system/captcha/check",
+                        "/admin-api/system/auth/login","/admin-api/system/auth/refresh-token").permitAll()
+                .requestMatchers("/api/platform/**").hasRole("PLATFORM")
+                .requestMatchers("/api/w/**").hasRole("MEMBER")
+                .requestMatchers("/admin-api/**","/api/**").authenticated().anyRequest().denyAll())
+            .exceptionHandling(e->e.authenticationEntryPoint((r,s,x)->AuthResult.error(s,401,"账号未登录或登录已过期"))
+                    .accessDeniedHandler((r,s,x)->AuthResult.error(s,403,"没有该操作权限")))
+            .requestCache(c->c.disable()).build();
     }
 }

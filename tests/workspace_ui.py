@@ -8,7 +8,9 @@ from playwright.sync_api import sync_playwright, expect
 from pilot import BASE, PASSWORD, ROOT, User, provision, setting
 
 
-def sign_in(page, account, password):
+def sign_in(page, account, password, tenant=None):
+    if "/platform" not in page.url:
+        page.get_by_label("企业简称", exact=True).fill(tenant or ("voyage" if account == "admin" else account))
     page.get_by_label("账号", exact=True).fill(account)
     page.get_by_label("密码", exact=True).fill(password)
     page.get_by_role("button", name="登录", exact=True).click()

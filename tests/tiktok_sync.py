@@ -120,12 +120,12 @@ def verify_browser(tenant, user, path, original):
 
 def main():
     workspace = User("admin", "admin0594")
-    session = workspace.call("GET", "/api/session")
-    assert session["login"] == "voyage" and not session["platform"]
+    session = workspace.system("GET", "/auth/get-permission-info")
+    assert session["user"]["username"] == "voyage" and session["workspace"]["id"] == "voyage"
     workspace.call("GET", "/api/platform/workspaces", status=403)
     platform = User("admin", "admin0594", "platform")
-    session = platform.call("GET", "/api/session")
-    assert session["platform"] and not session["workspaces"]
+    session = platform.system("GET", "/auth/get-permission-info")
+    assert session["roles"] == ["PLATFORM"] and "workspace" not in session
     platform.call("GET", "/api/w/voyage/overview", status=403)
     tenant, user, path, report = verify_api(platform)
     workspace.call("GET", f"{user.base}{path}/reports/{report}", status=403)

@@ -243,7 +243,7 @@ async def worker(app, research):
 async def connect(ws: WebSocket):
     host = ws.headers.get("host", "")
     origin = ws.headers.get("origin", "")
-    sid = ws.cookies.get("JSESSIONID")
+    sid = ws.cookies.get("ECOM_DESKTOP")
     secure = origin == "https://" + host
     if not sid or not (secure or (origin == "http://" + host and urlsplit(origin).hostname in ("localhost", "127.0.0.1", "::1"))):
         await ws.close(code=1008)

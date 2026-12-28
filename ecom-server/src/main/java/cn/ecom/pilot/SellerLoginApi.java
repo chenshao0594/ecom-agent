@@ -1,6 +1,6 @@
 package cn.ecom.pilot;
 
-import jakarta.servlet.http.HttpSession;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.web.bind.annotation.*;
@@ -9,7 +9,6 @@ import java.security.Principal;
 import java.util.*;
 import java.util.function.Supplier;
 
-import static cn.ecom.pilot.TikTokShop.digest;
 
 @RestController
 class SellerLoginApi {
@@ -30,19 +29,19 @@ class SellerLoginApi {
         });
     }
     @GetMapping(PUBLIC)
-    Object status(@PathVariable String tenant,@PathVariable String shop,Principal user,HttpSession session) {
-        return scoped(tenant,shop,user,false,()->login.status(shop,user.getName(),digest(session.getId())));
+    Object status(@PathVariable String tenant,@PathVariable String shop,Principal user,@AuthenticationPrincipal LoginUser session) {
+        return scoped(tenant,shop,user,false,()->login.status(shop,user.getName(),session.sessionHash()));
     }
     @PostMapping(PUBLIC)
-    Object start(@PathVariable String tenant,@PathVariable String shop,Principal user,HttpSession session,@Valid @RequestBody Start body) {
-        return scoped(tenant,shop,user,true,()->login.start(shop,user.getName(),digest(session.getId()),body.mode,body.requestId.toString()));
+    Object start(@PathVariable String tenant,@PathVariable String shop,Principal user,@AuthenticationPrincipal LoginUser session,@Valid @RequestBody Start body) {
+        return scoped(tenant,shop,user,true,()->login.start(shop,user.getName(),session.sessionHash(),body.mode,body.requestId.toString()));
     }
     @PostMapping(PUBLIC+"/{id}/{command:ticket|takeover|pause|resume|return|stop}")
     Object action(@PathVariable String tenant,@PathVariable String shop,@PathVariable String id,@PathVariable String command,
-                  Principal user,HttpSession session) {
+                  Principal user,@AuthenticationPrincipal LoginUser session) {
         return scoped(tenant,shop,user,!command.equals("ticket"),()->{
             if (command.equals("ticket")) s.lockWorkspace(tenant);
-            return login.action(shop,user.getName(),digest(session.getId()),id,command);
+            return login.action(shop,user.getName(),session.sessionHash(),id,command);
         });
     }
     @PostMapping(INTERNAL+"/claim")

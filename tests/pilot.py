@@ -25,15 +25,25 @@ def setting(key):
 
 
 class User:
-    def __init__(self, name, password, entry="workspace"):
-        self.client = httpx.Client(base_url=BASE, timeout=12, trust_env=False)
-        self.csrf = self.client.get("/api/session").json()["csrf"]
-        self.call("POST", "/api/login", data={"username": name, "password": password, "entry": entry})
-        self.csrf = self.client.get("/api/session").json()["csrf"]
+    def __init__(self, name, password, entry="workspace", tenant=None, client_type=2):
+        self.client = httpx.Client(base_url=BASE, timeout=12, trust_env=False, headers={"client-type": str(client_type)})
+        if entry == "platform" or (name == "platform" and not tenant):
+            self.tenant_id = self.system("GET", "/tenant/entry")["platformId"]
+        else:
+            target = tenant or ("voyage" if name == "admin" else name)
+            self.tenant_id = self.system("GET", "/tenant/get-by-login-name", params={"loginName": target})["id"]
+        self.client.headers["tenant-id"] = str(self.tenant_id)
+        auth = self.system("POST", "/auth/login", json={"username": name, "password": password})
+        self.client.headers["Authorization"] = "Bearer " + auth["accessToken"]
         self.base = ""
 
+    def system(self, method, path, **kwargs):
+        result = self.call(method, "/admin-api/system" + path, **kwargs)
+        assert result["code"] == 0, (path, result["code"], result["msg"])
+        return result["data"]
+
     def call(self, method, path, status=200, **kwargs):
-        response = self.client.request(method, path, headers={"X-CSRF-TOKEN": self.csrf}, **kwargs)
+        response = self.client.request(method, path, **kwargs)
         ok = response.is_success if status == 200 else response.status_code == status
         assert ok, (method, path, response.status_code, response.text[:320])
         if response.is_success and "application/json" in response.headers.get("content-type", ""):
@@ -140,7 +150,7 @@ def main():
 
     reader = "reader-" + SUFFIX
     b.api("POST", "/members", json={"login": reader,"password": PASSWORD,"role":"VIEWER"})
-    ro = User(reader, PASSWORD)
+    ro = User(reader, PASSWORD, tenant=bid)
     ro.base = b.base
     task = b.task(quoteId=bq, usePage=True, manualReview=True)
     path = "/tasks/" + task["id"]
@@ -204,7 +214,7 @@ def main():
     a.api("POST", "/shops", json={"id":"uk", "name":"英国站", "market":"GB", "timeZone":"Europe/London"})
     limited = "scoped-" + SUFFIX
     a.api("POST", "/members", json={"login":limited, "password":PASSWORD, "role":"OPERATOR", "shopIds":["uk"]})
-    scoped = User(limited, PASSWORD)
+    scoped = User(limited, PASSWORD, tenant=aid)
     scoped.base = a.base
     hidden = scoped.api("GET", "/overview")
     assert [sh["id"] for sh in hidden["shops"]]==["uk"] and not hidden["tasks"] and not hidden["materials"]
@@ -288,7 +298,7 @@ def main():
     a.api("GET","/materials/"+aq+"/file",status=403)
     assert a.api("GET",diag)[0]["profit"]==revised_profit
     platform.call("PUT","/api/platform/workspaces/"+aid,json=subscription(aid,expiresAt="2020-01-01T00:00:00Z"))
-    a.api("GET","/overview",status=403)
+    a.api("GET","/overview",status=401)  # Expiry revokes the tenant's token pair.
     audit=platform.call("GET","/api/platform/audit")
     assert any(row["tenant"]==bid and row["actor"]==aid for row in audit)
     assert any(row["tenant"]==aid and row["reason"]=="更新企业订阅与额度" for row in audit)

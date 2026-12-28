@@ -28,7 +28,7 @@ def approve(user, path, status=200):
 def invite(user, name, role):
     login = name + "-" + SUFFIX
     user.api("POST", "/members", json={"login": login, "password": PASSWORD, "role": role, "shopIds": ["us"]})
-    result = User(login, PASSWORD)
+    result = User(login, PASSWORD, tenant=user.base.split('/')[-1])
     result.base = user.base
     return result
 

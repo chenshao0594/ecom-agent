@@ -33,7 +33,7 @@ def wait(user, state):
 
 async def authorize_socket(actor, ticket, accepted):
     uri = BASE.replace("http://", "ws://").replace("https://", "wss://") + "/desktop"
-    headers = {"Cookie": "JSESSIONID=" + actor.client.cookies["JSESSIONID"]}
+    headers = {"Cookie": "ECOM_DESKTOP=" + actor.client.cookies["ECOM_DESKTOP"]}
     ws = await websockets.connect(uri, origin=BASE, additional_headers=headers, proxy=None, open_timeout=8)
     await ws.send(json.dumps({k: ticket[k] for k in ("tenant", "id", "run", "ticket")}))
     try:
@@ -47,8 +47,7 @@ async def authorize_socket(actor, ticket, accepted):
 
 async def permissions(owner, tenant):
     viewer = invite(owner, "desk-reader", "VIEWER")
-    other = User(tenant, PASSWORD)
-    other.base = owner.base
+    other = invite(owner, "desk-admin", "ADMIN")
     form = {"requestId": str(uuid4()), "mode": "DEMO"}
     viewer.api("POST", PATH, json=form, status=403)
     result = owner.api("POST", PATH, json=form)
@@ -77,7 +76,7 @@ async def permissions(owner, tenant):
     owner.api("POST", entry + "/resume")
     await authorize_socket(owner, control, False)
     resumed = await authorize_socket(owner, owner.api("POST", entry + "/ticket"), True)
-    owner.call("POST", "/api/logout")
+    owner.system("POST", "/auth/logout")
     await asyncio.wait_for(resumed.wait_closed(), 7)
     wait(other, "STOPPED")
     other.api("POST", PATH, json={"requestId": str(uuid4()), "mode": "DEMO"})
@@ -149,6 +148,7 @@ def exercise_ui(user, tenant):
         page.get_by_role("button", name="立即同步", exact=True).click()
         expect(page.get_by_text("已完成", exact=False).first).to_be_visible(timeout=30000)
         assert not errors, errors
+        page.context.close()
         browser.close()
         print("通过 noVNC 实际完成只读查看、独占接管、验证码错误重试、断线重连、交还核验与同步")
 

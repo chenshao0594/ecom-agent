@@ -16,7 +16,8 @@ import static cn.ecom.pilot.Store.*;
 class Tenancy {
     record Plan(@NotBlank @Size(max=60) String name,boolean active,@NotNull Set<String> capabilities) {}
     record Subscription(@NotBlank @Size(max=80) String name,@NotBlank String packageId,boolean active,Instant expiresAt,
-                        @Min(1) @Max(10000) int memberLimit,@Min(0) @Max(1000000) int quota,@Min(1) @Max(100) int concurrency) {}
+                        @Min(1) @Max(10000) int memberLimit,@Min(0) @Max(1000000) int quota,@Min(1) @Max(100) int concurrency,
+                        @Size(max=64) String loginName,@Size(max=253) String website) {}
     record Member(@Pattern(regexp="[a-zA-Z0-9_-]{2,40}") @NotNull String login,@Size(max=70) String password,
                   @Pattern(regexp="ADMIN|OPERATOR|VIEWER") @NotNull String role,@Size(max=1000) Set<@NotBlank String> shopIds) {}
     record Provision(@Pattern(regexp="[a-z0-9_-]{2,40}") @NotNull String id,@Valid @NotNull Subscription subscription,
@@ -24,21 +25,28 @@ class Tenancy {
     private final Store s;
     private final BCryptPasswordEncoder encoder;
     private final String source;
+    private final TenantService tenants;
+    private final OAuth2TokenService tokens;
     private final SellerLogin sellerLogin;
-    Tenancy(Store s,BCryptPasswordEncoder encoder,@Value("${ecom.page-key}") String source,SellerLogin sellerLogin) {
+    Tenancy(Store s,BCryptPasswordEncoder encoder,@Value("${ecom.page-key}") String source,SellerLogin sellerLogin,TenantService tenants,OAuth2TokenService tokens) {
+        this.tenants=tenants; this.tokens=tokens;
         this.sellerLogin=sellerLogin;
         this.s=s; this.encoder=encoder; this.source=source;
     }
     @Bean ApplicationRunner bootstrap(@Value("${PLATFORM_PASSWORD:}") String password) {
         return args -> {
-            if (!password.isEmpty()) {
-                if (password.length()<12) throw new IllegalArgumentException("平台初始密码至少需要 12 位");
-                s.insertOnce("insert into account values ('platform',?,true)",encoder.encode(password));
+            if (!password.isBlank()) {
+                if (password.length()<12 || password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72)
+                    throw new IllegalArgumentException("平台初始密码至少 12 位，最多 72 个 UTF-8 字节");
+                tenants.createUser(TenantService.PLATFORM,"platform",encoder.encode(password),true);
             }
         };
     }
     @GetMapping("/api/platform/workspaces") Object workspaces() {
-        return s.db.queryForList("select id,name,active,available,package_id,package_name,expires_at,member_limit,quota,concurrency from workspace_access order by name");
+        return s.db.queryForList("""
+            select w.id,w.name,w.active,w.available,w.package_id,w.package_name,w.expires_at,w.member_limit,w.quota,w.concurrency,
+                   t.id as tenant_id,t.login_name,t.website from workspace_access w join system_tenant t on t.workspace_id=w.id order by w.name
+            """);
     }
     @GetMapping("/api/platform/usage") Object usage() {
         return s.db.queryForList("""
@@ -82,6 +90,10 @@ class Tenancy {
                 s.db.update("""
                     update seller_login set state='STOPPED',active=null,finished_at=current_timestamp(6),message='套餐权限已撤回'
                     where active and tenant in (select id from workspace where package_id=?)""",id);
+            if (!plan.active)
+                s.db.queryForList("""
+                    select t.id from system_tenant t join workspace w on t.workspace_id=w.id where w.package_id=?
+                    """,Long.class,id).forEach(tokens::revokeTenant);
             s.record("",user.getName(),"packages/"+id,"更新套餐与能力范围"); return null;
         });
     }
@@ -91,9 +103,10 @@ class Tenancy {
             if (s.insertOnce("insert into workspace(id,name) values (?,?)",form.id,form.subscription.name)==0)
                 throw conflict("企业编号或名称已存在");
             subscribe(form.id,form.subscription);
+            tenants.save(form.id,form.subscription.loginName,form.subscription.website,true);
             s.db.update("insert into shop(tenant,id,name,market,source_key,enabled) values (?,?,?,?,?,true)",
                     form.id,"us","美国站 · 商家资料","US",source);
-            addMember(form.id,form.admin);
+            TenantUtils.execute(tenants.idFor(form.id),form.id,()->{ addMember(form.id,form.admin); return null; });
             s.record(form.id,user.getName(),form.id,"开通企业并创建管理员成员关系");
             return null;
         });
@@ -102,7 +115,10 @@ class Tenancy {
         s.scoped(id,() -> {
             s.lockWorkspace(id);
             subscribe(id,data);
+            tenants.save(id,data.loginName,data.website,false);
             sellerLogin.reconcile();
+            if (!Boolean.TRUE.equals(s.db.queryForObject("select available from workspace_access where id=?",Boolean.class,id)))
+                tokens.revokeTenant(tenants.idFor(id));
             s.record(id,user.getName(),id,"更新企业订阅与额度");
             return null;
         });
@@ -170,13 +186,9 @@ class Tenancy {
     }
     private void addMember(String tenant,Member member) {
         checkSeat(tenant);
-        if (s.db.queryForList("select login from account where login=?",String.class,member.login).isEmpty()) {
-            if (member.password==null || member.password.length()<10) throw bad("新账号需要至少 10 位初始密码");
-            if (s.insertOnce("insert into account values (?,?,false)",member.login,encoder.encode(member.password))==0)
-                throw conflict("账号已由另一请求创建，请重新确认成员");
-        }
-        if (Boolean.TRUE.equals(s.one("select platform_admin from account where login=?",member.login).get("platform_admin")))
-            throw bad("平台账号不能兼任商家成员");
+        if (member.password==null || member.password.isBlank() || member.password.length()<10 || member.password.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72)
+            throw bad("新账号需要至少 10 位初始密码，最多 72 个 UTF-8 字节");
+        tenants.createUser(tenants.idFor(tenant),member.login,encoder.encode(member.password),false);
         if (s.insertOnce("insert into membership(tenant,login,role) values (?,?,?)",tenant,member.login,member.role)==0)
             throw conflict("账号已是该企业成员");
         for (String shop:member.shopIds==null?Set.of("us"):member.shopIds) {

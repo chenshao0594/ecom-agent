@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import AccountSecurity from './AccountSecurity.vue'
 import { computed, onMounted, ref } from 'vue'
 import { Download, FileSpreadsheet, Store as ShopIcon, Upload, Users } from 'lucide-vue-next'
 import {
@@ -43,7 +44,7 @@ const kind = ref(kinds[0]),
   busy = ref(false),
   error = ref(''),
   message = ref('')
-const members = ref<{ login: string; role: string; active: boolean }[]>([]),
+const members = ref<{ user_id: number; login: string; role: string; active: boolean }[]>([]),
   name = ref(''),
   password = ref(''),
   role = ref('OPERATOR'),
@@ -463,7 +464,8 @@ onMounted(() => {
             v-model="password"
             minlength="10"
             autocomplete="new-password"
-            placeholder="已有账号可留空"
+            required
+            placeholder="至少 10 位"
           />
         </label>
         <label>
@@ -482,6 +484,7 @@ onMounted(() => {
         <button :disabled="busy">添加成员</button>
       </form>
     </section>
+    <AccountSecurity :can-audit="org.role === 'ADMIN'" :members="members" :login="login" />
     <section class="panel">
       <h2>用量</h2>
       <p>

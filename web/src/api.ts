@@ -1,3 +1,4 @@
+import { authenticated } from './auth'
 export interface Workspace {
   id: string
   name: string
@@ -6,10 +7,11 @@ export interface Workspace {
   package_name: string
 }
 export interface Session {
-  login?: string
-  platform?: boolean
-  csrf: string
-  workspaces?: Workspace[]
+  user: { id: number; username: string; tenantId: number }
+  roles: string[]
+  permissions: string[]
+  menus: { path: string }[]
+  workspace?: Workspace
 }
 export interface Shop {
   id: string
@@ -266,7 +268,6 @@ export interface Product {
   }[]
 }
 
-let csrf = ''
 export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {}
   let payload: BodyInit | undefined
@@ -275,13 +276,12 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, signa
     headers['Content-Type'] = 'application/json'
     payload = JSON.stringify(body)
   }
-  if (method !== 'GET') headers['X-CSRF-TOKEN'] = csrf
-  const response = await fetch(path, { method, body: payload, headers, signal, credentials: 'same-origin' })
+  const response = await authenticated(path, { method, body: payload, headers, signal })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
-    if (response.status === 401 && path !== '/api/login') window.dispatchEvent(new Event('session-expired'))
     throw new Error(
       data.message ||
+        data.msg ||
         { 401: '账号或密码不正确', 403: '当前身份无操作权限', 400: '请检查表单填写的内容' }[
           response.status
         ] ||
@@ -290,11 +290,6 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, signa
   }
   const text = await response.text()
   return (text ? JSON.parse(text) : undefined) as T
-}
-export async function session() {
-  const result = await api<Session>('/api/session')
-  csrf = result.csrf
-  return result
 }
 export const wsPath = (id: string) => '/api/w/' + encodeURIComponent(id)
 export const states: Record<string, string> = {
