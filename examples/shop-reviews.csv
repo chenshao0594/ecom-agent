@@ -1,0 +1,5 @@
+shop_id,date,product_id,review_id,stars,topic
+STORE_ID,2026-01-01,7001,R001,1,拉链卡顿
+STORE_ID,2026-01-01,7001,R002,2,拉链卡顿
+STORE_ID,2026-01-01,7002,R003,5,容量
+STORE_ID,2026-01-01,7001,R004,4,包装

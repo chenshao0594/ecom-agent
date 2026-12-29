@@ -178,9 +178,12 @@ class ActionGateway {
         };
     }
     static Map<String,Object> draftBody(Map<String,String> d,String operation,String market) {
+        var images=new ArrayList<Map<String,String>>();
+        images.add(Map.of("uri",d.get("imageUri")));
+        d.getOrDefault("gallery","").lines().forEach(uri->images.add(Map.of("uri",uri)));
         return Map.of("save_mode","AS_DRAFT","external_product_id",operation,"title",d.get("title"),"description",d.get("description"),
                 "category_id",d.get("category"),"category_version",ListingRules.tree(market),
-                "main_images",List.of(Map.of("uri",d.get("imageUri"))),"skus",DraftVariants.items(d),
+                "main_images",images,"skus",DraftVariants.items(d),
                 "package_weight",Map.of("value",d.get("kilograms"),"unit","KILOGRAM"));
     }
     Observation readDraft(Target t,String receipt,Map<String,String> desired) {
@@ -202,9 +205,21 @@ class ActionGateway {
         var weight=product.path("package_weight");
         if (!"KILOGRAM".equals(field(weight,"unit"))) throw conflict("平台草稿重量单位与申请不符");
         fields.put("kilograms",money(field(weight,"value")));
-        fields.put("category",ListingRules.leaf(product));fields.put("imageUri",field(product.path("main_images").path(0),"uri"));
+        fields.put("category",ListingRules.leaf(product));
+        readImages(product.path("main_images"),fields);
         fields.put("currency",field(sku.path("price"),"currency"));fields.put("amount",money(field(sku.path("price"),"sale_price")));
         return new Observation(fields,response.request());
+    }
+    static void readImages(JsonNode images,Map<String,String> fields) {
+        if (!images.isArray() || images.isEmpty() || images.size()>9) throw conflict("草稿图集数量异常");
+        var uris=new ArrayList<String>();
+        for (var image:images) {
+            String uri=field(image,"uri");
+            if (!uri.matches("[a-zA-Z0-9_./~-]{1,500}") || uris.contains(uri)) throw conflict("草稿图集无效或重复");
+            uris.add(uri);
+        }
+        fields.put("imageUri",uris.removeFirst());
+        if (!uris.isEmpty()) fields.put("gallery",String.join("\n",uris));
     }
     private Observation campaign(Target t) {
         var account=ads(t,"advertiser/info/",Map.of("advertiser_ids",json.valueToTree(List.of(t.account)).toString(),

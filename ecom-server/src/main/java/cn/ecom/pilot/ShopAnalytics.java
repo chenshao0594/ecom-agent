@@ -13,15 +13,19 @@ import static cn.ecom.pilot.ActionGateway.field;
 
 @RestController
 @RequestMapping("/api/w/{tenant}/shops/{shop}/tiktok/{connection}/analytics/{kind}")
-@PreAuthorize("@ss.hasPermission('ecom:sync:query')")
 class ShopAnalytics {
     private final Store s;
     private final PlatformSync sync;
     private final TikTokShop shops;
-    ShopAnalytics(Store s,PlatformSync sync,TikTokShop shops) { this.s=s;this.sync=sync;this.shops=shops; }
+    private final PeriodReviews reviews;
+    ShopAnalytics(Store s,PlatformSync sync,TikTokShop shops,PeriodReviews reviews) {
+        this.s=s;this.sync=sync;this.shops=shops;this.reviews=reviews;
+    }
 
     enum Kind {
-        PRODUCTS("products","performance"), VIDEOS("videos","creators");
+        PRODUCTS("products","performance"), VIDEOS("videos","creators"), LIVES("lives","live"),
+         REVIEWS(null,"reviews"), KEYWORDS(null,"keywords");
+        boolean imported() { return key==null; }
         final String key,permission;
         Kind(String key,String permission){this.key=key;this.permission="ecom:sync:"+permission;}
     }
@@ -37,7 +41,7 @@ class ShopAnalytics {
         return groups.values().stream().sorted(Comparator.comparing(Creator::gmv).reversed()).toList();
     }
     record Bound(String remote,String market,String zone,String mode,String owner) {}
-    private Bound authorize(String actor,String shop,String conn,Kind kind,boolean pull) {
+    Bound authorize(String actor,String shop,String conn,Kind kind,boolean pull) {
         s.checkShop(actor,shop);
         String tenant=s.tenant();
         if (!s.rbac.has(tenant,actor,kind.permission) || !s.rbac.has(tenant,actor,"ecom:sync:query"))
@@ -48,6 +52,7 @@ class ShopAnalytics {
                          (String)c.get("source_mode"),(String)c.get("owner_login"));
     }
 
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query')")
     @GetMapping Object history(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                                @PathVariable Kind kind,Principal user,@RequestParam(required=false) String id) {
         return s.feature(tenant,user.getName(),shop,false,"diagnosis",()->{
@@ -75,25 +80,42 @@ class ShopAnalytics {
         if (!value.matches("[a-zA-Z0-9_-]{1,128}")) throw conflict("经营报表编号无效");
         return value;
     }
+    private static long epoch(JsonNode n,String fieldName) {
+        String value=field(n,fieldName);
+        if (!value.matches("[0-9]{1,11}")) throw conflict("直播场次时间异常");
+        return Long.parseLong(value);
+    }
     static Map<String,Object> metric(JsonNode item,Kind kind) {
         var row=new TreeMap<String,Object>();
         row.put("id",key(item,"id"));
         var n=kind==Kind.PRODUCTS?item.path("total_performance"):item;
-        var gmv=n.path("gmv");
+        boolean live=kind==Kind.LIVES;
+        var traffic=live?n.path("traffic"):n;
+        var sales=live?n.path("sales_performance"):n;
+        String prefix=live?"live_attributed_":"";
+        var gmv=sales.path(prefix+"gmv");
         var value=FinanceCycles.amount(gmv,"amount");
         if (value.signum()<0) throw conflict("平台交易额无效");
         row.put("gmv",value);
         try { row.put("currency",Currency.getInstance(field(gmv,"currency")).getCurrencyCode()); }
         catch (IllegalArgumentException ex) { throw conflict("交易币种不明"); }
-        long views=count(n,"product_impressions"),clicks=count(n,"product_clicks");
+        long views=count(traffic,"product_impressions"),clicks=count(traffic,"product_clicks");
         row.put("impressions",views);row.put("clicks",clicks);
-        row.put("orders",count(n,"sku_orders"));row.put("items",count(n,"items_sold"));
+        row.put("orders",count(sales,prefix+"sku_orders"));row.put("items",count(sales,prefix+"items_sold"));
         if (views>0) row.put("ctr",BigDecimal.valueOf(clicks).movePointRight(2).divide(BigDecimal.valueOf(views),2,RoundingMode.HALF_UP));
         if (kind==Kind.PRODUCTS) row.put("cart",count(n,"add_cart_count"));
         else {
-            row.put("views",count(n,"views"));
+            row.put("views",count(traffic,"views"));
             String title=n.path("title").asText("");
             row.put("title",title.substring(0,Math.min(title.length(),300)));
+            if (live) {
+                long start=epoch(n,"start_time"),end=epoch(n,"end_time");
+                if (start==0 || end<start) throw conflict("直播场次时间异常");
+                row.put("start",start);row.put("end",end);
+                row.put("likes",count(n.path("interaction_performance"),"likes"));
+                row.put("comments",count(n.path("interaction_performance"),"comments"));
+                return row;
+            }
             var author=n.path("creator");
             if (author.hasNonNull("creator_id") && !author.path("creator_id").asText("").isBlank()) {
                 row.put("creator",key(author,"creator_id"));
@@ -105,15 +127,44 @@ class ShopAnalytics {
         }
         return row;
     }
+    record Upload(@jakarta.validation.constraints.NotNull LocalDate day,
+                  @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=300000) String csv) {}
+    @PostMapping("/import")
+    @PreAuthorize("@ss.hasPermission('ecom:sync:run') and @ss.hasPermission('ecom:material:create')")
+    Object upload(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
+                  @PathVariable Kind kind,Principal user,@jakarta.validation.Valid @RequestBody Upload input) {
+        if (!kind.imported()) throw bad("请通过平台读取该维度");
+        String actor=user.getName();
+        return s.feature(tenant,actor,shop,true,"diagnosis",()->{
+            var bound=authorize(actor,shop,connection,kind,true);
+            if (input.day.isBefore(LocalDate.of(1970,1,1)) || !input.day.isBefore(LocalDate.now(ZoneId.of(bound.zone))))
+                throw bad("请使用店铺时区已结束的日期");
+            var report=ShopSignals.parse(kind,bound,input.day,input.csv,kind==Kind.REVIEWS?reviews.dictionary(shop):null);
+            return save(tenant,connection,actor,kind,input.day,input.day,s.encode(report),List.of());
+        });
+    }
+    static class Pending extends org.springframework.web.server.ResponseStatusException {
+        Pending() { super(org.springframework.http.HttpStatus.CONFLICT,"平台尚未提供截至所选日期的完整数据"); }
+    }
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:run')")
     @PostMapping Object pull(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                     @PathVariable Kind kind,Principal user,@RequestParam LocalDate start,@RequestParam LocalDate end) {
-        String actor=user.getName();
+        return fetch(tenant,shop,connection,kind,user.getName(),start,end,bound->{});
+    }
+    Map<String,Object> fetch(String tenant,String shop,String connection,Kind kind,String actor,
+                             LocalDate start,LocalDate end,java.util.function.Consumer<Bound> guard) {
+        if (kind.imported()) throw bad("该维度只支持导入店铺导出的文件");
         var bound=s.feature(tenant,actor,shop,false,"diagnosis",()->authorize(actor,shop,connection,kind,true));
         if (start.isBefore(LocalDate.of(1970,1,1)) || start.isAfter(end) || end.toEpochDay()-start.toEpochDay()>=31
                 || !end.isBefore(LocalDate.now(ZoneId.of(bound.zone)))) throw bad("请选择店铺已结束的 1 至 31 个自然日");
         var args=new TreeMap<>(Map.of("start_date_ge",start.toString(),"end_date_lt",end.plusDays(1).toString(),
                 "currency","LOCAL","page_size","DEMO".equals(bound.mode)?"1":"100","sort_field","gmv","sort_order","DESC"));
         if (kind==Kind.VIDEOS) args.put("account_type","ALL");
+        if (kind==Kind.LIVES) {
+            args.put("account_type","OFFICIAL_ACCOUNTS");
+            args.put("sort_field","live_attributed_gmv");
+        }
+        String endpoint=kind==Kind.LIVES?"/analytics/202609/shop_lives/performance":"/analytics/202605/shop_"+kind.key+"/performance";
         var rows=new TreeMap<String,Map<String,Object>>();
         var requests=new ArrayList<String>();
         var tokens=new HashSet<String>();
@@ -121,19 +172,22 @@ class ShopAnalytics {
         String currency=null;
         try {
             while (true) {
-                var current=s.feature(tenant,actor,shop,false,"diagnosis",()->authorize(actor,shop,connection,kind,true));
-                if (!bound.equals(current)) throw conflict("分页读取时店铺授权变化");
+                s.feature(tenant,actor,shop,false,"diagnosis",()->{
+                    if (!bound.equals(authorize(actor,shop,connection,kind,true))) throw conflict("分页读取时店铺授权变化");
+                    guard.accept(bound);
+                    return null;
+                });
                 var account=shops.account(tenant,shop,bound.market,bound.mode);
                 if (!bound.remote.equals(account.remoteId())) throw conflict("店铺授权不匹配");
                 args.put("shop_cipher",shops.authorize(account,bound.market));
-                var page=shops.call(account,"/analytics/202605/shop_"+kind.key+"/performance",args,null);
+                var page=shops.call(account,endpoint,args,null);
                 requests.add(page.request());
                 var data=page.data();
-                if (LocalDate.parse(field(data,"latest_available_date")).isBefore(end)) throw conflict("平台尚未提供截至所选日期的完整数据");
+                if (LocalDate.parse(field(data,"latest_available_date")).isBefore(end)) throw new Pending();
                 long size=count(data,"total_count");
                 if (size>1000 || total!=null && size!=total) throw conflict("报表超出 1000 行或总数变化，请缩短区间重试");
                 total=size;
-                var items=data.path(kind.key);
+                var items=data.path(kind==Kind.LIVES?"live_stream_sessions":kind.key);
                 if (!items.isArray()) throw conflict("经营数据缺少列表");
                 for (var item:items) {
                     var row=metric(item,kind);
@@ -152,16 +206,22 @@ class ShopAnalytics {
         String payload=s.encode(new Snapshot(bound.zone,start,end,rows.values(),creators(rows.values())));
         return s.feature(tenant,actor,shop,true,"diagnosis",()->{
             if (!bound.equals(authorize(actor,shop,connection,kind,true))) throw conflict("店铺授权已变更，取消保存");
-            var past=s.db.queryForList("""
-                select id,revision,payload from shop_analytics where tenant=? and connection_id=? and kind=? and begins=? and ends=?
-                order by revision desc limit 1""",tenant,connection,kind.name(),start,end);
-            if (!past.isEmpty() && payload.equals(past.getFirst().get("payload"))) return Map.of("id",past.getFirst().get("id"));
-            String id=id();
-            s.db.update("""
-                insert into shop_analytics(tenant,connection_id,kind,id,begins,ends,revision,actor,payload,requests)
-                values(?,?,?,?,?,?,?,?,?,?)""",tenant,connection,kind.name(),id,start,end,
-                past.isEmpty()?1:(int)past.getFirst().get("revision")+1,actor,payload,s.encode(requests));
-            return Map.of("id",id);
+            guard.accept(bound);
+            return save(tenant,connection,actor,kind,start,end,payload,requests);
         });
+    }
+    private Map<String,Object> save(String tenant,String connection,String actor,Kind kind,LocalDate start,LocalDate end,
+                                    String payload,List<String> requests) {
+        var past=s.db.queryForList("""
+            select id,revision,payload from shop_analytics where tenant=? and connection_id=? and kind=? and begins=? and ends=?
+            order by revision desc limit 1""",tenant,connection,kind.name(),start,end);
+        if (!past.isEmpty() && payload.equals(past.getFirst().get("payload"))) return Map.of("id",past.getFirst().get("id"));
+        String id=id();
+        s.db.update("""
+            insert into shop_analytics(tenant,connection_id,kind,id,begins,ends,revision,actor,payload,requests)
+            values(?,?,?,?,?,?,?,?,?,?)""",tenant,connection,kind.name(),id,start,end,
+            past.isEmpty()?1:(int)past.getFirst().get("revision")+1,actor,payload,s.encode(requests));
+        s.record(tenant,actor,id,"保存店铺经营报表 "+kind+" "+start+" 至 "+end);
+        return Map.of("id",id);
     }
 }

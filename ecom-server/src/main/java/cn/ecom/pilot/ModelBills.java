@@ -15,7 +15,40 @@ import static cn.ecom.pilot.Store.*;
 @PreAuthorize("@ss.hasPermission('system:usage:configure') and @ss.hasPermission('system:usage:query')")
 class ModelBills {
     private final Store s;
-    ModelBills(Store s) { this.s=s; }
+    private final ProjectCosts costs;
+    private final UsageRecovery recovery;
+    ModelBills(Store s,ProjectCosts costs,UsageRecovery recovery) { this.s=s;this.costs=costs;this.recovery=recovery; }
+    @PostMapping("/{id}/recover") void confirm(@PathVariable String tenant,@PathVariable String id,
+            Principal actor,@Valid @RequestBody UsageRecovery.Link link) {
+        recovery.confirm(tenant,id,actor.getName(),link);
+    }
+    @GetMapping("/project") Object costs(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,
+                                        @RequestParam(required=false) String id) {
+        var history=s.db.queryForList("""
+            select id,actor,checked_at from model_project_cost where tenant=? and engine=? and month_key=? order by checked_at desc limit 50""",tenant,engine,month);
+        if (history.isEmpty() && id==null) return Map.of("history",history);
+        var row=s.one("select id,payload from model_project_cost where tenant=? and engine=? and month_key=? and id=?",
+                tenant,engine,month,id==null?history.getFirst().get("id"):id);
+        return Map.of("history",history,"id",row.get("id"),"statement",s.decode(row.get("payload"),new TypeReference<ProjectCosts.Statement>(){}));
+    }
+    @PostMapping("/project") Object pull(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,Principal actor) {
+        var rows=ledger(tenant,engine,month);
+        var statement=costs.fetch(tenant,engine,month,rows);
+        return s.scoped(tenant,()->{
+            s.lockWorkspace(tenant);
+            if (!rows.equals(ledger(tenant,engine,month))) throw conflict("用量已变化，请重新比较");
+            var past=s.db.queryForList("""
+                select id,payload from model_project_cost where tenant=? and engine=? and month_key=? order by checked_at desc limit 1""",
+                tenant,engine,month);
+            String encoded=s.encode(statement);
+            if (!past.isEmpty() && encoded.equals(past.getFirst().get("payload"))) return Map.of("id",past.getFirst().get("id"));
+            String id=id();
+            s.db.update("insert into model_project_cost(tenant,id,month_key,engine,actor,payload) values(?,?,?,?,?,?)",
+                    tenant,id,month,engine,actor.getName(),encoded);
+            s.record(tenant,actor.getName(),id,"核对项目月费 "+month+" "+engine);
+            return Map.of("id",id);
+        });
+    }
     record Entry(@NotBlank @Pattern(regexp="[a-zA-Z0-9._:-]{1,160}") String reference,
                  @NotNull @Min(0) Integer input,@NotNull @Min(0) Integer output,
                  @NotNull @PositiveOrZero @Digits(integer=10,fraction=8) BigDecimal usd) {}
@@ -65,6 +98,9 @@ class ModelBills {
         if (id!=null || !history.isEmpty()) {
             var row=s.one("select id,result from model_bill where tenant=? and engine=? and month_key=? and id=?",
                     tenant,engine,month,id==null?history.getFirst().get("id"):id);
+            out.put("recoveries",s.db.queryForList("""
+                select local_ref,provider_ref,actor,note,previous_cost,actual_cost,created_at
+                from model_usage_recovery where tenant=? and bill_id=?""",tenant,row.get("id")));
             out.put("reviews",s.db.queryForList("""
                 select ref_key,revision,actor,note,reviewed,created_at from model_bill_review
                 where tenant=? and bill_id=? order by revision desc""",tenant,row.get("id")));

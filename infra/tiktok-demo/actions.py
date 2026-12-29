@@ -56,7 +56,7 @@ def seller(method, shop, path, body):
         state = read(shop)
         if path == "/product/202309/products" and method == "POST":
             sku = body["skus"][0]
-            if body["save_mode"] != "AS_DRAFT" or any(x["inventory"][0]["quantity"] != 0 for x in body["skus"]):
+            if body["save_mode"] != "AS_DRAFT" or any(w["quantity"] != 0 for x in body["skus"] for w in x["inventory"]):
                 return 400, {}
             lost = body["main_images"][0]["uri"] == "demo/lost-draft"
             key = "799500" if lost else "79" + str(1000000000 + len(state["products"]))
@@ -67,7 +67,7 @@ def seller(method, shop, path, body):
                         main_images=body["main_images"], category_chains=[{"id": body["category_id"]}],
                         product_attributes=[], certifications=[], package_dimensions={}, package_weight=body["package_weight"])
             item["skus"] = [{"id":str(int("8"+key[1:])*100+i), "seller_sku":x["seller_sku"],
-                             "inventory":x["inventory"], "sales_attributes":x.get("sales_attributes", []),
+                             "inventory":list(reversed(x["inventory"])), "sales_attributes":list(reversed(x.get("sales_attributes", []))),
                              "price":{"currency":x["price"]["currency"],"sale_price":x["price"]["amount"]}}
                             for i,x in reversed(list(enumerate(body["skus"])))]
             state["products"][key] = item

@@ -12,6 +12,14 @@ type Review = {
   created_at: string
 }
 type Snapshot = {
+  recoveries?: {
+    local_ref: string
+    provider_ref: string
+    actor: string
+    note: string
+    previous_cost: number
+    actual_cost: number
+  }[]
   reviews?: Review[]
   id?: string
   ledger: Entry[]
@@ -26,6 +34,31 @@ const month = ref(p.month),
   state = ref<Snapshot>(),
   only = ref(true)
 const rows = computed(() => state.value?.rows?.filter((x) => !only.value || x.status !== '一致') ?? [])
+const emit = defineEmits<{ recovered: [] }>()
+const linked = ref(new Map<string, string>())
+const recovery = (key: string) =>
+  state.value?.recoveries?.find((r) => r.local_ref === key || r.provider_ref === key)
+async function recover(local: string) {
+  const id = state.value?.id,
+    provider = linked.value.get(local)
+  if (
+    !id ||
+    !provider ||
+    busy.value ||
+    !window.confirm('确认供应商请求与此批次一致？核对通过将按原版本费率结算并调整当月可用额度。')
+  )
+    return
+  busy.value = true
+  try {
+    await api(p.path + '/bills/' + id + '/recover', 'POST', { local, provider, note: notes.value.get(local) })
+    await read(id)
+    emit('recovered')
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 const notes = ref(new Map<string, string>())
 const history = computed(() => {
   const map = new Map<string, Review[]>()
@@ -55,8 +88,37 @@ async function review(reference: string) {
     busy.value = false
   }
 }
+type ProjectReport = {
+  id?: string
+  history: Snapshot['history']
+  statement?: {
+    project: string
+    days: Record<string, number>
+    amount: number
+    settled: number
+    pending: number
+    reserved: number
+    difference: number
+  }
+}
+const project = ref<ProjectReport>()
+async function compareCosts(pull = false, id = '') {
+  busy.value = true
+  error.value = ''
+  try {
+    const path = p.path + '/bills/project?engine=' + engine.value + '&month=' + month.value
+    if (pull) id = (await api<{ id: string }>(path, 'POST')).id
+    project.value = await api<ProjectReport>(path + (id ? '&id=' + id : ''))
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 function clear() {
+  project.value = undefined
   notes.value.clear()
+  linked.value.clear()
   state.value = undefined
   sheet.value = ''
   error.value = ''
@@ -84,6 +146,7 @@ async function read(id = '', save = false) {
       id = (await api<{ id: string }>(url, 'POST', { entries })).id
     }
     notes.value.clear()
+    linked.value.clear()
     state.value = await api<Snapshot>(url + (id ? '&id=' + id : ''))
   } catch (e) {
     error.value = (e as Error).message
@@ -115,6 +178,36 @@ const summary = (e?: Entry) =>
       </label>
       <button :disabled="busy || !month" @click="read()">读取用量明细</button>
     </div>
+    <details>
+      <summary>供应商项目月费</summary>
+      <p>
+        正式来源仅支持独占项目和已结束的 UTC 月，模拟样例合计 0.005
+        USD。差额为项目费用减系统已结算额。期间汇总不能替代请求级回执。
+      </p>
+      <div class="actions">
+        <button :disabled="busy || !month" @click="compareCosts(true)">读取并核对项目月费</button>
+        <button :disabled="busy || !month" @click="compareCosts()">查看月费历史</button>
+      </div>
+      <template v-if="project?.statement">
+        <select
+          :value="project.id"
+          aria-label="项目月费历史"
+          :disabled="busy"
+          @change="compareCosts(false, ($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="h in project.history" :key="h.id" :value="h.id">
+            {{ time(h.checked_at) }} · {{ h.actor }}
+          </option>
+        </select>
+        <p>
+          {{ project.statement.project }} · 供应商 {{ project.statement.amount }} USD · 系统
+          {{ project.statement.settled }} USD · 差额 {{ project.statement.difference }} USD
+        </p>
+        <p>待回执 {{ project.statement.pending }} 笔 · 占用 {{ project.statement.reserved }} USD</p>
+        <p v-for="(sum, day) in project.statement.days" :key="day">{{ day }} · {{ sum }} USD</p>
+      </template>
+      <p v-else-if="project">该月暂无核对记录</p>
+    </details>
     <p class="alert" v-if="error">{{ error }}</p>
     <template v-if="state">
       <details>
@@ -149,7 +242,12 @@ const summary = (e?: Entry) =>
         </select>
         <p>
           {{ state.rows.length }} 笔中
-          {{ state.rows.filter((r) => r.status !== '一致' && !last(r.reference)?.reviewed).length }} 笔待核查
+          {{
+            state.rows.filter(
+              (r) => r.status !== '一致' && !last(r.reference)?.reviewed && !recovery(r.reference),
+            ).length
+          }}
+          笔待核查
         </p>
         <label>
           <input v-model="only" type="checkbox" />
@@ -162,15 +260,49 @@ const summary = (e?: Entry) =>
             <p v-for="v in history.get(r.reference)" :key="v.revision">
               {{ time(v.created_at) }} · {{ v.actor }} · {{ v.reviewed ? '已复核' : '已重开' }} · {{ v.note }}
             </p>
-            <input
-              aria-label="模型费用复核依据"
-              :value="notes.get(r.reference)"
-              maxlength="500"
-              @input="notes.set(r.reference, ($event.target as HTMLInputElement).value)"
-            />
-            <button :disabled="busy || !notes.get(r.reference)?.trim()" @click="review(r.reference)">
-              {{ last(r.reference)?.reviewed ? '重新打开差异' : '复核费用差异' }}
-            </button>
+            <p v-if="recovery(r.reference)">
+              已补记 · {{ recovery(r.reference)?.provider_ref }} · 预留
+              {{ recovery(r.reference)?.previous_cost }} → 实际 {{ recovery(r.reference)?.actual_cost }} USD ·
+              {{ recovery(r.reference)?.actor }} · {{ recovery(r.reference)?.note }}
+            </p>
+            <template v-else>
+              <input
+                aria-label="模型费用复核依据"
+                :value="notes.get(r.reference)"
+                maxlength="500"
+                @input="notes.set(r.reference, ($event.target as HTMLInputElement).value)"
+              />
+              <template v-if="r.local?.state === 'UNKNOWN'">
+                <label>
+                  选择同一请求的回执
+                  <select
+                    :value="linked.get(r.reference) || ''"
+                    @change="linked.set(r.reference, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option value="">请选择供应商明细</option>
+                    <option
+                      v-for="x in state.rows.filter(
+                        (x) =>
+                          x.provider && (!x.local || x.reference === r.reference) && !recovery(x.reference),
+                      )"
+                      :key="x.reference"
+                      :value="x.reference"
+                    >
+                      {{ x.reference }} · {{ x.provider?.usd }} USD
+                    </option>
+                  </select>
+                </label>
+                <button
+                  :disabled="busy || !linked.get(r.reference) || !notes.get(r.reference)?.trim()"
+                  @click="recover(r.reference)"
+                >
+                  核验并补记费用
+                </button>
+              </template>
+              <button v-else :disabled="busy || !notes.get(r.reference)?.trim()" @click="review(r.reference)">
+                {{ last(r.reference)?.reviewed ? '重新打开差异' : '复核费用差异' }}
+              </button>
+            </template>
           </template>
         </article>
       </template>

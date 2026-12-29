@@ -143,7 +143,7 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
             >
               下载原始报价
             </a>
-            <span v-else-if="k === 'variants'" style="white-space: pre-line">{{ v }}</span>
+            <span v-else-if="k === 'variants' || k === 'gallery'" style="white-space: pre-line">{{ v }}</span>
             <span v-else>{{ k === 'quoteBatch' ? '无原件下载权限' : v }}</span>
           </p>
         </div>

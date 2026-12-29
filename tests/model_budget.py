@@ -25,7 +25,8 @@ def main():
         area = page.get_by_role("region", name="选品模型预算")
         area.get_by_text("固定标注集回归").click()
         area.get_by_role("button", name="运行离线回归").click()
-        expect(area).to_contain_text("通过 8 / 8")
+        expect(area).to_contain_text("通过 20 / 20")
+        expect(area).to_contain_text("宠物用品 2 / 2")
         area.get_by_label("分析方式").select_option("REPLAY")
         area.get_by_label("每月上限 USD").fill("0.01")
         area.get_by_role("button", name="发布新版本").click()
@@ -46,6 +47,12 @@ def main():
         assert 0 < state["used"] < state["reserve"] and state["stats"][0]["held"] == 0
         bill = path + "/bills?engine=REPLAY&month=" + state["month"]
         member.call("GET", bill, status=403)
+        project = bill.replace("/bills?", "/bills/project?")
+        member.call("POST",project,status=403)
+        costs = platform.call("POST",project)
+        assert platform.call("POST",project)==costs
+        report_cost = platform.call("GET",project)["statement"]
+        assert report_cost["amount"]==0.005 and report_cost["settled"]==state["used"]
         entry = platform.call("GET", bill)["ledger"][0]
         assert entry.pop("state") == "SETTLED" and entry["reference"].startswith("demo-")
         platform.call("POST", bill, json={"entries": [entry, entry]}, status=400)
@@ -74,8 +81,11 @@ def main():
         assert len(platform.call("GET",bill)["ledger"]) == 2
         area.get_by_text("版本评测与费用").click()
         area.get_by_role("button", name="运行模拟计量评测").click()
-        expect(area.locator("summary").filter(has_text="通过 8 / 8")).to_have_count(2)
+        expect(area.locator("summary").filter(has_text="通过 20 / 20")).to_have_count(2)
         area.get_by_text("核对模型供应商账单",exact=True).click()
+        area.get_by_text("供应商项目月费",exact=True).click()
+        area.get_by_role("button",name="读取并核对项目月费").click()
+        expect(area).to_contain_text("供应商 0.005 USD")
         area.get_by_role("button",name="读取用量明细").click()
         expect(area).to_contain_text("1 笔待核查")
         area.get_by_label("模型费用复核依据").fill("按请求号复查账单")
@@ -84,6 +94,30 @@ def main():
         area.get_by_label("模型费用复核依据").fill("等待供应商新账单")
         area.get_by_role("button",name="重新打开差异").click()
         expect(area).to_contain_text("1 笔待核查")
+        area.get_by_role("button",name="模拟评测回执中断").click()
+        csv=area.get_by_label("模拟回执明细").input_value()
+        key=csv.splitlines()[1].split(",")[0]
+        area.get_by_label("供应商 CSV 明细").fill(csv)
+        area.get_by_role("button",name="核对并留档").click()
+        local=area.locator("article").filter(has_text=key)
+        local.get_by_label("选择同一请求的回执").select_option(key)
+        local.get_by_label("模型费用复核依据").fill("核对唯一请求编号及原费率")
+        snapshot=platform.call("GET",bill)
+        before=platform.call("GET",path)["used"]
+        link=path+"/bills/"+snapshot["id"]+"/recover"
+        body={"local":key,"provider":key,"note":"已复核"}
+        member.call("POST",link,json=body,status=403)
+        platform.call("POST",link,json={**body,"provider":"wrong"},status=400)
+        ref,inputs,outputs,_=csv.splitlines()[1].split(",")
+        forged={"reference":ref,"input":int(inputs),"output":int(outputs),"usd":"0.9"}
+        mismatch=platform.call("POST",bill,json={"entries":[forged]})["id"]
+        platform.call("POST",path+"/bills/"+mismatch+"/recover",json=body,status=409)
+        assert platform.call("GET",path)["used"]==before
+        page.once("dialog",lambda d:d.accept())
+        local.get_by_role("button",name="核验并补记费用").click()
+        expect(local).to_contain_text("已补记")
+        assert platform.call("GET",path)["used"]<before
+        platform.call("POST",link,json=body,status=409)
         usage = next(r for r in platform.call("GET", "/api/platform/usage") if r["id"] == tenant)
         assert usage["model_input"] == usage["model_output"] == 0
         line = report["items"][0]["candidate"]["line"]

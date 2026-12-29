@@ -22,9 +22,10 @@ class ModelTrials {
             select run_id,revision,engine,actor,cost,meter_state,started_at,result from model_trial
             where tenant=? order by started_at desc limit 30""",tenant);
     }
-    record Input(int revision,UUID requestId,String engine) {}
+    record Input(int revision,UUID requestId,String engine,boolean simulateMissing) {}
     @PostMapping Object run(@PathVariable String tenant,@RequestBody Input in,Principal actor) {
         if (in.requestId==null) throw bad("缺少请求编号");
+        if (in.simulateMissing && !"REPLAY".equals(in.engine)) throw bad("仅模拟计量可演示回执缺失");
         String id=in.requestId.toString();
         var card=s.scoped(tenant,()->{
             s.lockWorkspace(tenant);
@@ -54,6 +55,7 @@ class ModelTrials {
             String reference=result.path("reference").asText("");
             if (input<0 || output<0 || !reference.matches("[a-zA-Z0-9._:-]{1,160}") || !result.path("report").has("rows"))
                 throw conflict("评测回执异常，保留预留");
+            if (in.simulateMissing) return Map.of("csv","reference,input,output,usd\ndemo-"+id+","+input+","+output+","+card.price(input,output).toPlainString());
             s.scoped(tenant,()->{
                 s.lockWorkspace(tenant);
                 return s.db.update("""

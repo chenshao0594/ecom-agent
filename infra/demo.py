@@ -224,6 +224,10 @@ def platform_demo(merchant):
     merchant.api(path+"/payouts", "POST", payout)
     merchant.api(path + "/cycles?start=2026-01-01&end=2026-01-07&includePayments=true", "POST", {})
     merchant.api(path + f"/analytics/PRODUCTS?start={day}&end={day}", "POST", {})
+    for kind, file in (("REVIEWS","shop-reviews.csv"),("KEYWORDS","shop-keywords.csv")):
+        csv=(ROOT/"examples"/file).read_text().replace("STORE_ID",connection["remote_id"]).replace("2026-01-01",str(day))
+        merchant.api(path + "/analytics/"+kind+"/import","POST",{"day":str(day),"csv":csv})
+    merchant.api(path + f"/analytics/LIVES?start={day}&end={day}", "POST", {})
     merchant.api(path + f"/analytics/VIDEOS?start={day}&end={day}", "POST", {})
     ad = merchant.api(path + "/ads", "POST", {})
     print(f"{merchant.tenant} · 广告活动日报 {ad['id']} · {merchant.url}/#/{merchant.tenant}/sync")

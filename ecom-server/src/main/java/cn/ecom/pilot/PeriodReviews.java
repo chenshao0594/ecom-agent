@@ -198,7 +198,7 @@ class PeriodReviews {
     }
 
     record Dictionary(int revision,Map<String,String> terms) {}
-    private Dictionary dictionary(String shop) {
+    Dictionary dictionary(String shop) {
         var rows=s.db.queryForList("""
             select revision,terms from feedback_alias where tenant=? and shop_id=? order by revision desc limit 1
             """,s.tenant(),shop);

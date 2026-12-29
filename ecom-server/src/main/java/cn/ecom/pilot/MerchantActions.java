@@ -24,7 +24,11 @@ class MerchantActions {
                      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
                      @Valid DraftVariants variants,
                      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                     @Size(max=700000) String imageData) {}
+                     @Size(max=700000) String imageData,
+                     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                     @Size(max=9) List<@NotBlank @Pattern(regexp="[0-9]{1,40}") String> extraWarehouses,
+                     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                     @Size(max=8) List<@NotBlank @Pattern(regexp="[a-zA-Z0-9_./~-]{1,250}") String> gallery) {}
     record Proposal(@NotNull UUID requestId,@NotNull Kind kind,@NotNull Mode mode,
             @NotBlank @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9_-]{0,79}") String objectId,
             @Pattern(regexp="[0-9]{1,40}") String skuId,@Size(max=64) String productId,
@@ -250,7 +254,15 @@ class MerchantActions {
                     }
                     desired.put("category",in.draftSpec.category);
                     desired.put("imageUri",in.draftSpec.imageUri);
-                    desired.put("warehouse",in.draftSpec.warehouse);
+                    var gallery=in.draftSpec.gallery;
+                    if (gallery!=null && !gallery.isEmpty()) {
+                        if (gallery.contains("local-upload") || gallery.contains(in.draftSpec.imageUri)
+                                || new HashSet<>(gallery).size()!=gallery.size()) throw bad("请提供不同的已授权附图 URI");
+                        desired.put("gallery",String.join("\n",gallery));
+                    }
+                    var warehouses=DraftVariants.combine(in.draftSpec.warehouse,in.draftSpec.extraWarehouses);
+                    if (new HashSet<>(warehouses).size()!=warehouses.size()) throw bad("仓库 ID 不能重复");
+                    desired.put("warehouse",String.join("|",warehouses));
                     desired.put("kilograms",money(in.draftSpec.kilograms.toPlainString()));
                     desired.put("inventory","0");
                 }
@@ -396,6 +408,7 @@ class MerchantActions {
                             uri,upload.request(),c.tenant,id);
                     return ready(c,r);
                 })) return;
+                if (desired.getOrDefault("gallery","").lines().anyMatch(uri::equals)) throw conflict("上传主图与附图重复");
                 desired.put("imageUri",uri);
             } catch (RuntimeException ex) {
                 s.scoped(c.tenant,()->{
@@ -483,7 +496,8 @@ class MerchantActions {
     private boolean imageMatches(Target t,String id,Map<String,String> desired,Map<String,String> observed) {
         Object expected=desired.containsKey("imageDigest")?s.one(
                 "select remote_uri from draft_image where tenant=? and action_id=?",t.tenant(),id).get("remote_uri"):desired.get("imageUri");
-        return expected!=null && expected.equals(observed.get("imageUri"));
+        return expected!=null && expected.equals(observed.get("imageUri"))
+                && Objects.equals(desired.get("gallery"),observed.get("gallery"));
     }
     private boolean matches(Target t,String id,Map<String,String> d,Map<String,String> o) {
         return switch (t.kind()) {

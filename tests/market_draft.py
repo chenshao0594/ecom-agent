@@ -1,4 +1,4 @@
-"""Create a UK listing with two colours and an approved local photo, using the synthetic receiver."""
+"""Create a UK listing with two sizes, three warehouses and an approved gallery, using the synthetic receiver."""
 import os
 from playwright.sync_api import expect, sync_playwright
 from pilot import BASE, ROOT, PASSWORD, User, provision, setting
@@ -31,12 +31,14 @@ with sync_playwright() as pw:
         const ctx=c.getContext('2d');ctx.fillStyle='navy';ctx.fillRect(50,50,250,230);
         return c.toDataURL().split(',')[1]
     }""")
-    spec = {"imageUri":"local-upload","imageData":png,"category":"5001","warehouse":"701","kilograms":0.35,
-            "variants":{"attribute":"9","rows":[{"sku":"TR-080","value":"Blue","price":24},
-                                                {"sku":"TR-080-R","value":"Red","price":25}]}}
+    spec = {"imageUri":"local-upload","gallery":["demo/side","demo/back"],"imageData":png,"category":"5001","warehouse":"701","extraWarehouses":["702","703"],"kilograms":0.35,
+            "variants":{"attribute":"9","additionalAttributes":["10"],"rows":[{"sku":"TR-080","value":"Blue","options":["S"],"price":24},
+                                                {"sku":"TR-080-R","value":"Blue","options":["M"],"price":25}]}}
     form = proposal("CREATE_DRAFT",product,productId=product,amount=24,currency="GBP",
                     draftSpec=spec,listingChecks="样图已有授权，核对类目和仓库")
     user.api("POST",path,json={**form,"currency":"USD"},status=400)
+    user.api("POST",path,json={**form,"draftSpec":{**spec,"extraWarehouses":["701"]}},status=400)
+    user.api("POST",path,json={**form,"draftSpec":{**spec,"gallery":["demo/a","demo/a"]}},status=400)
     user.api("POST",path,json={**form,"draftSpec":{**spec,"imageData":"YWJj"}},status=400)
     target = path+"/"+user.api("POST",path,json=form)["id"]
     assert not user.api("GET",target)["image"].get("remote_uri")
@@ -47,7 +49,9 @@ with sync_playwright() as pw:
     assert record["state"]=="CONFIRMED", record["events"][-1]["note"]
     read = record["events"][-1]["evidence"]["values"]
     assert read["imageUri"]==record["image"]["remote_uri"] and read["imageUri"].startswith("demo/")
-    assert read["currency"]=="GBP" and read["variants"]=="TR-080|Blue|24\nTR-080-R|Red|25"
+    assert read["gallery"]=="demo/side\ndemo/back"
+    assert read["warehouse"]=="701|702|703"
+    assert read["currency"]=="GBP" and read["variants"]=="TR-080|Blue|S|24\nTR-080-R|Blue|M|25"
     page.goto(BASE)
     sign_in(page,tenant,PASSWORD)
     expect(page.get_by_role("heading",name="运营工作台",exact=True)).to_be_visible()
@@ -63,7 +67,10 @@ with sync_playwright() as pw:
     expect(page.get_by_label("币种",exact=True)).to_have_value("GBP")
     page.get_by_role("button",name="增加商品规格").click()
     expect(page.get_by_label("规格值",exact=True)).to_have_count(2)
+    page.get_by_role("button",name="增加销售属性").click()
+    page.get_by_label("销售属性 2 ID").fill("10")
+    expect(page.get_by_label("属性 10 规格值")).to_have_count(2)
     page.set_viewport_size({"width":390,"height":844})
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
     browser.close()
-print("英国站币种校验、图片格式拒绝、审批后上传主图、双规格零库存、乱序查回与防重复通过")
+print("英国站币种校验、图片格式拒绝、审批后上传主图、图集顺序、多属性三仓零库存、乱序查回与防重复通过")

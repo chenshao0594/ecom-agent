@@ -1,0 +1,4 @@
+shop_id,date,product_id,keyword,impressions,clicks,orders,currency,spend,gmv
+STORE_ID,2026-01-01,7001,travel cubes,1200,100,8,USD,28.80,192
+STORE_ID,2026-01-01,7002,zip bag,800,49,0,USD,17.40,0
+STORE_ID,2026-01-01,7003,luggage,0,0,0,USD,0,0

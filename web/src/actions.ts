@@ -28,11 +28,12 @@ export const actionStates: Record<string, string> = {
 }
 export const fieldNames: Record<string, string> = {
   attribute: '销售属性 ID',
-  variants: '商家 SKU | 规格值 | 售价',
+  variants: '商家 SKU | 各属性值 | 售价',
   imageDigest: '主图指纹',
   imageType: '主图类型',
   localImage: '素材处理',
   category: '末级类目',
+  gallery: '平台附图 URI（按展示顺序）',
   imageUri: '平台主图 URI',
   warehouse: '仓库 ID',
   kilograms: '包裹重量 kg',

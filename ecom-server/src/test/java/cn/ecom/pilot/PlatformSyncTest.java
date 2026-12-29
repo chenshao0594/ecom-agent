@@ -20,6 +20,34 @@ import static org.mockito.Mockito.*;
 class PlatformSyncTest {
     @Autowired Store s;
     @Autowired FinanceJobs jobs;
+    @Autowired AnalyticsSchedules schedules;
+
+    @Test void expiredReportLeaseWaitsForCompleteDataAndDiscardsResponseAfterRevocation() {
+        var bound=new ShopAnalytics.Bound(demo.remoteId(),"US","UTC","DEMO",tenant);
+        s.db.update("""
+            insert into shop_analytics_schedule(tenant,connection_id,kind,actor,binding,generation,state,target_day,next_at,message)
+            values(?,?,'PRODUCTS',?,?,'expired','RUNNING',?,current_timestamp(6),'')""",
+            tenant,conn,tenant,s.encode(bound),day);
+        var data=s.json.createObjectNode().put("latest_available_date",day.minusDays(1).toString()).put("total_count",0);
+        data.putArray("products");
+        var reply=new TikTokShop.Reply(data,"trace");
+        when(client.call(eq(demo),anyString(),anyMap(),isNull())).thenReturn(reply);
+        schedules.tick();
+        var waiting=s.one("select * from shop_analytics_schedule where tenant=?",tenant);
+        assertThat(waiting).containsEntry("state","WAITING").containsEntry("target_day",java.sql.Date.valueOf(day))
+                .doesNotContainEntry("generation","expired");
+        assertThat(waiting.get("message").toString()).contains("一小时");
+        s.db.update("update shop_analytics_schedule set next_at=current_timestamp(6) where tenant=?",tenant);
+        data.put("latest_available_date",day.toString());
+        when(client.call(eq(demo),anyString(),anyMap(),isNull())).thenAnswer(invocation->{
+            s.scoped(tenant,()->{sync.disable("us",conn,tenant);return null;});
+            return reply;
+        });
+        schedules.tick();
+        assertThat(s.one("select * from shop_analytics_schedule where tenant=?",tenant))
+                .containsEntry("state","STOPPED").containsEntry("next_at",null);
+        assertThat(s.db.queryForList("select id from shop_analytics where tenant=?",tenant)).isEmpty();
+    }
     @Test void financeRecoversOnlyPendingSegmentsAndDropsRevokedResults() throws Exception {
         String id=Store.id();
         s.db.update("""

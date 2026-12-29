@@ -3,6 +3,7 @@ import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
+import ShopSignals from './ShopSignals.vue'
 import ShopAnalytics from './ShopAnalytics.vue'
 import FinanceCycles from './FinanceCycles.vue'
 import CampaignPanel from './CampaignPanel.vue'
@@ -506,6 +507,34 @@ onUnmounted(() => {
       :key="'videos-' + connection.id"
       kind="VIDEOS"
       :path="url + '/' + connection.id"
+      :enabled="shop.enabled && connection.enabled"
+      :yesterday="regionDay(1)"
+    />
+    <ShopAnalytics
+      v-if="can('ecom:sync:live')"
+      :key="'lives-' + connection.id"
+      kind="LIVES"
+      :path="url + '/' + connection.id"
+      :enabled="shop.enabled && connection.enabled"
+      :yesterday="regionDay(1)"
+    />
+    <ShopSignals
+      v-if="can('ecom:sync:reviews')"
+      :key="'reviews-' + connection.id"
+      kind="REVIEWS"
+      :market="shop.market"
+      :path="url + '/' + connection.id"
+      :remote="connection.remote_id"
+      :enabled="shop.enabled && connection.enabled"
+      :yesterday="regionDay(1)"
+    />
+    <ShopSignals
+      v-if="can('ecom:sync:keywords')"
+      :key="'keywords-' + connection.id"
+      kind="KEYWORDS"
+      :market="shop.market"
+      :path="url + '/' + connection.id"
+      :remote="connection.remote_id"
       :enabled="shop.enabled && connection.enabled"
       :yesterday="regionDay(1)"
     />

@@ -50,6 +50,25 @@ class ResearchBudgetTest {
         assertThat(reserve(Store.id())).contains("单次模型费用上限");
         assertThat(s.encode(budget.dashboard(tenant))).contains("avg_ms","0.000111");
     }
+    @Autowired UsageRecovery recovery;
+    @Test void evidenceSettlesAnExpiredTaskAtItsOwnRateOnlyOnce() {
+        String run=Store.id(),id=Store.id(),ref="local-"+run;
+        assertThat(reserve(run)).isNull();
+        budget.authorize(tenant,task,run);
+        budget.end(tenant,task,"EXPIRED",null);
+        budget.publish(tenant,"platform",new ResearchBudget.Change(1,"LIVE",BigDecimal.TEN,ONE,CAP,CAP,null));
+        var lines=ModelBills.compare(List.of(new ModelBills.Local(ref,null,null,CAP,"UNKNOWN")),
+                List.of(new ModelBills.Entry("receipt-1",100,11,new BigDecimal("0.000111"))));
+        s.db.update("""
+                insert into model_bill(tenant,id,actor,engine,month_key,result)
+                select tenant,?,'platform',engine,month_key,? from research_run where tenant=? and run_id=?
+                """,id,s.encode(lines),tenant,run);
+        var link=new UsageRecovery.Link(ref,"receipt-1","reviewed");
+        recovery.confirm(tenant,id,"platform",link);
+        assertThatThrownBy(()->recovery.confirm(tenant,id,"platform",link)).hasMessageContaining("已使用");
+        assertThat(s.db.queryForObject("select cost from research_run where tenant=?",BigDecimal.class,tenant))
+                .isEqualByComparingTo("0.000111");
+    }
     @Test void rollbackDoesNotRewriteHistoryAndDeclinesStaleDispatch() {
         String run=Store.id();
         assertThat(reserve(run)).isNull();

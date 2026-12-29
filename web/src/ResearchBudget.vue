@@ -114,7 +114,15 @@ function usd(n: number) {
 type Result = {
   suite: string
   passed: number
-  rows: { label: string; expected: number[]; actual: number[]; passed: boolean }[]
+  groups?: Record<string, { passed: number; total: number }>
+  rows: {
+    industry?: string
+    products?: string[]
+    label: string
+    expected: number[]
+    actual: number[]
+    passed: boolean
+  }[]
 }
 type Trial = {
   run_id: string
@@ -130,7 +138,8 @@ const result = ref<Result>()
 function score(row: Trial): Result | undefined {
   return row.result ? JSON.parse(row.result) : undefined
 }
-async function evaluate() {
+const receipt = ref('')
+async function evaluate(simulateMissing = false) {
   const c = current.value
   if (!c || busy.value) return
   if (c.engine === 'LIVE' && !window.confirm('将用固定样本发起一次真实模型调用并占用本企业预算。确认评测？'))
@@ -138,11 +147,13 @@ async function evaluate() {
   busy.value = true
   error.value = ''
   try {
-    await api(path + '/trials', 'POST', {
+    const response = await api<{ csv?: string }>(path + '/trials', 'POST', {
+      simulateMissing,
       revision: c.revision,
       engine: c.engine,
       requestId: crypto.randomUUID(),
     })
+    receipt.value = response.csv || ''
     await load()
   } catch (e) {
     error.value = (e as Error).message
@@ -173,16 +184,29 @@ onMounted(load)
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <template v-if="data && current">
-      <ModelBills v-if="can('system:usage:configure')" :path="path" :month="data.month" :demo="data.demo" />
+      <ModelBills
+        v-if="can('system:usage:configure')"
+        :path="path"
+        :month="data.month"
+        :demo="data.demo"
+        @recovered="load"
+      />
       <details v-if="can('system:usage:configure')">
         <summary>版本评测与费用</summary>
         <p>
           使用固定选品样本，每次评测占用一次模型预算。模拟计量仅回放离线规则。回执未知时保留预留金额，请先核查再运行。
         </p>
-        <button v-if="current.engine !== 'RULES'" :disabled="busy" @click="evaluate">
+        <button v-if="current.engine !== 'RULES'" :disabled="busy" @click="evaluate()">
           运行{{ labels[current.engine] }}评测 · 预留 {{ usd(data.reserve) }} USD
         </button>
         <p v-else>启用模拟计量或部署模型后可评测版本。</p>
+        <button v-if="current.engine === 'REPLAY'" :disabled="busy" @click="evaluate(true)">
+          模拟评测回执中断
+        </button>
+        <template v-if="receipt">
+          <p>将以下模拟明细复制到上方「核对模型供应商账单」中核对并留档，再按请求号补记。</p>
+          <textarea aria-label="模拟回执明细" readonly :value="receipt" />
+        </template>
         <details v-for="t in trials" :key="t.run_id">
           <summary>
             v{{ t.revision }} · {{ labels[t.engine] }} · {{ t.actor }} · {{ usd(t.cost) }} USD ·
@@ -191,11 +215,17 @@ onMounted(load)
                 ? '通过 ' + score(t)?.passed + ' / ' + score(t)?.rows.length
                 : t.meter_state === 'RELEASED'
                   ? '未调用'
-                  : '待回执'
+                  : t.meter_state === 'SETTLED'
+                    ? '费用已补记，未取得评测结果'
+                    : '待回执'
             }}
           </summary>
+          <p>{{ score(t)?.suite }}</p>
+          <span v-for="(g, k) in score(t)?.groups" :key="k" class="tag">
+            {{ k }} {{ g.passed }} / {{ g.total }}
+          </span>
           <p v-for="r in score(t)?.rows" :key="r.label" :class="{ alert: !r.passed }">
-            {{ r.label }} · 预期 {{ r.expected.join(' → ') }} · 实际
+            {{ r.label }} {{ r.products?.join(' / ') }} · 预期 {{ r.expected.join(' → ') }} · 实际
             {{ r.actual.join(' → ') || '无有效答案' }}
           </p>
         </details>
@@ -206,8 +236,12 @@ onMounted(load)
         <button :disabled="busy" @click="benchmark">运行离线回归</button>
         <template v-if="result">
           <p>{{ result.suite }} · 通过 {{ result.passed }} / {{ result.rows.length }}</p>
+          <span v-for="(g, k) in result.groups" :key="k" class="tag">
+            {{ k }} {{ g.passed }} / {{ g.total }}
+          </span>
           <p v-for="r in result.rows" :key="r.label" :class="{ alert: !r.passed }">
-            {{ r.label }} · 预期 {{ r.expected.join(' → ') }} · 实际 {{ r.actual.join(' → ') }}
+            {{ r.label }} {{ r.products?.join(' / ') }} · 预期 {{ r.expected.join(' → ') }} · 实际
+            {{ r.actual.join(' → ') }}
           </p>
         </template>
       </details>

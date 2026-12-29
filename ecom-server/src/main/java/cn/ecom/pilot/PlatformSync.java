@@ -65,6 +65,9 @@ class PlatformSync {
     }
     private void cancel(String id) {
         s.db.update("""
+            update shop_analytics_schedule set state='STOPPED',next_at=null,generation=?,message='连接已停用'
+            where tenant=? and connection_id=? and state<>'STOPPED'""",Store.id(),s.tenant(),id);
+        s.db.update("""
             update finance_job set state='STOPPED',lease_id=null,slot_key=null,next_at=null,message='连接已停用'
             where tenant=? and connection_id=? and slot_key is not null""",s.tenant(),id);
         s.db.update("update platform_connection set ads_owner=null,ads_generation=null,ads_next=null,ads_advertiser=null,ads_error=null where tenant=? and id=?",s.tenant(),id);

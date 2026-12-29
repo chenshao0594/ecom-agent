@@ -40,6 +40,7 @@ if __name__ == "__main__":
               ("DATABASE_PASSWORD","REDIS_PASSWORD","MIGRATION_PASSWORD","DEMO_PASSWORD","PLATFORM_PASSWORD","AGENT_KEY","COMPUTER_KEY","RESEARCH_SOURCE","OPENAI_MODEL"),
               DATABASE_URL="jdbc:mysql://127.0.0.1:" + config.get("DB_DEV_PORT","53306") + "/ecom?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&sslMode=DISABLED",
               REDIS_PORT=config.get("REDIS_DEV_PORT","56379"),
+              MODEL_BILLING_DIR=str(root / config.get("MODEL_BILLING_DIR",".local/billing")),
               TIKTOK_ACCOUNTS_DIR=str(root / config.get("TIKTOK_ACCOUNTS_DIR",".local/tiktok")),
               TIKTOK_DEMO_URL="http://127.0.0.1:18090", TIKTOK_DEMO_SECRET=demo_secret,
               SERVER_PORT="18780", SERVER_ADDRESS="127.0.0.1", AGENT_URL=agent)

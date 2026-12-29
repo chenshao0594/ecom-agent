@@ -14,7 +14,7 @@ shop = "/shops/us/tiktok"
 conn = next(x for x in user.api("GET",shop)["connections"] if x["source_mode"]=="DEMO")
 url = shop+"/"+conn["id"]+"/analytics/"
 reports = {}
-for kind in ["PRODUCTS", "VIDEOS"]:
+for kind in ["PRODUCTS", "VIDEOS", "LIVES"]:
     path=url+kind
     snapshot = user.api("GET",path)
     assert len(snapshot["requests"])==3
@@ -31,6 +31,10 @@ for kind in ["PRODUCTS", "VIDEOS"]:
 user.api("GET",url+"PRODUCTS?id="+reports["VIDEOS"]["id"],status=404)
 rows=reports["PRODUCTS"]["data"]["rows"]
 assert rows[0]["ctr"]==8.33 and rows[0]["cart"]==24 and "ctr" not in rows[2]
+sessions=reports["LIVES"]["data"]["rows"]
+assert sessions[0]["gmv"]==288 and sessions[0]["orders"]==12 and sessions[0]["comments"]==72
+assert sessions[0]["ctr"]==8.33 and sessions[0]["end"]-sessions[0]["start"]==3600
+assert not reports["LIVES"]["data"]["creators"] and "ctr" not in sessions[2]
 top = reports["VIDEOS"]["data"]["creators"][0]
 assert top["id"]=="C1" and top["videos"]==2 and top["gmv"]==270 and top["orders"]==9
 with sync_playwright() as pwctx:
@@ -51,6 +55,11 @@ with sync_playwright() as pwctx:
     videos.get_by_label("搜索视频、标题或关联商品").fill("7002")
     expect(videos.locator("article")).to_have_count(1)
     expect(videos).to_contain_text("行李箱空间实测")
+    live=page.get_by_role("region",name="官方账号直播表现")
+    live.get_by_label("搜索直播场次或标题").fill("打包技巧")
+    expect(live.locator("article")).to_have_count(1)
+    expect(live).to_contain_text("直播归因 GMV 288 USD")
+    expect(live).to_contain_text("观看 780 · 点赞 195 · 评论 72")
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
     browser.close()
-print("商品和视频签名分页、跨企业隔离、指标计算、达人汇总、多商品防重复及手机筛选通过")
+print("商品、直播和视频签名分页、跨企业隔离、指标计算、达人汇总、多商品防重复及手机筛选通过")

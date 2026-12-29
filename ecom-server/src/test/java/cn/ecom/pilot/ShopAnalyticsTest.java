@@ -17,6 +17,28 @@ class ShopAnalyticsTest {
         row.remove("creator");
         assertThat(creators(java.util.List.of(row))).isEmpty();
     }
+    @Test void nextMorningTracksDaylightSavingInShopTime() {
+        var day=java.time.LocalDate.of(2026,3,5);
+        var before=AnalyticsSchedules.next(day,"America/Los_Angeles").toInstant();
+        var after=AnalyticsSchedules.next(day.plusDays(1),"America/Los_Angeles").toInstant();
+        assertThat(java.time.Duration.between(before,after).toHours()).isEqualTo(23);
+        assertThat(after.atZone(java.time.ZoneId.of("America/Los_Angeles")).getHour()).isEqualTo(10);
+    }
+    @Test void liveUsesAttributedFiguresAndValidatesTimes() throws Exception {
+        var n=(com.fasterxml.jackson.databind.node.ObjectNode)new ObjectMapper().readTree("""
+                {"id":"5001","title":"收纳","start_time":"123","end_time":"321",
+                 "sales_performance":{"live_attributed_gmv":{"amount":"88.50","currency":"USD"},
+                 "live_attributed_sku_orders":5,"live_attributed_items_sold":6,"live_attributed_orders":3},
+                 "traffic":{"views":100,"product_impressions":90,"product_clicks":30},
+                 "interaction_performance":{"comments":9,"likes":20}}""");
+        assertThat(metric(n,Kind.LIVES)).containsEntry("orders",5L).containsEntry("views",100L)
+                .containsEntry("likes",20L).containsEntry("comments",9L).doesNotContainKeys("creator","products");
+        n.put("end_time","99");
+        assertThatThrownBy(()->metric(n,Kind.LIVES)).hasMessageContaining("时间");
+        n.put("end_time","987");
+        n.remove("traffic");
+        assertThatThrownBy(()->metric(n,Kind.LIVES)).hasMessageContaining("product_impressions");
+    }
     @Test void numbersMustBePresentAndNoImaginaryClickRate() throws Exception {
         var item=new ObjectMapper().readTree("""
             {"id":"7001","total_performance":{"gmv":{"amount":"27.5","currency":"USD"},"product_impressions":0,

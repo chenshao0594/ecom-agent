@@ -183,9 +183,24 @@ async def status(run: UUID):
     return {"status": "running" if run in running else "accepted"}
 
 
+def benchmark_cases():
+    def load(name):
+        return json.loads(Path(__file__).with_name(name).read_text(encoding="utf8"))
+    return load("selection-v1.json") + load("industry-v2.json")
+
+
+def summarize(rows):
+    groups = {}
+    for row in rows:
+        group = groups.setdefault(row["industry"], {"passed": 0, "total": 0})
+        group["total"] += 1
+        group["passed"] += int(row["passed"])
+    return {"suite": "selection-v2", "passed": sum(r["passed"] for r in rows), "groups": groups, "rows": rows}
+
+
 @app.get("/benchmark", dependencies=[Depends(authenticated)])
 def benchmark():
-    suite = json.loads(Path(__file__).with_name("selection-v1.json").read_text(encoding="utf8"))
+    suite = benchmark_cases()
     rows = []
     for case in suite:
         candidates = []
@@ -198,8 +213,8 @@ def benchmark():
             })
         expected = case["expected"]
         actual = [p.line for p in rules(candidates, len(expected))]
-        rows.append({"label": case["label"], "actual": actual, "expected": expected, "passed": actual == expected})
-    return {"suite": "selection-v1", "passed": sum(r["passed"] for r in rows), "rows": rows}
+        rows.append({"industry":case.get("industry","通用边界"), "products":case.get("products",[]), "label": case["label"], "actual": actual, "expected": expected, "passed": actual == expected})
+    return summarize(rows)
 
 
 class Trial(BaseModel):
@@ -217,15 +232,14 @@ def score_cases(answers):
         if not isinstance(answer, list) or len(answer) > 3 or any(type(n) is not int for n in answer):
             answer = []
         row.update(actual=answer, passed=answer == row["expected"])
-    report["passed"] = sum(r["passed"] for r in rows)
-    return report
+    return summarize(rows)
 
 
 @app.post("/benchmark", dependencies=[Depends(authenticated)])
 async def trial(req: Trial):
-    suite = json.loads(Path(__file__).with_name("selection-v1.json").read_text(encoding="utf8"))
+    suite = benchmark_cases()
     # Only features and the requested length are visible to the deployed model.
-    examples = [{"options": c["options"], "wanted": len(c["expected"])} for c in suite]
+    examples = [{"products": c.get("products", []), "options": c["options"], "wanted": len(c["expected"])} for c in suite]
     prompt = ("每题按报价行号从1开始，选前wanted个。每行是售价、保守贡献利润、可选预算状态。"
               "按预算内(含未设置)、可能超出预算、待补、超出预算分组，再按利润率降序。缺失成本和零售价排在有效值后，同率按行号升序。"
               "只返回 JSON 对象，answers 为按题目顺序的行号数组的数组。") + json.dumps(examples, ensure_ascii=False)

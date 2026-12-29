@@ -15,18 +15,24 @@ spec.loader.exec_module(agent)
 class SelectionBenchmark(TestCase):
     def test_fixed_labels(self):
         run = agent.benchmark()
-        self.assertEqual((8, 8), (len(run["rows"]), run["passed"]))
+        self.assertEqual((20, 20), (len(run["rows"]), run["passed"]))
+
+        self.assertEqual(7,len(run["groups"]))
+        for case in agent.benchmark_cases():
+            if "products" in case:
+                self.assertEqual(len(case["products"]),len(case["options"]))
+        self.assertEqual(2,run["groups"]["厨房工具"]["passed"])
 
     def test_bad_ranking_is_detected(self):
         with patch.object(agent, "rules", return_value=[]):
             self.assertEqual(0, agent.benchmark()["passed"])
 
     def test_untrusted_answers(self):
-        for bad in (None, [], "x", [[True]]*8, [[1.0]]*8):
+        for bad in (None, [], "x", [[True]]*20, [[1.0]]*20):
             self.assertEqual(0, agent.score_cases(bad)["passed"])
         answers = [case["expected"] for case in agent.benchmark()["rows"]]
         answers[0] = []
-        self.assertEqual(7, agent.score_cases(answers)["passed"])
+        self.assertEqual(19, agent.score_cases(answers)["passed"])
 
     def test_live_adapter_does_not_send_labels_and_keeps_usage_on_invalid_output(self):
         req = agent.Trial(run=uuid4(),engine="LIVE",model="fixture")

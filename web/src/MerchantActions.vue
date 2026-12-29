@@ -37,14 +37,24 @@ const form = ref(!!newProduct),
   object = ref(''),
   sku = ref('')
 const attribute = ref(''),
-  variants = ref<{ sku: string; value: string; price: string }[]>([])
+  axes = ref<string[]>([]),
+  variants = ref<{ options: string[]; sku: string; value: string; price: string }[]>([])
+function addAxis() {
+  axes.value.push('')
+  variants.value.forEach((r) => r.options.push(''))
+}
+function removeAxis(index: number) {
+  axes.value.splice(index, 1)
+  variants.value.forEach((r) => r.options.splice(index, 1))
+}
 function addVariants() {
   const base = data.value?.products.find((v) => v.id === product.value)?.sku || ''
   const demo = mode.value === 'DEMO'
+  axes.value = []
   attribute.value = demo ? '9' : ''
   variants.value = [
-    { sku: base, value: demo ? 'Blue' : '', price: amount.value },
-    { sku: demo ? base + '-R' : '', value: demo ? 'Red' : '', price: amount.value },
+    { options: [], sku: base, value: demo ? 'Blue' : '', price: amount.value },
+    { options: [], sku: demo ? base + '-R' : '', value: demo ? 'Red' : '', price: amount.value },
   ]
 }
 watch(product, () => {
@@ -66,6 +76,8 @@ async function imageData(f: File) {
   for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192))
   return btoa(raw)
 }
+const gallery = ref('')
+const extraWarehouses = ref('')
 const draftSpec = ref({ category: '', warehouse: '', kilograms: '', imageUri: '' })
 const amount = ref(''),
   currency = ref('USD'),
@@ -94,6 +106,8 @@ function defaults() {
   checks.value = ''
   supplier.value = ''
   if (kind.value === 'PURCHASE') object.value = 'PO-' + crypto.randomUUID().slice(0, 8).toUpperCase()
+  gallery.value = ''
+  extraWarehouses.value = ''
   draftSpec.value = { category: '', warehouse: '', kilograms: '', imageUri: '' }
   currency.value = kind.value === 'CREATE_DRAFT' ? data.value?.draftCurrency || '' : 'USD'
   if (mode.value !== 'DEMO') return
@@ -171,9 +185,14 @@ async function propose() {
         kind.value === 'CREATE_DRAFT'
           ? {
               ...draftSpec.value,
+              gallery: gallery.value
+                .split('\n')
+                .map((v) => v.trim())
+                .filter(Boolean),
+              extraWarehouses: extraWarehouses.value.split(/[,，\s]+/).filter(Boolean),
               ...(file.value ? { imageUri: 'local-upload', imageData: await imageData(file.value) } : {}),
               variants: variants.value.length
-                ? { attribute: attribute.value, rows: variants.value }
+                ? { attribute: attribute.value, additionalAttributes: axes.value, rows: variants.value }
                 : undefined,
             }
           : undefined,
@@ -294,8 +313,20 @@ onMounted(async () => {
                 <small>宽高 300 至 4000 像素，总计最多 800 万像素。上传会去除图片元数据。</small>
               </label>
               <label>
+                平台附图 URI
+                <textarea
+                  v-model="gallery"
+                  rows="3"
+                  placeholder="按展示顺序每行一张，最多 8 张，限已获授权的图片"
+                />
+              </label>
+              <label>
                 仓库 ID
                 <input required pattern="[0-9]{1,40}" v-model.trim="draftSpec.warehouse" />
+              </label>
+              <label>
+                其他仓库 ID
+                <input v-model.trim="extraWarehouses" placeholder="选填，最多 9 个，逗号分隔" />
               </label>
               <label>
                 包裹重量 kg
@@ -307,6 +338,14 @@ onMounted(async () => {
                   销售属性 ID
                   <input required v-model.trim="attribute" pattern="[0-9]{1,40}" />
                 </label>
+                <div class="fields" v-for="(_, index) in axes" :key="index">
+                  <label>
+                    销售属性 {{ index + 2 }} ID
+                    <input required pattern="[0-9]{1,40}" v-model.trim="axes[index]" />
+                  </label>
+                  <button type="button" @click="removeAxis(index)">移除此属性</button>
+                </div>
+                <button type="button" v-if="axes.length < 2" @click="addAxis">增加销售属性</button>
                 <p>填写 2 至 20 个规格，需包含档案 SKU 及其原草稿售价。每个规格单独定价、初始库存均为零。</p>
                 <div v-for="(row, i) in variants" :key="i" class="fields">
                   <label>
@@ -316,6 +355,10 @@ onMounted(async () => {
                   <label>
                     规格值
                     <input required maxlength="50" v-model.trim="row.value" />
+                  </label>
+                  <label v-for="(id, index) in axes" :key="index">
+                    属性 {{ id || index + 2 }} 规格值
+                    <input required maxlength="50" v-model.trim="row.options[index]" />
                   </label>
                   <label>
                     规格售价
@@ -328,7 +371,7 @@ onMounted(async () => {
                 <button
                   type="button"
                   v-if="variants.length < 20"
-                  @click="variants.push({ sku: '', value: '', price: amount })"
+                  @click="variants.push({ options: axes.map(() => ''), sku: '', value: '', price: amount })"
                 >
                   追加规格
                 </button>

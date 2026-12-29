@@ -64,7 +64,7 @@ class Partner(BaseHTTPRequestHandler):
         finance = self.command == "GET" and re.fullmatch(r"/finance/202501/orders/(T[0-9]{8}([123]))/statement_transactions", url.path)
         category = self.command == "GET" and re.fullmatch(r"/product/202309/categories/5001/(rules|attributes)", url.path)
         upload = self.command=="POST" and url.path=="/product/202309/images/upload"
-        performance = self.command=="GET" and url.path in ("/analytics/202605/shop_products/performance","/analytics/202605/shop_videos/performance")
+        performance = self.command=="GET" and url.path in ("/analytics/202605/shop_products/performance","/analytics/202605/shop_videos/performance","/analytics/202609/shop_lives/performance")
         payments = self.command == "GET" and url.path == "/finance/202605/payments"
         statements = self.command == "GET" and url.path == "/finance/202309/statements"
         if not (is_ads or is_action or finance or category or statements or payments or upload or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
@@ -118,13 +118,30 @@ class Partner(BaseHTTPRequestHandler):
             if q.get("shop_cipher") != cipher:
                 return self.reply(403, code=403)
             if performance:
-                if q["currency"]!="LOCAL" or q["sort_field"]!="gmv" or q["sort_order"]!="DESC":
+                live="shop_lives" in url.path
+                if q["currency"]!="LOCAL" or q["sort_field"]!=("live_attributed_gmv" if live else "gmv") or q["sort_order"]!="DESC":
                     return self.reply(400,code=400)
                 until = datetime.fromisoformat(q["end_date_lt"])-timedelta(days=1)
                 unit = {"GB":"GBP","US":"USD"}.get(market,"EUR")
                 def metrics(v,n,k,c):
                     return {"gmv":{"amount":str(v),"currency":unit},"sku_orders":n,"items_sold":n,
                             "product_impressions":k,"product_clicks":c,"add_cart_count":n*2}
+                if live:
+                    if q["account_type"]!="OFFICIAL_ACCOUNTS":
+                        return self.reply(400,code=400)
+                    start=int(until.replace(hour=15,tzinfo=timezone.utc).timestamp())
+                    def session(i,title,value,n,views,k,c):
+                        at=start+i*5400
+                        return {"id":str(5001+i),"title":title,"start_time":str(at),"end_time":str(at+3600),
+                                "traffic":{"views":views,"product_impressions":k,"product_clicks":c},
+                                "interaction_performance":{"comments":n*6,"likes":views//4},
+                                "sales_performance":{"live_attributed_gmv":{"amount":str(value),"currency":unit},
+                                                    "live_attributed_sku_orders":n,"live_attributed_items_sold":n+int(n>0)}}
+                    rows=[session(0,"打包技巧直播",288,12,780,1200,100),
+                          session(1,"收纳袋答疑",80,4,400,800,40),session(2,"出行预告",0,0,90,0,0)]
+                    part,token=page(rows,q)
+                    return self.reply(200,{"live_stream_sessions":part,"next_page_token":token,"total_count":len(rows),
+                                           "latest_available_date":until.date().isoformat()})
                 if "shop_videos" in url.path:
                     if q["account_type"]!="ALL":
                         return self.reply(400,code=400)
