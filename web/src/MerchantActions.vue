@@ -35,6 +35,7 @@ const form = ref(!!newProduct),
   product = ref(newProduct),
   object = ref(''),
   sku = ref('')
+const draftSpec = ref({ category: '', warehouse: '', kilograms: '', imageUri: '' })
 const amount = ref(''),
   currency = ref('USD'),
   quantity = ref(100),
@@ -60,7 +61,13 @@ function defaults() {
   checks.value = ''
   supplier.value = ''
   if (kind.value === 'PURCHASE') object.value = 'PO-' + crypto.randomUUID().slice(0, 8).toUpperCase()
+  draftSpec.value = { category: '', warehouse: '', kilograms: '', imageUri: '' }
   if (mode.value !== 'DEMO') return
+  if (kind.value === 'CREATE_DRAFT') {
+    amount.value = '30'
+    currency.value = 'USD'
+    draftSpec.value = { category: '5001', warehouse: '701', kilograms: '0.5', imageUri: 'demo/packing-cubes' }
+  }
   if (kind.value === 'PRICE') {
     object.value = '7001'
     sku.value = '8101'
@@ -120,20 +127,21 @@ async function propose() {
   busy.value = true
   error.value = ''
   try {
-    const money = kind.value === 'PRICE' || kind.value === 'AD_BUDGET',
+    const money = kind.value === 'CREATE_DRAFT' || kind.value === 'PRICE' || kind.value === 'AD_BUDGET',
       buy = kind.value === 'PURCHASE'
     const r = await api<{ id: string }>(endpoint, 'POST', {
       requestId: key.value,
       kind: kind.value,
       mode: mode.value,
-      objectId: object.value.trim(),
+      objectId: kind.value === 'CREATE_DRAFT' ? product.value : object.value.trim(),
+      draftSpec: kind.value === 'CREATE_DRAFT' ? draftSpec.value : undefined,
       skuId: seller.value ? sku.value.trim() : null,
       productId: kind.value === 'AD_BUDGET' ? null : product.value,
       amount: money ? amount.value : null,
       currency: money ? currency.value : null,
       quantity: buy ? quantity.value : null,
       supplier: buy ? supplier.value : null,
-      listingChecks: kind.value === 'PUBLISH' ? checks.value : null,
+      listingChecks: kind.value === 'PUBLISH' || kind.value === 'CREATE_DRAFT' ? checks.value : null,
       validMinutes: minutes.value,
       reason: reason.value,
       experimentId: experimentId || undefined,
@@ -219,7 +227,29 @@ onMounted(async () => {
             </select>
           </label>
           <div class="fields">
-            <label>
+            <template v-if="kind === 'CREATE_DRAFT'">
+              <p>
+                美国站单规格 · 只保存草稿，库存固定为
+                0。请先在商品档案保存标题与描述。正式建稿需提供已获授权的平台图片 URI。
+              </p>
+              <label>
+                末级类目 ID
+                <input required pattern="[0-9]{1,40}" v-model.trim="draftSpec.category" />
+              </label>
+              <label>
+                平台主图 URI
+                <input required maxlength="250" v-model.trim="draftSpec.imageUri" />
+              </label>
+              <label>
+                仓库 ID
+                <input required pattern="[0-9]{1,40}" v-model.trim="draftSpec.warehouse" />
+              </label>
+              <label>
+                包裹重量 kg
+                <input type="number" min="0.001" step="0.001" v-model="draftSpec.kilograms" required />
+              </label>
+            </template>
+            <label v-else>
               {{ kind === 'PURCHASE' ? '采购单编号' : kind === 'AD_BUDGET' ? '广告活动 ID' : '平台商品 ID' }}
               <input v-model.trim="object" :readonly="!!experimentId" maxlength="80" required />
             </label>
@@ -227,9 +257,9 @@ onMounted(async () => {
               平台 SKU ID
               <input v-model.trim="sku" inputmode="numeric" required />
             </label>
-            <template v-if="kind === 'PRICE' || kind === 'AD_BUDGET'">
+            <template v-if="kind === 'PRICE' || kind === 'AD_BUDGET' || kind === 'CREATE_DRAFT'">
               <label>
-                {{ kind === 'PRICE' ? '拟调整售价' : '拟调整日预算' }}
+                {{ kind === 'CREATE_DRAFT' ? '草稿售价' : kind === 'PRICE' ? '拟调整售价' : '拟调整日预算' }}
                 <input type="number" v-model="amount" min="0.000001" step="any" required />
               </label>
               <label>
@@ -258,7 +288,9 @@ onMounted(async () => {
             <button type="button" :disabled="busy || !object || !sku || !product" @click="inspectDraft">
               只读预检平台草稿
             </button>
-            <p v-if="mode === 'DEMO'">示例草稿 7902 / 8902，缺资料示例 7997 / 8997。</p>
+            <p v-if="mode === 'DEMO'">
+              示例草稿 7902 / 8902，缺资料示例 7997 / 8997，证件到期示例 7996 / 8996。
+            </p>
             <template v-if="preview">
               <p :class="{ alert: !preview.passed }">
                 草案 v{{ preview.version }} · 类目 {{ preview.category }} · {{ preview.checks }}
@@ -266,10 +298,10 @@ onMounted(async () => {
               <small style="overflow-wrap: anywhere">平台请求 {{ preview.request }}</small>
             </template>
             <small>
-              检查属性、资质附件和尺码等必填项。证件真实性、有效期和适用地区仍需人工核实。提交和执行时会再次检查。
+              检查属性、资质附件和尺码等必填项。按平台提供的时间检查证件有效期，真实性和适用地区仍需人工核实。提交和执行时会再次检查。
             </small>
           </div>
-          <label v-if="kind === 'PUBLISH'">
+          <label v-if="kind === 'PUBLISH' || kind === 'CREATE_DRAFT'">
             类目、主图和资质核查依据
             <textarea
               v-model.trim="checks"

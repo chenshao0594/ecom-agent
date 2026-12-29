@@ -1,6 +1,7 @@
 package cn.ecom.pilot;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -16,6 +17,10 @@ import static cn.ecom.pilot.Store.*;
 
 @Service
 class MerchantActions {
+    record DraftSpec(@NotBlank @Pattern(regexp="[0-9]{1,40}") String category,
+                     @NotBlank @Pattern(regexp="[a-zA-Z0-9_./~-]{1,250}") String imageUri,
+                     @NotBlank @Pattern(regexp="[0-9]{1,40}") String warehouse,
+                     @NotNull @Positive @Digits(integer=4,fraction=3) BigDecimal kilograms) {}
     record Proposal(@NotNull UUID requestId,@NotNull Kind kind,@NotNull Mode mode,
             @NotBlank @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9_-]{0,79}") String objectId,
             @Pattern(regexp="[0-9]{1,40}") String skuId,@Size(max=64) String productId,
@@ -24,7 +29,9 @@ class MerchantActions {
             @Size(max=100) String supplier,@Size(max=500) String listingChecks,
             @Min(1) @Max(10080) int validMinutes,@NotBlank @Size(max=600) String reason,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-            @Size(max=64) String experimentId) {}
+            @Size(max=64) String experimentId,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            @Valid DraftSpec draftSpec) {}
     record Decision(@Min(1) int version,@NotBlank @Size(max=600) String note) {}
     record Outcome(@Min(1) int version,@NotNull LocalDate observedOn,@NotBlank @Size(max=300) String source,
                    @NotBlank @Size(max=600) String finding) {}
@@ -138,7 +145,7 @@ class MerchantActions {
                    @NotBlank @Pattern(regexp="[0-9]{1,40}") String skuId,@NotBlank @Size(max=64) String productId) {}
     Object preview(Context c,Preview in) {
         var input=new Proposal(UUID.randomUUID(),Kind.PUBLISH,in.mode,in.objectId,in.skuId,in.productId,
-                null,null,null,null,"只读检查",1,"只读检查",null);
+                null,null,null,null,"只读检查",1,"只读检查",null,null);
         var plan=access(c,false,()->plan(c,input));
         var observation=read(plan.target);
         return access(c,false,()->{
@@ -185,7 +192,15 @@ class MerchantActions {
         openShop(c); checkKind(c,in.kind);
         var shop=s.one("select market,time_zone from shop where tenant=? and id=?",c.tenant,c.shop);
         boolean seller=in.kind==Kind.PRICE || in.kind==Kind.PUBLISH;
-        if (in.kind!=Kind.PURCHASE && !in.objectId.matches("[0-9]{1,40}")) throw bad("平台对象编号须为数字");
+        if (in.kind==Kind.CREATE_DRAFT) {
+            if (in.draftSpec==null || !in.objectId.equals(in.productId) || !"US".equals(shop.get("market")) || !"USD".equals(in.currency))
+                throw bad("新建草稿需选择美国站商品、美元价格、主图 URI、类目、仓库和包裹重量");
+            if (!s.db.queryForList("""
+                select id from merchant_action where tenant=? and shop_id=? and kind='CREATE_DRAFT' and product_id=?
+                and source_mode=? and state not in ('REJECTED','CANCELLED','STALE','EXPIRED','NO_EFFECT')
+                """,c.tenant,c.shop,in.productId,in.mode.name()).isEmpty()) throw conflict("该商品已有草稿申请，请核查原申请");
+        }
+        if (in.kind!=Kind.CREATE_DRAFT && in.kind!=Kind.PURCHASE && !in.objectId.matches("[0-9]{1,40}")) throw bad("平台对象编号须为数字");
         if (seller && in.skuId==null) throw bad("请指定要核对的平台 SKU 编号");
         var t=gateway.target(c.tenant,c.shop,(String)shop.get("market"),in.kind,in.mode,in.objectId,seller?in.skuId:"");
         var desired=new TreeMap<String,String>();
@@ -211,7 +226,14 @@ class MerchantActions {
             product=(String)p.get("id");
             desired.put("sellerSku",(String)p.get("sku"));
             desired.put("sourceTask",(String)p.get("task_id"));
-            if (in.kind==Kind.PUBLISH) {
+            if (in.kind==Kind.PUBLISH || in.kind==Kind.CREATE_DRAFT) {
+                if (in.kind==Kind.CREATE_DRAFT) {
+                    desired.put("category",in.draftSpec.category);
+                    desired.put("imageUri",in.draftSpec.imageUri);
+                    desired.put("warehouse",in.draftSpec.warehouse);
+                    desired.put("kilograms",money(in.draftSpec.kilograms.toPlainString()));
+                    desired.put("inventory","0");
+                }
                 if (p.get("draft")==null || in.listingChecks==null || in.listingChecks.isBlank()) throw bad("须先保存刊登草案并填写类目、图片和资质核查依据");
                 var draft=s.decode(p.get("draft"),OBJECT);
                 String title=Objects.toString(draft.get("title"),"").strip(), description=Objects.toString(draft.get("description"),"").strip();
@@ -236,7 +258,7 @@ class MerchantActions {
                 desired.put("validUntil",quote.get("valid_until")); desired.put("quoteBatch",basis.quoteBatch()); desired.put("quoteLine",String.valueOf(basis.candidate().line()));
             }
         }
-        if (in.kind==Kind.PRICE || in.kind==Kind.AD_BUDGET) {
+        if (in.kind==Kind.PRICE || in.kind==Kind.AD_BUDGET || in.kind==Kind.CREATE_DRAFT) {
             if (in.amount==null || in.currency==null) throw bad("请填写目标金额和币种");
             Currency currency;
             try { currency=Currency.getInstance(in.currency); } catch (IllegalArgumentException e) { throw bad("币种无效"); }
@@ -259,7 +281,7 @@ class MerchantActions {
             throw conflict("上架预检未通过，请处理 "+old.get("requiredChecks"));
         if (kind==Kind.AD_BUDGET && !"BUDGET_MODE_DAY".equals(old.get("budgetMode"))) throw conflict("当前活动未采用日预算");
         if (kind==Kind.PURCHASE && !Set.of("UNISSUED","NOT_PLACED").contains(old.get("status"))) throw conflict("该采购单在接收方已存在");
-        if (d.containsKey("amount") && (!d.get("currency").equals(old.get("currency")) || d.get("amount").equals(old.get("amount"))))
+        if (kind!=Kind.CREATE_DRAFT && d.containsKey("amount") && (!d.get("currency").equals(old.get("currency")) || d.get("amount").equals(old.get("amount"))))
             throw conflict("请核对原币种，并填写有变化的目标金额");
     }
     private Target target(Map<String,Object> r) {
@@ -268,7 +290,7 @@ class MerchantActions {
                 (String)r.get("account_id"),(String)r.get("object_id"),(String)r.get("sku_id"));
     }
     private String resource(Target t) {
-        String family=switch(t.kind()) { case PRICE,PUBLISH -> "product"; case AD_BUDGET -> "campaign"; case PURCHASE -> "purchase"; };
+        String family=switch(t.kind()) { case PRICE,PUBLISH -> "product"; case CREATE_DRAFT -> "draft"; case AD_BUDGET -> "campaign"; case PURCHASE -> "purchase"; };
         return TikTokShop.digest(s.encode(List.of(t.mode(),family,t.account(),t.object())));
     }
     private void admin(Context c) {
@@ -385,7 +407,7 @@ class MerchantActions {
         var t=target(r);
         if (t.mode()==Mode.DOCUMENT) throw conflict("请导入供应商回执进行核验");
         Observation observed;
-        try { observed=read(t); }
+        try { observed=t.kind()==Kind.CREATE_DRAFT?gateway.readDraft(t,(String)r.get("submit_ref")):read(t); }
         catch (RuntimeException e) {
             access(c,true,()->{var current=checked(c,id); if ("SUBMITTED".equals(current.get("state")))
                     change(audit,current,"UNCERTAIN","接收方状态无法读取，需要复核",Map.of()); return null;});
@@ -413,6 +435,8 @@ class MerchantActions {
     }
     private boolean matches(Target t,String id,Map<String,String> d,Map<String,String> o) {
         return switch (t.kind()) {
+            case CREATE_DRAFT -> "DRAFT".equals(o.get("status")) && id.equals(o.get("operationId"))
+                    && same(d,o,"title","description","sellerSku","category","imageUri","currency","amount","kilograms");
             case PRICE -> "ACTIVATE".equals(o.get("status")) && same(d,o,"sellerSku","currency","amount");
             case AD_BUDGET -> "BUDGET_MODE_DAY".equals(o.get("budgetMode")) && same(d,o,"currency","amount");
             case PUBLISH -> "ACTIVATE".equals(o.get("status")) && same(d,o,"sellerSku","title","description");
@@ -523,7 +547,15 @@ class MerchantActions {
         evidence.put("reference",reference); evidence.put("filename",file.name()); evidence.put("digest",TikTokShop.digest(file.text()));
         evidence.put("csv",file.text());
         if (t.mode()!=Mode.DOCUMENT) {
-            var observed=read(t);
+            Observation observed;
+            if (t.kind()==Kind.CREATE_DRAFT) {
+                if (!"CONFIRMED".equals(outcome) || !reference.matches("[0-9]{1,40}"))
+                    throw bad("建稿回执须填写 CONFIRMED 和已生成的平台商品编号");
+                if (r.get("submit_ref") instanceof String known && !known.startsWith(reference+":"))
+                    throw conflict("与平台已返回的商品编号不一致");
+                try { observed=gateway.readDraft(t,reference); }
+                catch (RuntimeException invalid) { throw conflict("未能核实平台草稿，保留待核验"); }
+            } else observed=read(t);
             var d=s.decode(r.get("proposed"),STRINGS);
             boolean consistent=outcome.equals("CONFIRMED")?matches(t,id,d,observed.values()):
                     rejectedListing(t,d,observed.values()) || s.decode(r.get("before_data"),SNAPSHOT).values().equals(observed.values());
@@ -532,6 +564,7 @@ class MerchantActions {
         }
         access(c,true,()->{
             admin(c); var current=checked(c,id); version(current,expected);
+            if (t.kind()==Kind.CREATE_DRAFT && !stillAuthorized(c,current)) throw conflict("授权已变更，无法登记");
             change(c,current,outcome,"管理员核对接收方凭据 "+reference,evidence); return null;
         });
     }

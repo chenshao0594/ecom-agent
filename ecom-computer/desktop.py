@@ -16,6 +16,7 @@ import httpx
 from fastapi import APIRouter, WebSocket
 from pydantic import BaseModel, ConfigDict, Field
 
+from isolation import environment
 from rfb import relay, terminate
 
 log = logging.getLogger("uvicorn.error")
@@ -156,8 +157,7 @@ class Desk:
     async def desktop(self, home):
         display = ":" + str(self.display)
         auth = home + "/.Xauthority"
-        self.env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "HOME": home, "TMPDIR": home,
-                    "XAUTHORITY": auth, "DISPLAY": display, "XDG_RUNTIME_DIR": home}
+        self.env = environment(home, display)
         Path(auth).touch(mode=0o600)
         cookie = await asyncio.create_subprocess_exec("xauth", "-f", auth, "add", display, ".",
                                                       secrets.token_hex(16), env=self.env)
@@ -173,6 +173,7 @@ class Desk:
                 await asyncio.sleep(0.04)
             context = await self.app.state.pw.chromium.launch_persistent_context(
                 home + "/browser", headless=False, env=self.env, no_viewport=True,
+                chromium_sandbox=self.app.state.sandbox,
                 args=["--kiosk", "--window-position=0,0", "--window-size=1024,720", "--disable-extensions",
                       "--disable-save-password-bubble", "--disable-session-crashed-bubble", "--no-first-run",
                       "--disable-background-networking", "--disable-sync", "--no-default-browser-check"],

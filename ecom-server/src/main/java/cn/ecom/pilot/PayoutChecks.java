@@ -65,6 +65,41 @@ class PayoutChecks {
         return new Report(base.get("cycle_start"),base.get("cycle_end"),lines,
                 lines.values().stream().filter(l->!"一致".equals(l.outcome)).count());
     }
+    record FromCycle(@NotBlank String cycle,@NotBlank String bankBook) {}
+    static String payoutCsv(String shop,String market,String id,FinanceCycles.Cycle data) {
+        if (data.payments()==null) throw bad("请先读取打款记录");
+        var lines=new StringBuilder("platform_shop_id,market,cycle_start,cycle_end,posted_on,payout_id,statement_id,transaction_id,currency,amount\n");
+        int count=0;
+        for (var p:data.payments()) {
+            if (!"PAID".equals(p.status())) continue;
+            lines.append(String.join(",",FinanceCycles.identifier(shop),FinanceCycles.identifier(market),data.start().toString(),
+                    data.end().toString(),p.day().toString(),FinanceCycles.identifier(p.id()),"cycle-"+id,p.id(),
+                    p.currency(),p.paid().toPlainString())).append('\n');
+            count++;
+        }
+        if (count==0) throw bad("该周期没有已打款明细");
+        return lines.toString();
+    }
+
+    @PostMapping("/from-cycle")
+    Object fromCycle(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
+                     Principal principal,@Valid @RequestBody FromCycle input) {
+        String actor=principal.getName();
+        return s.feature(tenant,actor,shop,true,"diagnosis",()->{
+            s.checkShop(actor,shop);
+            if (!s.rbac.has(tenant,actor,"ecom:material:create")) throw s.denied(tenant,actor,shop,"缺少生成打款资料权限");
+            s.checkMaterial(actor,input.bankBook);
+            var c=sync.connection(shop,connection);
+            var snapshot=s.one("select id,payload from finance_cycle where tenant=? and connection_id=? and id=?",tenant,connection,input.cycle);
+            var data=s.decode(snapshot.get("payload"),new TypeReference<FinanceCycles.Cycle>(){});
+            String id=(String)snapshot.get("id");
+            var csv=payoutCsv((String)c.get("remote_id"),(String)c.get("market"),id,data);
+            var material=materials.ingest(tenant,shop,"PAYOUT_BOOK","TikTok-Paid-"+id+".csv",
+                    csv.getBytes(java.nio.charset.StandardCharsets.UTF_8),actor);
+            return create(tenant,shop,connection,principal,new Pair((String)material.get("id"),input.bankBook));
+        });
+    }
+
     @PostMapping Object create(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                                Principal principal,@Valid @RequestBody Pair pair) {
         String actor=principal.getName();

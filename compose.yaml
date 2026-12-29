@@ -80,6 +80,7 @@ services:
     environment:
       SERVER_URL: http://server:8080
       COMPUTER_KEY: ${COMPUTER_KEY:?}
+      CHROMIUM_SANDBOX: ${CHROMIUM_SANDBOX:-false}
     networks: [control,sources]
     healthcheck:
       test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://127.0.0.1:8102/health', timeout=2).close()"]

@@ -49,6 +49,14 @@ class Dispatch {
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         catch (java.io.IOException e) { log.warn("任务 {} 等待批次到期后恢复",job.task()); }
     }
+    Object benchmark() {
+        try {
+            var reply=client.send(request("/benchmark").GET().build(),HttpResponse.BodyHandlers.ofString());
+            if (reply.statusCode()==200) return s.json.readTree(reply.body());
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        catch (java.io.IOException e) { log.warn("选品回归服务不可用"); }
+        throw Store.conflict("选品回归服务不可用，请稍后重试");
+    }
     private HttpRequest.Builder request(String path) {
         return HttpRequest.newBuilder(URI.create(url+path)).timeout(Duration.ofSeconds(4)).header("Authorization","Bearer "+key);
     }

@@ -1,0 +1,83 @@
+package cn.ecom.pilot;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+import java.math.BigDecimal;
+import java.security.Principal;
+import java.util.*;
+import static cn.ecom.pilot.Store.*;
+
+@RestController
+@RequestMapping("/api/platform/usage/{tenant}/research/bills")
+@PreAuthorize("@ss.hasPermission('system:usage:configure') and @ss.hasPermission('system:usage:query')")
+class ModelBills {
+    private final Store s;
+    ModelBills(Store s) { this.s=s; }
+    record Entry(@NotBlank @Pattern(regexp="[a-zA-Z0-9._:-]{1,160}") String reference,
+                 @NotNull @Min(0) Integer input,@NotNull @Min(0) Integer output,
+                 @NotNull @PositiveOrZero @Digits(integer=10,fraction=8) BigDecimal usd) {}
+    record Invoice(@NotNull @Size(max=5000) List<@Valid @NotNull Entry> entries) {}
+    record Local(String reference,Integer input,Integer output,BigDecimal usd,String state) {}
+    record Difference(String reference,Local local,Entry provider,String status) {}
+    static List<Difference> compare(List<Local> runs,List<Entry> invoice) {
+        Map<String,Entry> refs=new TreeMap<>();
+        for (var entry:invoice) if (refs.put(entry.reference,entry)!=null) throw bad("供应商账单请求编号重复");
+        var rows=new ArrayList<Difference>();
+        for (var r:runs) {
+            var e=refs.remove(r.reference);
+            String status=!"SETTLED".equals(r.state)?"待回执":e==null?"仅系统":
+                    !e.input.equals(r.input)||!e.output.equals(r.output)?"用量不符":
+                    e.usd.compareTo(r.usd)!=0?"费用不符":"一致";
+            rows.add(new Difference(r.reference,r,e,status));
+        }
+        refs.forEach((k,e)->rows.add(new Difference(k,null,e,"仅供应商")));
+        return rows;
+    }
+    private List<Local> ledger(String tenant,String engine,String month) {
+        if (!Set.of("REPLAY","LIVE").contains(engine)||!month.matches("[0-9]{4}-(0[1-9]|1[0-2])")) throw bad("期次或计量方式无效");
+        s.one("select id from workspace where id=?",tenant);
+        return s.db.query("""
+            select run_id,provider_ref,meter_state,input_units,output_units,cost from research_run
+            where tenant=? and engine=? and month_key=? and meter_state in ('SETTLED','UNKNOWN','STARTED')
+            order by run_id limit 5001""",(r,i)->new Local(Objects.toString(r.getString("provider_ref"),
+                ("REPLAY".equals(engine)?"demo-":"local-")+r.getString("run_id")),
+                (Integer)r.getObject("input_units"),(Integer)r.getObject("output_units"),
+                r.getBigDecimal("cost"),r.getString("meter_state")),tenant,engine,month);
+    }
+    @GetMapping Object get(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,
+                           @RequestParam(required=false) String id) {
+        var runs=ledger(tenant,engine,month);
+        var history=s.db.queryForList("""
+            select id,actor,checked_at from model_bill where tenant=? and engine=? and month_key=? order by checked_at desc limit 50""",
+            tenant,engine,month);
+        var out=new LinkedHashMap<String,Object>();
+        out.put("history",history);out.put("ledger",runs);
+        if (id!=null || !history.isEmpty()) {
+            var row=s.one("select id,result from model_bill where tenant=? and engine=? and month_key=? and id=?",
+                    tenant,engine,month,id==null?history.getFirst().get("id"):id);
+            out.put("id",row.get("id"));
+            out.put("rows",s.decode(row.get("result"),new TypeReference<List<Difference>>(){}));
+        }
+        return out;
+    }
+    @PostMapping Object reconcile(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,
+                      Principal actor,@Valid @RequestBody Invoice invoice) {
+        return s.scoped(tenant,()->{
+            s.lockWorkspace(tenant);
+            var runs=ledger(tenant,engine,month);
+            if (runs.size()>5000) throw bad("该月超过 5000 笔，不生成部分核对结果");
+            String result=s.encode(compare(runs,invoice.entries));
+            var last=s.db.queryForList("""
+                    select id,result from model_bill where tenant=? and engine=? and month_key=? order by checked_at desc limit 1""",
+                    tenant,engine,month);
+            if (!last.isEmpty() && result.equals(last.getFirst().get("result"))) return Map.of("id",last.getFirst().get("id"));
+            String id=id();
+            s.db.update("insert into model_bill(tenant,id,actor,engine,month_key,result) values(?,?,?,?,?,?)",tenant,id,actor.getName(),engine,month,result);
+            s.record(tenant,actor.getName(),id,"核对模型账单 "+engine+" "+month);
+            return Map.of("id",id);
+        });
+    }
+}

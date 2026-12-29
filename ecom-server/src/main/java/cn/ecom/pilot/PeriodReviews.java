@@ -82,6 +82,7 @@ class PeriodReviews {
         var data=new LinkedHashMap<String,Object>();
         data.put("dates",dates);
         data.put("history",history);
+        if ("MONTH".equals(cadence)) data.put("dictionary",dictionary(shop));
         if (history.isEmpty()) return data;
         int selected=refresh || revision==null?(int)history.getFirst().get("revision"):revision;
         var item=s.one("""
@@ -112,7 +113,9 @@ class PeriodReviews {
             body.put("returns",returns(shop,zone,until,asOf));
         } else {
             body.put("stock",closingStock(shop,zone,dates.to,asOf));
-            body.put("feedback",feedback(shop,dates.to,asOf));
+            var rules=dictionary(shop);
+            body.put("dictionary",rules);
+            body.put("feedback",feedback(shop,dates.to,asOf,rules.terms));
         }
         var json=s.encode(body);
         if (!prev.isEmpty() && s.decode(json,BODY).equals(s.decode(prev.getFirst().get("payload"),BODY))) return;
@@ -194,9 +197,46 @@ class PeriodReviews {
         return result;
     }
 
+    record Dictionary(int revision,Map<String,String> terms) {}
+    private Dictionary dictionary(String shop) {
+        var rows=s.db.queryForList("""
+            select revision,terms from feedback_alias where tenant=? and shop_id=? order by revision desc limit 1
+            """,s.tenant(),shop);
+        if (rows.isEmpty()) return new Dictionary(0,Map.of());
+        return new Dictionary((int)rows.getFirst().get("revision"),s.decode(rows.getFirst().get("terms"),DATA));
+    }
+    private static String normalize(String term) {
+        return term.strip().replaceAll("\\s+"," ");
+    }
+    static Map<String,String> validated(Map<String,String> entries) {
+        if (entries==null || entries.size()>100) throw bad("每店最多 100 条归并规则");
+        var terms=new TreeMap<String,String>();
+        entries.forEach((source,name)->{
+            String key=normalize(source),label=normalize(Objects.toString(name,""));
+            if (key.isEmpty() || label.isEmpty() || key.length()>60 || label.length()>60 ||
+                    key.contains("=") || label.contains("=") || terms.put(key,label)!=null)
+                throw bad("每条规则须包含原词和统一名称，各最多 60 字，原词不可重复");
+        });
+        if (terms.values().stream().anyMatch(terms::containsKey)) throw bad("请直接指向最终名称，不能循环或多次归并");
+        return terms;
+    }
+    Object update(String shop,String actor,Dictionary input,LocalDate end) {
+        s.checkShop(actor,shop);
+        var prior=dictionary(shop);
+        if (prior.revision!=input.revision) throw conflict("反馈归并规则已更新，请刷新");
+        var terms=validated(input.terms);
+        if (!terms.equals(prior.terms)) s.db.update("""
+            insert into feedback_alias(tenant,shop_id,revision,actor,terms) values(?,?,?,?,?)
+            """,s.tenant(),shop,prior.revision+1,actor,s.encode(terms));
+        return read(shop,actor,"MONTH",end,null,true);
+    }
+
     record Feedback(String sku,String reason,long issues,long sample,int days,BigDecimal rate,
                     List<Map<String,Object>> sources) {}
     List<Feedback> feedback(String shop,LocalDate day,Instant known) {
+        return feedback(shop,day,known,Map.of());
+    }
+    List<Feedback> feedback(String shop,LocalDate day,Instant known,Map<String,String> terms) {
         var rows=s.db.queryForList("""
             select * from (select o.*,row_number() over(partition by o.sku,o.business_date order by o.seq desc) rn
             from daily_observation o join material m on m.tenant=o.tenant and m.id=o.material_id
@@ -212,12 +252,13 @@ class PeriodReviews {
         for (var row:rows) {
             var values=s.decode(row.get("data"),DATA);
             if (values.getOrDefault("feedback_sample","").isBlank()) continue;
-            String reason=values.get("issue_reason").strip().replaceAll("\\s+"," ");
+            String raw=normalize(values.get("issue_reason"));
+            String reason=terms.getOrDefault(raw,raw);
             var topic=new Topic((String)row.get("sku"),reason);
             var counts=groups.computeIfAbsent(topic,k->new Counts());
             counts.issues+=Long.parseLong(values.get("issue_count"));
             counts.sample+=Long.parseLong(values.get("feedback_sample"));
-            counts.sources.add(Map.of("day",row.get("business_date"),"material",row.get("material_id"),"line",row.get("line")));
+            counts.sources.add(Map.of("reason",raw,"day",row.get("business_date"),"material",row.get("material_id"),"line",row.get("line")));
         }
         var result=new ArrayList<Feedback>();
         groups.forEach((k,c)->result.add(new Feedback(k.sku,k.reason,c.issues,c.sample,c.sources.size(),
@@ -275,6 +316,12 @@ class PeriodReviewApi {
     Object read(@PathVariable String tenant,@PathVariable String shop,@RequestParam String cadence,
                 @RequestParam(required=false) LocalDate end,@RequestParam(required=false) Integer revision,Principal actor) {
         return s.feature(tenant,actor.getName(),shop,false,"diagnosis",()->reviews.read(shop,actor.getName(),cadence,end,revision,false));
+    }
+    @PutMapping("/topics")
+    @PreAuthorize("@ss.hasPermission('ecom:diagnosis:period') and @ss.hasPermission('ecom:diagnosis:query')")
+    Object update(@PathVariable String tenant,@PathVariable String shop,@RequestParam LocalDate end,Principal actor,
+                  @RequestBody PeriodReviews.Dictionary input) {
+        return s.feature(tenant,actor.getName(),shop,true,"diagnosis",()->reviews.update(shop,actor.getName(),input,end));
     }
     @PostMapping
     @PreAuthorize("@ss.hasPermission('ecom:diagnosis:period')")

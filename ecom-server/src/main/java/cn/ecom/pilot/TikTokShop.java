@@ -52,6 +52,9 @@ class TikTokShop {
     JsonNode writeConfig(String tenant,String shop) {
         return config(tenant,shop,".writes.json");
     }
+    JsonNode erpConfig(String tenant,String shop) {
+        return config(tenant,shop,".erp.json");
+    }
     JsonNode adsConfig(String tenant,String shop) {
         return config(tenant,shop,".ads.json");
     }

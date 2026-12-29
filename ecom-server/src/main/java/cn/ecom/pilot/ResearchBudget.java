@@ -151,16 +151,20 @@ class ResearchBudget {
         return new Plan(card.revision,card.engine,card.model,INPUT,OUTPUT);
     }
     String settle(String tenant,String task,String run,int input,int output) {
+        return settle(tenant,task,run,input,output,null);
+    }
+    String settle(String tenant,String task,String run,int input,int output,String reference) {
         s.lockWorkspace(tenant);
         var row=s.one("select * from research_run where tenant=? and task_id=? and run_id=? for update",tenant,task,run);
-        if ("SETTLED".equals(row.get("meter_state")) && Objects.equals(row.get("input_units"),input)
+        if ("REPLAY".equals(row.get("engine"))) reference="demo-"+run;
+        if ("SETTLED".equals(row.get("meter_state")) && Objects.equals(reference,row.get("provider_ref")) && Objects.equals(row.get("input_units"),input)
                 && Objects.equals(row.get("output_units"),output)) return (String)row.get("engine");
         if (!Set.of("STARTED","UNKNOWN").contains(row.get("meter_state"))) throw conflict("该批次无法重复或越权结算");
         var policy=cards(tenant).stream().filter(p->p.revision==(int)row.get("revision")).findFirst().orElseThrow();
         BigDecimal amount=policy.price(input,output);
         s.db.update("""
-            update research_run set meter_state='SETTLED',input_units=?,output_units=?,cost=? where tenant=? and task_id=? and run_id=?
-            """,input,output,amount,tenant,task,run);
+            update research_run set meter_state='SETTLED',input_units=?,output_units=?,cost=?,provider_ref=? where tenant=? and task_id=? and run_id=?
+            """,input,output,amount,reference,tenant,task,run);
         if (amount.compareTo((BigDecimal)row.get("cost"))>0)
             s.record(tenant,"agent",task,"实际用量超出模型费用预留，请核对服务商账单");
         return (String)row.get("engine");
@@ -185,7 +189,11 @@ class ResearchBudget {
 @RequestMapping("/api/platform/usage/{tenant}/research")
 class ResearchBudgetApi {
     private final ResearchBudget budget;
-    ResearchBudgetApi(ResearchBudget budget) { this.budget=budget; }
+    private final Dispatch dispatch;
+    ResearchBudgetApi(ResearchBudget budget,Dispatch dispatch) { this.budget=budget;this.dispatch=dispatch; }
+    @GetMapping("/benchmark")
+    @PreAuthorize("@ss.hasPermission('system:usage:query')")
+    Object benchmark() { return dispatch.benchmark(); }
     @GetMapping
     @PreAuthorize("@ss.hasPermission('system:usage:query')")
     Object history(@PathVariable String tenant) { return budget.dashboard(tenant); }

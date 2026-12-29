@@ -46,7 +46,7 @@ if __name__ == "__main__":
         start([uvicorn,"main:app","--host","127.0.0.1","--port","18101","--no-access-log"], "ecom-agent",
               ("AGENT_KEY","OPENAI_MODEL","OPENAI_API_KEY"), SERVER_URL=server, COMPUTER_URL=computer)
         start([uvicorn,"main:app","--host","127.0.0.1","--port","18102","--no-access-log"], "ecom-computer",
-              ("COMPUTER_KEY","CHROMIUM_EXECUTABLE","CATALOG_DIR"), SERVER_URL=server)
+              ("COMPUTER_KEY","CHROMIUM_EXECUTABLE","CATALOG_DIR","CHROMIUM_SANDBOX"), SERVER_URL=server)
         start(["node","node_modules/vite/bin/vite.js","--host","127.0.0.1"],"web")
         while all(p.poll() is None for p in processes):
             time.sleep(0.5)

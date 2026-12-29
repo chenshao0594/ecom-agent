@@ -22,6 +22,9 @@ def main():
         page.get_by_role("button", name="资源用量").click()
         page.locator(".record").filter(has_text=tenant).get_by_role("button", name="模型预算与评测").click()
         area = page.get_by_role("region", name="选品模型预算")
+        area.get_by_text("固定标注集回归").click()
+        area.get_by_role("button", name="运行离线回归").click()
+        expect(area).to_contain_text("通过 8 / 8")
         area.get_by_label("分析方式").select_option("REPLAY")
         area.get_by_label("每月上限 USD").fill("0.01")
         area.get_by_role("button", name="发布新版本").click()
@@ -37,6 +40,17 @@ def main():
         assert report["analysisRevision"] == 2 and "模拟" in report["method"]
         state = platform.call("GET", path)
         assert 0 < state["used"] < state["reserve"] and state["stats"][0]["held"] == 0
+        bill = path + "/bills?engine=REPLAY&month=" + state["month"]
+        member.call("GET", bill, status=403)
+        entry = platform.call("GET", bill)["ledger"][0]
+        assert entry.pop("state") == "SETTLED" and entry["reference"].startswith("demo-")
+        platform.call("POST", bill, json={"entries": [entry, entry]}, status=400)
+        result = platform.call("POST", bill, json={"entries": [entry]})
+        assert platform.call("POST", bill, json={"entries": [entry]}) == result
+        platform.call("POST", bill, json={"entries": [{**entry, "usd": 0}]})
+        assert platform.call("GET", bill)["rows"][0]["status"] == "费用不符"
+        assert platform.call("GET", bill+"&id="+result["id"])["rows"][0]["status"] == "一致"
+        assert platform.call("GET", bill.replace("REPLAY","LIVE"))["history"] == []
         usage = next(r for r in platform.call("GET", "/api/platform/usage") if r["id"] == tenant)
         assert usage["model_input"] == usage["model_output"] == 0
         line = report["items"][0]["candidate"]["line"]

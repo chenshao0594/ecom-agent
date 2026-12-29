@@ -31,4 +31,22 @@ class ListingRulesTest {
         assertThatThrownBy(()->ListingRules.check(p,attrs,json.createObjectNode())).hasMessageContaining("完整");
         assertThatThrownBy(()->ListingRules.leaf(json.readTree("{\"category_chains\":[{\"id\":\"../\"}]}"))).hasMessageContaining("末级");
     }
+    @Test void expirationUsesUtcSecondsAndRejectsMissingOrMalformedDates() throws Exception {
+        var product=json.readTree("""
+            {"main_images":[{"uri":"a"}],"skus":[{"id":"1"}],"certifications":[{"id":"42","files":[{"id":"file"}]}]}
+            """);
+        var rules=json.readTree("""
+            {"product_certifications":[{"id":"42","is_required":true,"expiration_date":{"is_required":true}}]}
+            """);
+        var attrs=json.readTree("{\"attributes\":[]}");
+        var now=java.time.Instant.parse("2026-01-01T00:00:00Z");
+        var proof=(com.fasterxml.jackson.databind.node.ObjectNode)product.at("/certifications/0");
+        assertThat(ListingRules.check(product,attrs,rules,now)).containsExactly("缺少资质有效期 42");
+        proof.put("expiration_date",now.toEpochMilli());
+        assertThat(ListingRules.check(product,attrs,rules,now)).containsExactly("资质有效期格式异常 42");
+        proof.put("expiration_date",now.getEpochSecond());
+        assertThat(ListingRules.check(product,attrs,rules,now)).containsExactly("资质已到期 42");
+        proof.put("expiration_date",now.getEpochSecond()+1);
+        assertThat(ListingRules.check(product,attrs,rules,now)).isEmpty();
+    }
 }

@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("DEMO_STATE_DIR", "/state"))
 LOCK = threading.Lock()
 PRODUCT = re.compile(r"/product/202309/products/(700[1-3]|79[0-9]{2,12})(/(partial_edit|prices/update))?")
-PURCHASE = re.compile(r"/demo/supplier/orders/([A-Za-z0-9][A-Za-z0-9_-]{0,79})")
+PURCHASE = re.compile(r"/v1/purchase-orders/([A-Za-z0-9][A-Za-z0-9_-]{0,79})")
 ADS = "/open_api/v1.3/"
 
 
@@ -40,20 +40,37 @@ def initial_product(key):
     return {"id": key, "status": "DRAFT" if draft else "ACTIVATE", "title": "Sample packing cubes",
             "description": "Seller draft", "main_images": [{"uri": "demo/packing-cubes"}], "update_time": 1,
             "product_attributes": [] if key == "7997" else [{"id": "1", "values": [{"name": "Polyester"}]}],
-            "certifications": [] if key == "7997" else [{"id": "2", "files": [{"id": "demo-proof"}]}],
+            "certifications": [] if key == "7997" else [{"id": "2", "expiration_date": 1609459200 if key == "7996" else 4102444800, "files": [{"id": "demo-proof"}]}],
             "package_dimensions": {"length": "20", "width": "10", "height": "5", "unit": "CENTIMETER"},
             "category_chains": [{"id": "5001"}], "skus": [sku]}
 
 
 def supports(method, path):
     m = PRODUCT.fullmatch(path)
-    return bool((m and ((method == "GET" and not m[3]) or (method == "POST" and m[3])))
+    return bool((method == "POST" and path == "/product/202309/products") or (m and ((method == "GET" and not m[3]) or (method == "POST" and m[3])))
                 or (PURCHASE.fullmatch(path) and method in {"GET", "POST"}))
 
 
 def seller(method, shop, path, body):
     with LOCK:
         state = read(shop)
+        if path == "/product/202309/products" and method == "POST":
+            sku = body["skus"][0]
+            if body["save_mode"] != "AS_DRAFT" or sku["inventory"][0]["quantity"] != 0:
+                return 400, {}
+            lost = body["main_images"][0]["uri"] == "demo/lost-draft"
+            key = "799500" if lost else "79" + str(1000000000 + len(state["products"]))
+            if key in state["products"]:
+                return 409, {}
+            item = initial_product(key)
+            item.update(title=body["title"], description=body["description"], external_product_id=body["external_product_id"],
+                        main_images=body["main_images"], category_chains=[{"id": body["category_id"]}],
+                        product_attributes=[], certifications=[], package_dimensions={}, package_weight=body["package_weight"])
+            item["skus"][0].update(seller_sku=sku["seller_sku"], inventory=sku["inventory"],
+                                    price={"currency": sku["price"]["currency"], "sale_price": sku["price"]["amount"]})
+            state["products"][key] = item
+            save(shop, state)
+            return (503, {}) if lost else (200, {"product_id": key})
         po = PURCHASE.fullmatch(path)
         if po:
             old = state["purchases"].get(po[1])
@@ -68,7 +85,7 @@ def seller(method, shop, path, body):
             save(shop, state)
             if po[1].startswith("DEMO-LOST-REPLY-"):
                 return 503, {}
-            return 200, {"receipt": accepted["receipt"]}
+            return 200, accepted
         match = PRODUCT.fullmatch(path)
         key = match[1]
         product = state["products"].get(key) or initial_product(key)

@@ -50,6 +50,13 @@ function duration(ms?: number) {
     .filter((x) => !x.startsWith('0 '))
     .join(' ')
 }
+const created = computed(() => {
+  const item = record.value
+  if (item?.kind !== 'CREATE_DRAFT') return
+  const evidence = item.events.find((e) => e.state === 'CONFIRMED')?.evidence
+  return (evidence?.values ?? (evidence?.readback as { values?: unknown } | undefined)?.values) as
+    { productId: string; skuId: string } | undefined
+})
 async function load() {
   record.value = await api<ActionDetail>(path)
 }
@@ -130,6 +137,10 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
           </p>
         </div>
       </div>
+      <p v-if="created" class="notice">
+        已保存平台草稿 · 商品 ID {{ created.productId }} · SKU ID
+        {{ created.skuId }}。补全属性和资质后可单独申请商品发布。
+      </p>
       <p v-if="record.submit_ref">提交回执 {{ record.submit_ref }}</p>
       <div
         class="form-stack"
@@ -174,6 +185,10 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
         </button>
         <button class="link" @click="load().catch((e) => (error = e.message))">刷新状态</button>
       </div>
+      <p v-if="receipt && record.kind === 'CREATE_DRAFT'">
+        建稿回执缺失时请在卖家后台查到草稿。按模板填写 CONFIRMED，reference
+        填平台商品编号。系统会重新读取并核对原操作号与草稿内容，请勿重复提交。
+      </p>
       <form
         v-if="receipt && admin && can('ecom:action:review')"
         class="fields"

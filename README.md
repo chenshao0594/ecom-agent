@@ -1,6 +1,6 @@
 # Ecom Agent
 
-跨境电商运营 SaaS 的本地试点版。企业成员导入报价、评价或经营报表，委派选品任务，在工作台跟踪执行进度。选品报告保留报价行、证据样本、费用假设和测算版本，候选商品可测算首批资金、生成上架资料、安排试卖复查。工作台按店铺展示昨日经营结果、最多三项待办和平台对账待复查数。TikTok Shop 连接器可按卖家授权读取订单、分仓库存和逐单结算，运营人员可上传独立台账核对差异。
+跨境电商运营 SaaS 的本地试点版。企业成员导入报价、评价或经营报表，委派选品任务，在工作台跟踪执行进度。选品报告保留报价行、证据样本、费用假设和测算版本，候选商品可测算首批资金、生成上架资料、安排试卖复查。工作台按店铺展示昨日经营结果、最多三项待办和平台对账待复查数。TikTok Shop 连接器可按卖家授权读取订单、分仓库存、逐单结算、财务账期和打款，运营人员可上传独立台账核对差异。创建商品草稿、发布、调价、调整广告预算和 ERP 采购均需单项审批。
 
 ## 运行演示
 
@@ -76,7 +76,12 @@ python3 infra/demo.py
 1. 打开已交付的选品任务，在候选商品下记录是否认可及依据。修订保留历史。平台管理端按分析版本展示已评价数、认可数与比例，每个任务的同一报价行只取最新评价。未评价的候选不作为否决，不向平台展示评价内容。新权限为 `ecom:task:grade`。
 2. 在美国站 TR-080 的商品档案中保存刊登草案，打开「导出宣传图与短视频」。可选本机授权商品图，调整标题与短句，下载 720 × 1280 PNG 和 6 秒静音视频。图片仅在浏览器处理，视频格式取决于浏览器支持，Chrome 可导出 WebM。该功能需要商品编辑权限。内部刊登草案按当前选品任务记录人工改稿次数。已有草案的标题、描述或待核实事项发生人工变更才计一次。首建、采用自动生成稿、原样保存不计，历史草案从新版本开始跟踪。库存分配另需 `ecom:product:allocate`。
 3. 在[操作审批](http://127.0.0.1:8780/#/voyage/actions)选「新建申请」和商品发布，使用合成店铺商品 TR-080。草稿 `7997` 配 SKU `8997` 时点击「只读预检平台草稿」，查看缺少的面料和质检资料。再试尚未上架的 `7902` 和 `8902`。预检不会发布。缺资料时填写人工说明仍不能提交。已确认的演示记录 `7901` 可查看选品、准备、审批、待执行和执行至查回各阶段耗时。以该次申请的原选品任务和首次确认事件为准，复盘不改变用时。
-4. 正式预检使用已有商品操作授权，读取末级类目规则、属性和草稿，按 SKU 检查规格、按条件检查资质和包装，执行前再次核实。资质真伪、有效期、权利及地区要求仍需人工复核。接口依据见 [TikTok Shop 商品接口指引](https://partner.tiktokshop.com/docv2/page/solution-guidance-product-api) 与 [Get Category Rules](https://partner.tiktokshop.com/docv2/page/6509c0febace3e02b74594a9)。
+4. 正式预检使用已有商品操作授权，读取末级类目规则、属性和草稿，按 SKU 检查规格、按条件检查资质和包装，执行前再次核实。对类目要求有效期的证件，缺失、格式错误或已到期会拦截。试用 `7996 / 8996` 可看到质检单到期。资质真伪、权利及地区要求仍需人工复核。接口依据见 [TikTok Shop 商品接口指引](https://partner.tiktokshop.com/docv2/page/solution-guidance-product-api) 与 [Get Category Rules](https://partner.tiktokshop.com/docv2/page/6509c0febace3e02b74594a9)。
+
+### 每月反馈和广告花费
+
+- 在「经营分析 → 每月库存 → 维护本店同义词」填入 `尺寸偏小=尺码问题`，另起一行填 `偏紧=尺码问题`。保存后查看合并主题及原始用词。每店最多 100 条，禁止链式映射和循环。多人同时修改时需要刷新后重试。已归档的旧月报保留原样。
+- 在商品 TR-080 的广告实验中，打开活动 9001 的「按活动日报核对实验花费」。对比同广告主、日期、时区和币种的日报与实验记录。缺报日需补齐后再判断差额。按实验对照组估算的增量贡献供复查用，不计入实际利润。
 
 ## 演示 TikTok Shop 店铺登录、人工验证码和 noVNC
 
@@ -117,13 +122,19 @@ python3 infra/demo.py
 
 正式读取另需开通 [TikTok Shop 逐单结算查询](https://partner.tiktokshop.com/docv2/page/get-transactions-by-order) 的财务权限。服务使用 [202501 版交易接口](https://partner.tiktokshop.com/docv2/page/new-version-v202501-for-statement-transactions-and-order-statement-transactions)，读取 `GET /finance/202501/orders/{order_id}/statement_transactions`。使用返回的 `settlement_amount`，保留费用分项，不再次扣除已包含的费用。结算由用户按需发起或显式启用跟踪，普通订单和库存同步不会额外请求财务接口。限流或临时失败最多重试 5 次。连接撤销时终止，未完成批次不发布金额。
 
+### 读取平台财务账期
+
+1. 在[平台同步与对账](http://127.0.0.1:8780/#/voyage/sync)找到「平台财务账期」。查看 2026-01-01 至 2026-01-07 的样例，或选同一范围，勾选「同时读取打款记录」再点击「读取平台账期」。演示包含 3 张结算单、4 笔打款。重复读取相同内容复用上一版，内容变化会生成新快照。
+2. 展开平台打款，选择同账期的银行流水，点击「使用平台打款核对到账」。仅把已打款的实际金额和币种转成可追溯的打款明细。样例 P2 结算原币 45 EUR，实际打款 50 USD，银行入账 48 USD，差额为 −2 USD。处理中或失败的打款不计作已支付。此操作会新增一份原件及对账报告，工作台展示最新报告。
+3. 正式读取需卖家财务权限，操作员须有 `ecom:sync:query`、`ecom:sync:payout` 和 `ecom:sync:run`，生成对账原件还需资料查询与创建权限。每次选择已结束的 1 至 31 个 UTC 自然日，结算按出账时间，打款按创建时间，跨期请分段复核。每类最多 10 页、1,000 条，超限请缩短范围。分页失败、重复或授权变化时不保存半份结果。接口参考 [Get Statements](https://ttspa.docs.isaackogan.com/openapi/reference/operations/getstatements/) 和 [Get Payments](https://partner.tiktokshop.com/docv2/page/get-payments)。
+
 ### 账期与银行到账
 
-从企业工作台的「银行到账」待办进入对应账期，或打开[平台同步与对账](http://127.0.0.1:8780/#/voyage/sync)的「账期与银行到账」。合成数据有五笔打款。P1 平台净额 37 USD，银行分两次收到 30 和 7。P2 少 2 USD，P3 待到账，P4 币种不同，P5 仅银行有记录。差额为同币种的银行金额减平台净额，不做汇兑。
+从企业工作台的「银行到账」待办进入对应账期，或打开[平台同步与对账](http://127.0.0.1:8780/#/voyage/sync)的「账期与银行到账」。手工导入样例核对出五组记录。P1 平台净额 37 USD，银行分两次收到 30 和 7。P2 少 2 USD，P3 待到账，P4 币种不同，P5 仅银行有记录。差额为同币种的银行金额减平台净额，不做汇兑。
 
 - 在企业资料导入[平台打款明细](examples/tiktok-payouts.csv)和[银行到账明细](examples/bank-receipts.csv)。将 `STORE_ID` 替换为连接的店铺编号。每份原件限同一站点、店铺和账期。只使用脱敏流水，交易和流水编号在各自文件内唯一，按打款编号汇总，允许负调整和跨期到账。
 - 核对须有平台同步、企业资料查询和 `ecom:sync:payout` 权限，另按原件授权范围过滤。展开差异，填写依据后复核或重新打开，需要 `ecom:sync:review`。处理意见不改变原始差额。重复选择同一对文件返回原报告，换一份文件会另存报告。工作台仅列每个账期最新可见报告的未处理差异。
-- 账期与银行文件由商家提供，需自行确认覆盖范围。这里没有连接网银，也不会替代逐单卖家结算或回写收入。
+- 银行流水由商家提供。平台打款可从平台财务账期生成，也可上传。两种方式都需确认覆盖范围。这里没有连接网银，也不会替代逐单卖家结算或回写收入。
 
 ### 只读广告活动日报
 
@@ -200,6 +211,12 @@ Linux 或 macOS 部署可在授权文件补充 `refreshToken` 和 `accessTokenEx
 
 需要演示异常处理时，合成店铺提供两份专用草稿。商品 `7998`、SKU `8998` 第一次查回时在审核中，再次核验时通过。商品 `7999`、SKU `8999` 的审核会被拒绝。模拟采购单编号以 `DEMO-LOST-REPLY-` 开头时，模拟供应商接单后中断回执，点击「重新读取接收方状态」可按原操作号核实。
 
+### 从本地草案创建 TikTok Shop 草稿
+
+在「操作审批 → 新建申请」选择「新建平台草稿」和「本地演示」，使用美国站已保存刊登草案的 TR-080。核对类目 5001、主图 URI `demo/packing-cubes`、仓库 701、重量 0.5 kg 和售价 30 USD，填写依据与原因，再提交、批准并执行。系统按原操作号查回草稿，核对商品内容与规格。同店同模式同款已有在途或已核实的建稿时不能再建。
+
+正式建稿需在下方配置的 `actions` 中单独加入 `CREATE_DRAFT`。当前限美国站 USD 单规格，需填写平台已有的授权图片 URI、类目及仓库，按 [Create Product](https://partner.tiktokshop.com/docv2/page/create-product-202309) 保存为 `AS_DRAFT`，库存固定为零。卖家补全资质和必要属性，另行预检并申请发布。建稿响应丢失时先到卖家后台找到商品，下载原单的回执格式，填 `outcome=CONFIRMED`、`reference=平台商品编号` 后导入。系统会独立查回草稿并核验操作号与内容，禁止靠重复提交确认。
+
 ### 接入正式账号与采购回执
 
 在 `TIKTOK_ACCOUNTS_DIR` 下为需要正式执行的店铺创建独立文件，例如 `voyage/us.writes.json`。通过 `actions` 逐项开通能力。以下值为占位符，只填写实际启用动作所需的授权。卖家商品读取与修改须获店铺授权，广告读取与修改须获相应广告主授权。服务端从只读挂载目录载入凭据。
@@ -221,6 +238,17 @@ Linux 或 macOS 部署可在授权文件补充 `refreshToken` 和 `accessTokenEx
 - **SKU 调价**支持本土卖家的在售 SKU，使用店铺销售币种，单次修改一个 SKU 的售价。[TikTok Shop 价格与库存接口指引](https://partner.tiktokshop.com/docv2/page/solution-guidance-product-api)
 - **广告预算**使用 TikTok for Business v1.3 的广告主与活动接口，核对账号、币种及日预算模式，修改一个已有活动的日预算。[TikTok for Business 官方 SDK](https://github.com/tiktok/tiktok-business-api-sdk/tree/main/python_sdk)
 - **采购**需要套餐同时开通选品、逐次审批执行和采购。选取商品档案中的有效报价，校验起订量、采购币种、单价与总额。选择「采购单与供应商回执」签发 CSV，交给供应商后导入回执。保留模板中的操作号、账号、采购单编号、SKU、供应商、数量及金额。结果填写 `CONFIRMED` 或 `NO_EFFECT`，凭证编号填写供应商实际回执号。系统保存原始回执、摘要和登记人。选择「本地演示」可体验独立模拟供应商自动接单。
+
+### 对接采购 ERP
+
+在只读挂载目录 `TIKTOK_ACCOUNTS_DIR` 下按企业和店铺单独配置。默认路径示例为 `.local/tiktok/voyage/us.erp.json`。使用自己的 HTTPS 源站，不带末尾斜线、路径或查询串。令牌仅存放在本机私密配置。启用后用「采购下单 → 正式授权账号」申请并审批。未配置的店铺仍可用单据或本地演示。接收方需实现以下通用协议，具体厂商需适配。
+
+```json
+{"enabled":true,"accountId":"erp-us","origin":"https://erp.example.com","token":"REPLACE_LOCALLY"}
+```
+
+- 两个请求均访问 `/v1/purchase-orders/{采购单号}`，带 `Authorization: Bearer <token>` 和 `X-ERP-Account: <accountId>`。GET 在下单前确认状态为 `NOT_PLACED`。POST 带 `Idempotency-Key: <operationId>`，JSON 为 `accountId`、`orderId`、`operationId` 和 `order`。其中 `order` 内的 `supplier,sellerSku,quantity,unitPrice,total,currency,validUntil` 均为字符串。接收方按账号和操作号防重。
+- 成功响应为 HTTP 200，JSON 顶层带 `code` 数字 0、`request_id` 和 `data`。后者包含 `accountId,orderId,status`，POST 须回传 `operationId`。再 GET 查回已接单状态 `ACCEPTED`、相同的 `operationId,supplier,sku,quantity,unitPrice,currency,total` 和回执号 `receipt`。回执不明时按原单查回，不自动重发。更换账号或地址后旧申请停止执行。
 
 ## 体验选品与复查
 
@@ -268,6 +296,10 @@ Java 在事务内绑定企业身份，查询按企业编号限定，成员通过
 **无费用演示**　在[平台管理端](http://127.0.0.1:8780/platform)打开「资源用量 → 模型预算与评测」，为一家演示企业选择「本地模拟计量」。保留示例输入和输出单价 1、2 USD / 百万单位，单次限额 0.1 USD，月限额设为 0.01 USD 并发布。发起含候选的选品任务，费用预留不足时会暂停。把月限额调到 0.1 USD，发布后恢复任务，刷新用量查看交付率、耗时和费用。回退到 v0 会发布新的离线版本。旧报告保留原分析版本。
 
 上限按企业、分析方式和 UTC 月计算，切换费率或回退不会清空当月已用费用。调度时按最多 49,152 输入、800 输出单位预留，收到回执后按当次版本的费率结算，未知费用继续占用预留。模拟按每 3 字节 1 单位估算，单独记账。正式模型费用为按所填费率估算的内部额度，需要与服务商实际账单核对。
+
+在同一模型评测面板，展开「固定标注集回归」运行 8 条[固定样例](ecom-agent/selection-v1.json)，逐项比较预期与实际排序。这里只检查离线规则，不调用付费模型。展开「核对模型供应商账单」，按 UTC 月和来源读取企业用量，粘贴表头为 `reference,input,output,usd` 的明细，每请求一行，最多 5,000 行。按请求号检查缺失、用量、金额和待回执项。历史报告不改动预算，未知消耗仍占用额度。
+
+调研浏览器按会话分开临时目录与用户配置。调研和登录浏览器的子进程仅接收允许的环境变量。演示默认关闭 Chromium 内置沙箱。具备相应内核和容器权限配置时可在 `.env` 设置 `CHROMIUM_SANDBOX=true` 后重建执行器并验证。多企业生产部署仍需单独验证进程与容器隔离。
 
 网页采集默认使用本地合成资料页。接入获准的 HTTPS 资料页时，在 `sources.json` 中映射固定地址，通过 `RESEARCH_SOURCE` 为新店铺指定来源。执行器将文本放入禁用脚本和网络的阅读视图。接管支持独占滚动核对，交还时旧票据失效。店铺登录使用独立的人工桌面。TikTok Shop 读写从 Java 的卖家授权接口执行。[授权来源目录](ecom-computer/catalog) · [页面适配示例](ecom-computer/catalog/travel-us.html)
 
@@ -323,6 +355,8 @@ python3 -m venv .venv
 .venv/bin/python tests/model_budget.py
 # 下列验收需先使用 infra/demo.py 初始化两家演示企业并保留 voyage-reader 的默认店铺和只读角色
 .venv/bin/python tests/period_review.py
+.venv/bin/python tests/finance_cycles.py
+.venv/bin/python tests/topic_spend.py
 .venv/bin/python tests/creative.py
 .venv/bin/python tests/allocation.py
 .venv/bin/python tests/finance_review.py

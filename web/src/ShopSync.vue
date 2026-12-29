@@ -3,6 +3,7 @@ import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
+import FinanceCycles from './FinanceCycles.vue'
 import CampaignPanel from './CampaignPanel.vue'
 import PayoutPanel from './PayoutPanel.vue'
 import SettlementPanel from './SettlementPanel.vue'
@@ -75,6 +76,7 @@ const states: Record<string, string> = {
   FAILED: '失败',
   STOPPED: '已停止',
 }
+const payoutMatch = ref({ connection: '', id: '', sequence: 0 })
 const [connectionId, linkedRun, linkedBatch] = p.initialConnection.split('~')
 const linked = ref(
   !!linkedRun && !!linkedBatch && [linkedRun, linkedBatch].every((v) => /^[0-9a-f-]{36}$/.test(v)),
@@ -490,10 +492,24 @@ onUnmounted(() => {
       :path="url + '/' + connection.id + '/ads'"
       :enabled="shop.enabled && connection.enabled"
     />
+    <FinanceCycles
+      v-if="can('ecom:sync:payout')"
+      :path="url + '/' + connection.id"
+      :books="materials.filter((m) => m.shop_id === shop.id && m.kind === 'BANK_BOOK')"
+      @matched="(id) => (payoutMatch = { connection: selected, id, sequence: payoutMatch.sequence + 1 })"
+      :enabled="shop.enabled && connection.enabled"
+      :key="'cycles-' + connection.id"
+    />
     <PayoutPanel
-      :initial="connection.id === connectionId && linkedRun === 'payout' ? linkedBatch : ''"
+      :initial="
+        connection.id === payoutMatch.connection
+          ? payoutMatch.id
+          : connection.id === connectionId && linkedRun === 'payout'
+            ? linkedBatch
+            : ''
+      "
       v-if="can('ecom:sync:payout') && can('ecom:material:query')"
-      :key="'payout-' + connection.id"
+      :key="'payout-' + connection.id + '-' + payoutMatch.sequence"
       :path="url + '/' + connection.id + '/payouts'"
       :enabled="shop.enabled"
       :base="base"

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api } from './api'
+import ModelBills from './ModelBills.vue'
 import { can } from './access'
 const p = defineProps<{ tenant: string; name: string }>()
 const path = '/api/platform/usage/' + p.tenant + '/research'
@@ -109,6 +110,24 @@ function pct(n: number, d: number) {
 function usd(n: number) {
   return Number(n).toFixed(8).replace(/0+$/, '').replace(/\.$/, '') || '0'
 }
+type Result = {
+  suite: string
+  passed: number
+  rows: { label: string; expected: number[]; actual: number[]; passed: boolean }[]
+}
+const result = ref<Result>()
+async function benchmark() {
+  busy.value = true
+  error.value = ''
+  result.value = undefined
+  try {
+    result.value = await api<Result>(path + '/benchmark')
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 onMounted(load)
 </script>
 <template>
@@ -120,6 +139,18 @@ onMounted(load)
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <template v-if="data && current">
+      <ModelBills v-if="can('system:usage:configure')" :path="path" :month="data.month" :demo="data.demo" />
+      <details>
+        <summary>固定标注集回归</summary>
+        <p>用固定样例检查当前离线排序规则，按顺序逐项比较报价行。不会调用付费模型或使用企业数据。</p>
+        <button :disabled="busy" @click="benchmark">运行离线回归</button>
+        <template v-if="result">
+          <p>{{ result.suite }} · 通过 {{ result.passed }} / {{ result.rows.length }}</p>
+          <p v-for="r in result.rows" :key="r.label" :class="{ alert: !r.passed }">
+            {{ r.label }} · 预期 {{ r.expected.join(' → ') }} · 实际 {{ r.actual.join(' → ') }}
+          </p>
+        </template>
+      </details>
       <p>当前 v{{ current.revision }} · {{ labels[current.engine] }} · {{ current.model }}</p>
       <p v-if="current.engine !== 'RULES'">
         {{ data.month }} UTC · 本月已结算及占用 {{ usd(data.used) }} / {{ current.monthLimit }} USD · 单次预留

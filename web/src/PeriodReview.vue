@@ -66,7 +66,9 @@ type Snapshot = {
     request_id: string
   }[]
 }
+type Dictionary = { revision: number; terms: Record<string, string> }
 type Report = {
+  dictionary?: Dictionary
   zone: string
   current: Period
   previous: Period
@@ -79,7 +81,7 @@ type Report = {
     sample: number
     days: number
     rate: number
-    sources: { day: string; material: string; line: number }[]
+    sources: { day: string; reason?: string; material: string; line: number }[]
   }[]
   stock?: {
     manual: {
@@ -94,6 +96,7 @@ type Report = {
   }
 }
 type Review = {
+  dictionary?: Dictionary
   dates: { from: string; to: string; priorFrom: string; priorTo: string }
   history: { revision: number; known_at: string; actor: string }[]
   revision?: number
@@ -131,6 +134,37 @@ function firstRefs(summary: Period) {
       if (!refs.has(source.material_id)) refs.set(source.material_id, source.line)
   return Array.from(refs)
 }
+const aliases = ref('')
+function show(response: Review) {
+  result.value = response
+  aliases.value = Object.entries(response.dictionary?.terms ?? {})
+    .map(([a, b]) => a + '=' + b)
+    .join('\n')
+}
+async function updateTopics() {
+  if (!result.value?.dictionary || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const terms: Record<string, string> = Object.create(null)
+    for (const line of aliases.value.split('\n').filter((x) => x.trim())) {
+      const [a, b, ...extra] = line.split('=').map((x) => x.trim())
+      if (!a || !b || extra.length || Object.hasOwn(terms, a))
+        throw Error('每行填写一次 原词=统一名称，原词不可重复')
+      terms[a] = b
+    }
+    show(
+      await api<Review>(p.base + '/shops/' + p.shop.id + '/period-reviews/topics?end=' + end.value, 'PUT', {
+        revision: result.value.dictionary.revision,
+        terms,
+      }),
+    )
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 async function load(refresh = false, revision?: number) {
   if (busy.value) return
   busy.value = true
@@ -144,7 +178,7 @@ async function load(refresh = false, revision?: number) {
       refresh ? 'POST' : 'GET',
     )
     if (!end.value) latestEnd.value = response.dates.to
-    result.value = response
+    show(response)
     end.value = response.dates.to
   } catch (e) {
     error.value = (e as Error).message
@@ -314,6 +348,18 @@ onMounted(() => load())
       </template>
       <template v-if="report.feedback">
         <h3>月末回看 90 天买家反馈</h3>
+        <p>此报告使用店铺归并规则 v{{ report.dictionary?.revision ?? 0 }}</p>
+        <details v-if="canGenerate && result?.dictionary && shop.enabled">
+          <summary>维护本店同义词 · 当前 v{{ result.dictionary.revision }}</summary>
+          <p>
+            仅归并完全匹配的表述。每行填写 原词=统一名称，清空可取消。保存后重算当前月报，历史版本保持原样。
+          </p>
+          <label>
+            归并规则
+            <textarea v-model="aliases" rows="4" placeholder="尺码偏小=尺寸偏小" />
+          </label>
+          <button :disabled="busy" @click="updateTopics">保存规则并重算</button>
+        </details>
         <small>同日同款取最后一份经营观察，按相同原因汇总样本。未上报的日期不参与计算。</small>
         <p v-if="!report.feedback.length">暂无反馈样本。</p>
         <details v-for="g in report.feedback" :key="g.sku + '-' + g.reason">
@@ -322,7 +368,7 @@ onMounted(() => load())
             {{ g.days }} 天
           </summary>
           <p v-for="r in g.sources" :key="r.day">
-            {{ r.day }}
+            {{ r.day }} {{ r.reason }}
             <a v-if="can('ecom:material:download')" :href="file(r.material)">原件第 {{ r.line }} 行</a>
           </p>
         </details>

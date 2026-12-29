@@ -7,6 +7,7 @@ import os
 from contextlib import asynccontextmanager
 from decimal import Decimal
 from time import monotonic
+from pathlib import Path
 from uuid import UUID
 
 import httpx
@@ -142,7 +143,8 @@ async def execute(job: Job):
                         response_format={"type": "json_object"}, messages=messages)
                 if not answer.usage:
                     raise ValueError("missing usage receipt")
-                await post("usage", {"input": answer.usage.prompt_tokens, "output": answer.usage.completion_tokens})
+                await post("usage", {"input": answer.usage.prompt_tokens, "output": answer.usage.completion_tokens,
+                                     "reference": answer.id})
                 picks = Selection.model_validate_json(answer.choices[0].message.content).picks
                 method = model
             allowed = {c["line"] for c in shortlist}
@@ -179,6 +181,25 @@ async def status(run: UUID):
     if run not in received:
         raise HTTPException(404)
     return {"status": "running" if run in running else "accepted"}
+
+
+@app.get("/benchmark", dependencies=[Depends(authenticated)])
+def benchmark():
+    suite = json.loads(Path(__file__).with_name("selection-v1.json").read_text(encoding="utf8"))
+    rows = []
+    for case in suite:
+        candidates = []
+        for line, (price, profit, *budget) in enumerate(case["options"], 1):
+            candidates.append({
+                "line": line, "quote": {"price": str(price)},
+                "forecast": {"profitLow": profit, "missing": ["物流"] if profit is None else []},
+                "investment": {"capitalLimit": 2000, "status": budget[0]} if budget else None,
+                "evidence": [{"demand": "固定标注样本", "complaint": "固定标注样本"}],
+            })
+        expected = case["expected"]
+        actual = [p.line for p in rules(candidates, len(expected))]
+        rows.append({"label": case["label"], "actual": actual, "expected": expected, "passed": actual == expected})
+    return {"suite": "selection-v1", "passed": sum(r["passed"] for r in rows), "rows": rows}
 
 
 @app.get("/health")

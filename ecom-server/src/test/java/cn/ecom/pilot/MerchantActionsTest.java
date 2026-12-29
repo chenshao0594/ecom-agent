@@ -47,7 +47,7 @@ class MerchantActionsTest {
     }
     Observation snapshot() { return new Observation(Map.of("budgetMode","BUDGET_MODE_DAY","amount",budget.get(),"currency","USD"),"read-id"); }
     Proposal form(UUID key,int value) { return new Proposal(key,Kind.AD_BUDGET,Mode.DEMO,"9001",null,null,new BigDecimal(value),"USD",
-            null,null,null,1440,"测试预算调整",null); }
+            null,null,null,1440,"测试预算调整",null,null); }
     String apply(int value) { return actions.propose(member,form(UUID.randomUUID(),value)); }
     String state(String id) { return (String)actions.detail(admin,id).get("state"); }
     void approve(String id) { actions.decide(admin,id,"approve",new Decision(1,"核对预算与店铺")); }

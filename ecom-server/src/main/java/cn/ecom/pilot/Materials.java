@@ -42,15 +42,19 @@ class Materials {
         return upload(tenant,shop,kind,file,null);
     }
     Map<String,Object> upload(String tenant,String shop,String kind,MultipartFile file,String actor) {
+        if (file.isEmpty() || file.getSize()>1048576) throw bad("请上传不超过 1 MB 的 CSV 或 XLSX 文件");
+        try { return ingest(tenant,shop,kind,file.getOriginalFilename(),file.getBytes(),actor); }
+        catch (IOException e) { throw bad("无法读取资料文件"); }
+    }
+    Map<String,Object> ingest(String tenant,String shop,String kind,String source,byte[] raw,String actor) {
         if (!HEADERS.containsKey(kind)) throw bad("资料类型无效");
         var store=s.one("select market,enabled from shop where tenant=? and id=?",tenant,shop);
         if (!Boolean.TRUE.equals(store.get("enabled"))) throw bad("店铺已撤权");
-        String filename=Objects.toString(file.getOriginalFilename(),"报价.csv").replaceAll("[\\p{Cntrl}/\\\\]","_");
+        String filename=Objects.toString(source,"报价.csv").replaceAll("[\\p{Cntrl}/\\\\]","_");
         boolean excel=filename.toLowerCase(Locale.ROOT).endsWith(".xlsx");
-        if ((!excel && !filename.toLowerCase(Locale.ROOT).endsWith(".csv")) || filename.length()>180 || file.isEmpty() || file.getSize()>1048576)
+        if ((!excel && !filename.toLowerCase(Locale.ROOT).endsWith(".csv")) || filename.length()>180 || raw.length==0 || raw.length>1048576)
             throw bad("请上传不超过 1 MB 的 CSV 或 XLSX 文件");
         try {
-            byte[] raw=file.getBytes();
             String csv=excel?WorkbookInput.csv(raw):StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
             String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw));
             List<Map<String,String>> rows=parse(kind,csv,store.get("market").toString());

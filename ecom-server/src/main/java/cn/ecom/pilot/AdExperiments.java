@@ -61,6 +61,63 @@ class AdExperiments {
         });
     }
 
+    @GetMapping("/{id}/spend-check")
+    @PreAuthorize("@ss.hasPermission('ecom:product:query') and @ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:ads')")
+    Object check(@PathVariable String tenant,@PathVariable String shop,@PathVariable String id,Principal principal) {
+        String actor=principal.getName();
+        return s.feature(tenant,actor,shop,false,"diagnosis",()->{
+            s.require(tenant,actor,"research");
+            s.checkShop(actor,shop);
+            var row=s.one("select inputs,result,product_id from ad_experiment where tenant=? and shop_id=? and id=? and "
+                    +s.scope(actor,"experiment","actor"),tenant,shop,id);
+            s.checkProduct(actor,(String)row.get("product_id"));
+            var t=s.decode(row.get("inputs"),new TypeReference<Trial>(){});
+            String zone=(String)s.one("select time_zone from shop where tenant=? and id=?",tenant,shop).get("time_zone");
+            // A missing campaign in an otherwise complete daily report is not proof of zero spend.
+            var data=s.db.queryForList("""
+                select r.id,r.connection_id,r.report_day,r.revision,r.payload,r.advertiser,c.remote_id from campaign_report r
+                join platform_connection c on r.tenant=c.tenant and r.connection_id=c.id
+                where c.tenant=? and c.shop_id=? and c.enabled and c.source_mode=? and r.report_day between ? and ?
+                and r.advertiser=coalesce(?,concat('A',c.remote_id))
+                and not exists (select 1 from campaign_report b where b.tenant=r.tenant and b.connection_id=r.connection_id
+                    and b.report_day=r.report_day and b.advertiser=r.advertiser and b.revision>r.revision)
+                order by r.report_day""",tenant,shop,t.advertiser==null?"DEMO":"LIVE",t.start,t.end,t.advertiser);
+            var daily=new TreeMap<LocalDate,Map<String,Object>>();
+            String conn=null;
+            for (var r:data) {
+                if (conn!=null && !conn.equals(r.get("connection_id"))) throw conflict("实验期间有多个广告连接，无法合并");
+                conn=(String)r.get("connection_id");
+                var value=s.decode(r.get("payload"),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+                if (!t.currency.equals(value.path("currency").asText())||!zone.equals(value.path("zone").asText()))
+                    throw conflict("广告日报与实验的时区或币种不一致");
+                var metrics=value.path("campaigns").path(t.campaign);
+                if (!metrics.path("spend").isNumber()) continue;
+                var day=((java.sql.Date)r.get("report_day")).toLocalDate();
+                daily.put(day,Map.of("day",day,"id",r.get("id"),"revision",r.get("revision"),
+                        "spend",metrics.get("spend").decimalValue()));
+            }
+            var result=s.decode(row.get("result"),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+            return spendReport(t,daily,result.path("forecast").path("breakEvenAd"));
+        });
+    }
+
+    static Map<String,Object> spendReport(Trial t,Map<LocalDate,Map<String,Object>> daily,com.fasterxml.jackson.databind.JsonNode margin) {
+        var out=new LinkedHashMap<String,Object>();
+        var missing=t.start.datesUntil(t.end.plusDays(1)).filter(day->!daily.containsKey(day)).toList();
+        out.put("missing",missing);out.put("daily",daily.values());
+        if (!missing.isEmpty()) return out;
+        var total=daily.values().stream().map(r->(BigDecimal)r.get("spend")).reduce(BigDecimal.ZERO,BigDecimal::add);
+        out.put("total",total);out.put("difference",total.subtract(t.spend));
+        if (t.control!=null && margin.isNumber()) {
+            var c=t.control;
+            var base=BigDecimal.valueOf(c.baselineAudience);
+            var extra=BigDecimal.valueOf(c.orders).multiply(base)
+                    .subtract(BigDecimal.valueOf(c.baselineOrders).multiply(BigDecimal.valueOf(c.audience)));
+            if (extra.signum()>0) out.put("estimated",margin.decimalValue().multiply(extra).subtract(total.multiply(base))
+                    .divide(base,4,RoundingMode.HALF_UP));
+        }
+        return out;
+    }
     private record Series(String advertiser,String campaign,String currency,String window,String source,String design,
                           String task,int stage,String pricing) {}
     private record Sample(String id,Trial trial) {}

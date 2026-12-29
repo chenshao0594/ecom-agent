@@ -222,6 +222,7 @@ def platform_demo(merchant):
         payload = (ROOT/"examples"/file).read_text().replace("STORE_ID",connection["remote_id"])
         payout[key] = merchant.upload(kind, "demo-"+file, payload)
     merchant.api(path+"/payouts", "POST", payout)
+    merchant.api(path + "/cycles?start=2026-01-01&end=2026-01-07&includePayments=true", "POST", {})
     ad = merchant.api(path + "/ads", "POST", {})
     print(f"{merchant.tenant} · 广告活动日报 {ad['id']} · {merchant.url}/#/{merchant.tenant}/sync")
     return connection["remote_id"]

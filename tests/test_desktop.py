@@ -7,9 +7,24 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ecom-computer"))
 from desktop import allowed, callback_code, SELLER
 from rfb import KioskInput
+from isolation import environment, sandbox_enabled
+from unittest.mock import patch
 
 
 class DesktopTest(unittest.TestCase):
+    @patch.dict("os.environ", {"COMPUTER_KEY": "private", "DISPLAY": ":99", "CHROMIUM_SANDBOX": "true"})
+    def test_browser_environment(self):
+        research = environment("/a")
+        seller = environment("/b", ":81")
+        for values in (research, seller):
+            self.assertNotIn("COMPUTER_KEY", values)
+        self.assertNotIn("DISPLAY", research)
+        self.assertEqual("/b/.Xauthority", seller["XAUTHORITY"])
+        self.assertNotEqual(research["XDG_CACHE_HOME"], seller["XDG_CACHE_HOME"])
+        self.assertTrue(sandbox_enabled())
+        with patch.dict("os.environ", {"CHROMIUM_SANDBOX": "tru"}), self.assertRaises(ValueError):
+            sandbox_enabled()
+
     def gate(self, viewer=False):
         gate = KioskInput(viewer)
         self.assertEqual(b"", gate.feed(b"RFB 003."))

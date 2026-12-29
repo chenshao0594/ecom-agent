@@ -2,6 +2,7 @@ package cn.ecom.pilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.*;
 import static cn.ecom.pilot.Store.conflict;
 
@@ -56,6 +57,9 @@ final class ListingRules {
         return false;
     }
     static Set<String> check(JsonNode p,JsonNode attrs,JsonNode rules) {
+        return check(p,attrs,rules,Instant.now());
+    }
+    static Set<String> check(JsonNode p,JsonNode attrs,JsonNode rules,Instant now) {
         var issues=new TreeSet<String>();
         if (!attrs.path("attributes").isArray() || !rules.isObject() || rules.isEmpty()
                 || rules.has("product_certifications") && !rules.path("product_certifications").isArray())
@@ -73,12 +77,27 @@ final class ListingRules {
                     issues.add("规格 "+sku.path("id").asText()+" 缺少 "+label);
             } else if (!matches(p.path("product_attributes"),id,null)) issues.add("缺少属性 "+label);
         }
-        for (var rule:rules.path("product_certifications")) if (required(rule,p,issues)) {
-            boolean valid=false;
-            for (var proof:p.path("certifications"))
-                if (rule.path("id").equals(proof.path("id")) && (file(proof.path("images")) || file(proof.path("files"))))
-                    valid=true;
-            if (!valid) issues.add("缺少资质 "+rule.path("name").asText(rule.path("id").asText()));
+        for (var rule:rules.path("product_certifications")) {
+            boolean mandatory=required(rule,p,issues);
+            String label=rule.path("name").asText(rule.path("id").asText());
+            var expiry=rule.path("expiration_date");
+            if (rule.hasNonNull("expiration_date") && !expiry.path("is_required").isBoolean())
+                throw conflict("平台未返回完整的资质有效期规则");
+            boolean found=false;
+            for (var proof:p.path("certifications")) {
+                if (!rule.path("id").asText().equals(proof.path("id").asText())) continue;
+                if (found) issues.add("重复资质 "+label);
+                found=true;
+                if (!file(proof.path("images")) && !file(proof.path("files"))) issues.add("缺少资质附件 "+label);
+                if (!proof.hasNonNull("expiration_date")) {
+                    if (expiry.path("is_required").asBoolean()) issues.add("缺少资质有效期 "+label);
+                    continue;
+                }
+                String seconds=proof.get("expiration_date").asText();
+                if (!seconds.matches("[0-9]{1,11}")) issues.add("资质有效期格式异常 "+label);
+                else if (Long.parseLong(seconds)<=now.getEpochSecond()) issues.add("资质已到期 "+label);
+            }
+            if (mandatory && !found) issues.add("缺少资质 "+label);
         }
         if (rules.path("size_chart").path("is_required").asBoolean() && !present(p.path("size_chart"),"id")
                 && !present(p.path("size_chart").path("image"),"uri")) issues.add("补充尺码表");

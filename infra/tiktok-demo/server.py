@@ -61,7 +61,9 @@ class Partner(BaseHTTPRequestHandler):
         is_action = actions.supports(self.command, url.path)
         finance = self.command == "GET" and re.fullmatch(r"/finance/202501/orders/(T[0-9]{8}([123]))/statement_transactions", url.path)
         category = self.command == "GET" and re.fullmatch(r"/product/202309/categories/5001/(rules|attributes)", url.path)
-        if not (is_ads or is_action or finance or category) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
+        payments = self.command == "GET" and url.path == "/finance/202605/payments"
+        statements = self.command == "GET" and url.path == "/finance/202309/statements"
+        if not (is_ads or is_action or finance or category or statements or payments) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
             return self.reply(404, code=404)
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -70,9 +72,24 @@ class Partner(BaseHTTPRequestHandler):
             raw = self.rfile.read(length).decode()
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             body = json.loads(raw) if raw else {}
-            remote, market, token_sig = self.headers["Access-Token" if is_ads else "x-tts-access-token"].split(".")
+            purchase = actions.PURCHASE.fullmatch(url.path)
+            if purchase:
+                scheme, token = self.headers.get("Authorization", "").split(" ",1)
+                if scheme != "Bearer":
+                    return self.reply(403,code=403)
+            else:
+                token = self.headers["Access-Token" if is_ads else "x-tts-access-token"]
+            remote, market, token_sig = token.split(".")
             if not SECRET or not hmac.compare_digest(sign(remote+"."+market), token_sig):
                 return self.reply(403, code=403)
+            if purchase:
+                if self.headers.get("X-ERP-Account") != remote:
+                    return self.reply(403,code=403)
+                if self.command=="POST" and (body["accountId"]!=remote or body["orderId"]!=purchase[1]
+                        or self.headers.get("Idempotency-Key")!=body["operationId"]):
+                    return self.reply(400,code=400)
+                status,result = actions.seller(self.command, remote, url.path, body)
+                return self.reply(status,{**result, "accountId":remote, "orderId":purchase[1]},code=0 if status==200 else status)
             if is_ads:
                 status, result = actions.ads(self.command, remote, url.path, q, body)
                 return self.reply(status, result, code=0 if status == 200 else status)
@@ -87,13 +104,30 @@ class Partner(BaseHTTPRequestHandler):
                 return self.reply(200, {"shops": [{"cipher": cipher, "id": remote, "region": market, "name": "TikTok Shop 合成店铺"}]})
             if q.get("shop_cipher") != cipher:
                 return self.reply(403, code=403)
+            if payments:
+                if q["sort_field"] != "create_time" or q["sort_order"] != "ASC":
+                    return self.reply(400, code=400)
+                rows = [{"id":"P"+str(i),"create_time":int(q["create_time_ge"])+i,"status":status,
+                         "amount":{"value":v,"currency":"USD"},
+                         "settlement_amount":{"value":"45" if i==2 else v,"currency":"EUR" if i==2 else "USD"}}
+                        for i,(v,status) in enumerate([("37.00","PAID"),("50.00","PAID"),("20","PROCESSING"),("40","FAILED")],1)]
+                part, token = page(rows, q)
+                return self.reply(200, {"payments":part,"next_page_token":token})
+            if statements:
+                if q["sort_field"] != "statement_time" or q["sort_order"] != "ASC":
+                    return self.reply(400, code=400)
+                rows = [{"id":"S"+str(i),"statement_time":int(q["statement_time_ge"])+i,
+                         "settlement_amount":v,"currency":"USD","payment_status":status,"payment_id":"P"+str(i)}
+                        for i,(v,status) in enumerate([("37.00","PAID"),("50.00","PAID"),("20.00","PROCESSING")],1)]
+                part, token = page(rows, q)
+                return self.reply(200, {"statements":part,"next_page_token":token})
             if category:
                 if market == "US" and q.get("category_version") != "v2":
                     return self.reply(400, code=400)
                 if category.group(1) == "attributes":
                     return self.reply(200, {"attributes": [{"id": "1", "type": "PRODUCT_PROPERTY", "is_required": True, "name": "面料"}]})
                 return self.reply(200, {"package_dimension": {"is_required": True},
-                                        "product_certifications": [{"id": "2", "name": "演示质检单", "is_required": True}]})
+                                        "product_certifications": [{"id": "2", "name": "演示质检单", "is_required": True, "expiration_date": {"is_required": True}}]})
             if finance:
                 order = finance.group(1)
                 index = int(finance.group(2))

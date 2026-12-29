@@ -15,7 +15,7 @@ import static cn.ecom.pilot.Store.*;
 
 @Component
 class ActionGateway {
-    enum Kind { PUBLISH, PRICE, AD_BUDGET, PURCHASE }
+    enum Kind { PUBLISH, PRICE, AD_BUDGET, PURCHASE, CREATE_DRAFT }
     enum Mode { DEMO, LIVE, DOCUMENT }
     record Target(String tenant,String shop,String market,Kind kind,Mode mode,String account,String object,String sku) {}
     record Observation(Map<String,String> values,String reference) {}
@@ -23,7 +23,10 @@ class ActionGateway {
     private final ObjectMapper json;
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4))
             .followRedirects(HttpClient.Redirect.NEVER).build();
-    ActionGateway(TikTokShop shops,ObjectMapper json) { this.shops=shops; this.json=json; }
+    private final ErpOrders erp;
+    ActionGateway(TikTokShop shops,ObjectMapper json) {
+        this.shops=shops; this.json=json; this.erp=new ErpOrders(shops,http,json);
+    }
 
     Map<Kind,List<Mode>> modes(String tenant,String shop,boolean purchase) {
         var config=shops.writeConfig(tenant,shop);
@@ -33,7 +36,10 @@ class ActionGateway {
             if (kind==Kind.PURCHASE && !purchase) continue;
             var modes=new ArrayList<Mode>();
             if (demo) modes.add(Mode.DEMO);
-            if (kind==Kind.PURCHASE) modes.add(Mode.DOCUMENT);
+            if (kind==Kind.PURCHASE) {
+                modes.add(Mode.DOCUMENT);
+                if (shops.erpConfig(tenant,shop).path("enabled").asBoolean()) modes.add(Mode.LIVE);
+            }
             else if (permitted(config,kind) && (kind!=Kind.PRICE || "LOCAL".equals(config.path("sellerType").asText()))) modes.add(Mode.LIVE);
             result.put(kind,modes);
         }
@@ -60,6 +66,7 @@ class ActionGateway {
     Target target(String tenant,String shop,String market,Kind kind,Mode mode,String object,String sku) {
         String account;
         if (mode==Mode.DOCUMENT && kind==Kind.PURCHASE) account=tenant+"/"+shop;
+        else if (mode==Mode.LIVE && kind==Kind.PURCHASE) account=ErpOrders.profile(shops.erpConfig(tenant,shop)).binding();
         else if (mode==Mode.DEMO) {
             if (!shops.modes(tenant,shop).contains("DEMO")) throw conflict("此环境未启用平台演示");
             var demo=shops.account(tenant,shop,market,"DEMO");
@@ -84,16 +91,10 @@ class ActionGateway {
         assertBinding(t);
         if (t.mode==Mode.DOCUMENT) return new Observation(Map.of("status","UNISSUED"),"采购签发登记");
         if (t.kind==Kind.AD_BUDGET) return campaign(t);
+        if (t.kind==Kind.PURCHASE) return erp.read(t);
         var a=seller(t);
         String cipher=shops.authorize(a,t.market);
-        if (t.kind==Kind.PURCHASE) {
-            var reply=shops.call(a,"/demo/supplier/orders/"+t.object,Map.of("shop_cipher",cipher),null);
-            var values=new TreeMap<String,String>();
-            for (String k:List.of("status","supplier","sku","quantity","unitPrice","currency","total","operationId","receipt"))
-                if (reply.data().hasNonNull(k)) values.put(k,reply.data().get(k).asText());
-            if (!values.containsKey("status")) throw conflict("供应商回执缺少订单状态");
-            return new Observation(values,reply.request());
-        }
+        if (t.kind==Kind.CREATE_DRAFT) return new Observation(Map.of("status","CREATE_AS_DRAFT","shopId",a.remoteId()),"已核验授权店铺");
         String productPath="/product/202309/products/"+t.object;
         var reply=shops.call(a,productPath,Map.of("shop_cipher",cipher),null);
         if (t.kind==Kind.PUBLISH && "DRAFT".equals(reply.data().path("status").asText()))
@@ -142,19 +143,57 @@ class ActionGateway {
     String submit(Target t,Map<String,String> desired,String operationId) {
         assertBinding(t);
         if (t.mode==Mode.DOCUMENT) return "PO-"+t.object;
+        if (t.kind==Kind.PURCHASE) return erp.submit(t,desired,operationId);
         if (t.kind==Kind.AD_BUDGET)
             return ads(t,"campaign/update/",Map.of(),Map.of("advertiser_id",t.account,"campaign_id",t.object,"budget",new BigDecimal(desired.get("amount")))).request();
         var a=seller(t);
         var params=Map.of("shop_cipher",shops.authorize(a,t.market));
+        if (t.kind==Kind.CREATE_DRAFT) {
+            var reply=shops.call(a,"/product/202309/products",params,draftBody(desired,operationId,t.market));
+            String id=field(reply.data(),"product_id");
+            if (!id.matches("[0-9]{1,40}")) throw conflict("未返回有效平台商品编号");
+            return id+":"+reply.request();
+        }
         String path="/product/202309/products/"+t.object;
         return switch (t.kind) {
             case PUBLISH -> shops.call(a,path+"/partial_edit",params,Map.of("save_mode","LISTING",
                     "title",desired.get("title"),"description",desired.get("description"))).request();
             case PRICE -> shops.call(a,path+"/prices/update",params,Map.of("skus",List.of(Map.of("id",t.sku,
                     "price",Map.of("amount",desired.get("amount"),"currency",desired.get("currency")))))).request();
-            case PURCHASE -> shops.call(a,"/demo/supplier/orders/"+t.object,params,Map.of("operationId",operationId,"order",desired)).request();
             default -> throw new IllegalStateException();
         };
+    }
+    static Map<String,Object> draftBody(Map<String,String> d,String operation,String market) {
+        var sku=Map.of("seller_sku",d.get("sellerSku"),"inventory",List.of(Map.of("warehouse_id",d.get("warehouse"),"quantity",0)),
+                "price",Map.of("amount",d.get("amount"),"currency",d.get("currency")));
+        return Map.of("save_mode","AS_DRAFT","external_product_id",operation,"title",d.get("title"),"description",d.get("description"),
+                "category_id",d.get("category"),"category_version",ListingRules.tree(market),
+                "main_images",List.of(Map.of("uri",d.get("imageUri"))),"skus",List.of(sku),
+                "package_weight",Map.of("value",d.get("kilograms"),"unit","KILOGRAM"));
+    }
+    Observation readDraft(Target t,String receipt) {
+        assertBinding(t);
+        if (receipt==null) throw conflict("缺少草稿回执，请核对平台记录");
+        String id=receipt.split(":",2)[0];
+        if (!id.matches("[0-9]{1,40}")) throw conflict("草稿编号无效");
+        var account=seller(t);
+        var response=shops.call(account,"/product/202309/products/"+id,
+                Map.of("shop_cipher",shops.authorize(account,t.market),"return_draft_version","true"),null);
+        var product=response.data();
+        if (!id.equals(field(product,"id")) || !product.path("skus").isArray() || product.path("skus").size()!=1)
+            throw conflict("草稿或规格不符");
+        var sku=product.path("skus").get(0);
+        var fields=new TreeMap<String,String>();
+        fields.put("productId",id);fields.put("skuId",field(sku,"id"));
+        fields.put("operationId",field(product,"external_product_id"));fields.put("status",field(product,"status"));
+        fields.put("title",field(product,"title"));fields.put("sellerSku",field(sku,"seller_sku"));
+        fields.put("description",field(product,"description"));
+        var weight=product.path("package_weight");
+        if (!"KILOGRAM".equals(field(weight,"unit"))) throw conflict("平台草稿重量单位与申请不符");
+        fields.put("kilograms",money(field(weight,"value")));
+        fields.put("category",ListingRules.leaf(product));fields.put("imageUri",field(product.path("main_images").path(0),"uri"));
+        fields.put("currency",field(sku.path("price"),"currency"));fields.put("amount",money(field(sku.path("price"),"sale_price")));
+        return new Observation(fields,response.request());
     }
     private Observation campaign(Target t) {
         var account=ads(t,"advertiser/info/",Map.of("advertiser_ids",json.valueToTree(List.of(t.account)).toString(),

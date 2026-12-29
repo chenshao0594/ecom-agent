@@ -106,10 +106,42 @@ def main():
     product = next(p for p in admin.api("GET", "/products") if p["sku"] == "TR-080")["id"]
     admin.api("PUT", "/products/" + product + "/draft", json={"title": "Packing cubes set",
               "description": "Six fabric bags", "checks": "类目和主图已核对", "expectedVersion": 0})
+    spec = {"category":"5001", "imageUri":"demo/bag", "warehouse":"701", "kilograms":0.5}
+    form = proposal("CREATE_DRAFT", product, productId=product, amount=30, currency="USD",
+                    draftSpec=spec, listingChecks="已核对主图和类目")
+    draft = create(operator, form)
+    operator.api("POST", draft+"/execute", status=409)
+    approve(admin, draft)
+    operator.api("POST", draft+"/execute")
+    operator.api("POST", draft+"/execute")
+    saved = admin.api("GET", draft)
+    assert saved["state"] == "CONFIRMED", saved["events"][-1]["note"]
+    created = saved["events"][-1]["evidence"]["values"]
+    assert created["status"] == "DRAFT" and created["operationId"] == saved["id"]
+    assert saved["proposed"]["inventory"] == "0"
+    operator.api("POST", ENDPOINT, json={**form,"requestId": str(uuid4())},status=409)
     preview = "/shops/us/actions/listing-preview"
+    check = operator.api("POST", preview, json={"mode":"DEMO","objectId":created["productId"],
+                         "skuId":created["skuId"],"productId":product})
+    assert not check["passed"] and "面料" in check["checks"]
+    second = next(p["id"] for p in admin.api("GET", "/products") if p["sku"] == "TR-112")
+    admin.api("PUT", "/products/"+second+"/draft", json={"title":"Travel kit", "description":"Travel bag", "checks":"检查包装"})
+    lost = create(operator, proposal("CREATE_DRAFT", second, productId=second, amount=25, currency="USD",
+                  draftSpec={**spec,"imageUri":"demo/lost-draft"}, listingChecks="已核对"))
+    approve(admin, lost)
+    operator.api("POST", lost+"/execute")
+    state = admin.api("GET", lost)
+    assert state["state"] == "UNCERTAIN"
+    for status, outcome, reference in [(400,"NO_EFFECT","799500"), (409,"CONFIRMED",created["productId"]), (200,"CONFIRMED","799500")]:
+        admin.api("POST", lost+"/receipt",data={"version":state["revision"]}, status=status,
+                  files={"file":("recovered.csv",supplier_receipt(admin,lost,outcome=outcome,reference=reference),"text/csv")})
+    assert admin.api("GET", lost)["state"] == "CONFIRMED"
+    print("单规格建稿、禁止重复提交、缺项预检、丢回执后拒绝错单及找回草稿通过")
     query = {"mode": "DEMO", "objectId": "7997", "skuId": "8997", "productId": product}
     viewer.api("POST", preview, json=query, status=403)
     other.api("POST", preview, json=query, status=404)
+    expired = operator.api("POST", preview, json={**query,"objectId":"7996","skuId":"8996"})
+    assert not expired["passed"] and "已到期" in expired["checks"]
     failed = operator.api("POST", preview, json=query)
     assert not failed["passed"] and "面料" in failed["checks"] and "质检单" in failed["checks"]
     operator.api("POST", "/shops/us/actions", json=proposal("PUBLISH","7997",skuId="8997",productId=product,
@@ -161,6 +193,10 @@ def main():
     print("通过：未批准禁止执行、成员与企业隔离、并发调价只提交一次、原值变化停止、草稿发布后查回", flush=True)
 
     buy = {"productId": product, "supplier": "=Example supplier", "quantity": 100}
+    straight = create(operator, proposal("PURCHASE", "DEMO-ERP-100", **buy))
+    approve(admin, straight)
+    operator.api("POST", straight+"/execute")
+    assert admin.api("GET", straight)["state"] == "CONFIRMED"
     remote = create(operator, proposal("PURCHASE", "DEMO-LOST-REPLY-100", **buy))
     approve(admin, remote)
     operator.api("POST", remote + "/execute")

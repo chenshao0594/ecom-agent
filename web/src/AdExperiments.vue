@@ -14,6 +14,26 @@ import {
 } from './api'
 const p = defineProps<{ base: string; item: Product; shop: Shop; org: Workspace }>()
 const emit = defineEmits<{ apply: [id: string] }>()
+type SpendCheck = {
+  missing: string[]
+  total?: number
+  difference?: number
+  estimated?: number
+  daily: { day: string; revision: number; spend: number; id: string }[]
+}
+const checked = ref<Record<string, SpendCheck>>({})
+async function reconcile(id: string) {
+  busy.value = true
+  error.value = ''
+  delete checked.value[id]
+  try {
+    checked.value[id] = await api<SpendCheck>(endpoint + '/' + id + '/spend-check')
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 const endpoint = p.base + '/shops/' + p.shop.id + '/experiments'
 const day = shopDay(p.shop.time_zone, -1),
   currency = p.item.candidate.candidate.forecast.currency
@@ -257,6 +277,26 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
     </label>
     <template v-for="{ id, inputs: i, result: r, actor, created_at } in rows" :key="id">
       <div v-if="selected === id">
+        <details v-if="can('ecom:sync:ads') && can('ecom:sync:query')">
+          <summary>按活动日报核对实验花费</summary>
+          <p>店铺与广告主时区、币种须一致。请确认该活动在此期间只服务于本次实验。估计值不计入经营实绩。</p>
+          <button :disabled="busy" @click="reconcile(id)">核对平台花费</button>
+          <template v-if="checked[id]">
+            <p v-if="checked[id].missing.length" class="alert">
+              缺少活动日报 {{ checked[id].missing.join('、') }}，暂不计算整期花费。
+            </p>
+            <p v-else>
+              平台合计 {{ money(checked[id].total!, i.currency) }} · 较实验记录
+              {{ money(checked[id].difference!, i.currency) }}
+              <span v-if="checked[id].estimated != null">
+                · 以平台花费重算预计增量贡献 {{ money(checked[id].estimated!, i.currency) }}
+              </span>
+            </p>
+            <p v-for="d in checked[id].daily" :key="d.id">
+              {{ d.day }} · {{ money(d.spend, i.currency) }} · 日报 v{{ d.revision }} · {{ d.id }}
+            </p>
+          </template>
+        </details>
         <p>
           {{ i.start }} 至 {{ i.end }} · {{ i.source }} · {{ i.window }} · 活动 {{ i.campaign }} ·
           {{ i.advertiser ? '广告主 ' + i.advertiser : '仅演示审批' }}

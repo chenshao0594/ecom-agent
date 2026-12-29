@@ -1,6 +1,7 @@
-export type ActionKind = 'PUBLISH' | 'PRICE' | 'AD_BUDGET' | 'PURCHASE'
+export type ActionKind = 'CREATE_DRAFT' | 'PUBLISH' | 'PRICE' | 'AD_BUDGET' | 'PURCHASE'
 export type ActionMode = 'DEMO' | 'LIVE' | 'DOCUMENT'
 export const actionNames: Record<ActionKind, string> = {
+  CREATE_DRAFT: '新建平台草稿',
   PUBLISH: '商品发布',
   PRICE: 'SKU 调价',
   AD_BUDGET: '广告日预算',
@@ -26,6 +27,12 @@ export const actionStates: Record<string, string> = {
   NO_EFFECT: '已核实未生效',
 }
 export const fieldNames: Record<string, string> = {
+  category: '末级类目',
+  imageUri: '平台主图 URI',
+  warehouse: '仓库 ID',
+  kilograms: '包裹重量 kg',
+  inventory: '建稿库存',
+  shopId: '店铺编号',
   status: '接收方状态',
   sellerSku: '商家 SKU',
   amount: '金额',

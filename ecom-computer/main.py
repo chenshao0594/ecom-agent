@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 import desktop
+import isolation
+from tempfile import TemporaryDirectory
 import httpx
 from bs4 import BeautifulSoup
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
@@ -47,6 +49,7 @@ ROOT = Path(__file__).resolve().parent
 async def lifespan(app):
     async with httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False) as client, async_playwright() as pw:
         app.state.client = client
+        app.state.sandbox = isolation.sandbox_enabled()
         app.state.pw = pw
         seller = asyncio.create_task(desktop.worker(app, sessions))
         yield
@@ -130,7 +133,8 @@ def reading_view(shop, market, rows, citation):
 async def run_session(session, scope):
     ref = session.ref
     started = monotonic()
-    browser = None
+    context = None
+    home = None
     code = "BROWSER"
     try:
         code = "SOURCE"
@@ -140,17 +144,20 @@ async def run_session(session, scope):
             code = "IDENTITY"
             raise ValueError(code)
         code = "BROWSER"
-        browser = await app.state.pw.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None)
-        context = await browser.new_context(java_script_enabled=False, accept_downloads=False, service_workers="block",
-                                            offline=True, viewport={"width": 920, "height": 650})
+        home = TemporaryDirectory(prefix="research-")
+        context = await app.state.pw.chromium.launch_persistent_context(
+            home.name + "/browser", executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None,
+            env=isolation.environment(home.name), chromium_sandbox=app.state.sandbox,
+            java_script_enabled=False, accept_downloads=False, service_workers="block",
+            offline=True, viewport={"width": 920, "height": 650})
         await context.route("**/*", lambda route: route.abort())
-        page = await context.new_page()
+        page = context.pages[0] if context.pages else await context.new_page()
         await page.set_content(reading_view(shop, market, rows, citation))
         session.page = page
         await server(ref, "opened")
         while monotonic() - started < 310:
             async with session.lock:
-                if not browser.is_connected() or page.is_closed():
+                if page.is_closed():
                     raise RuntimeError("browser session closed")
                 scope = await server(ref, "scope")
                 if scope["status"] == "VERIFYING":
@@ -184,10 +191,14 @@ async def run_session(session, scope):
         with suppress(httpx.HTTPError):
             await server(ref, "blocked", {"code": code})
     finally:
-        sessions.pop(ref.run, None)
-        if browser:
-            with suppress(Exception):
-                await browser.close()
+        try:
+            if context:
+                with suppress(Exception):
+                    await context.close()
+        finally:
+            sessions.pop(ref.run, None)
+            if home:
+                home.cleanup()
         with suppress(httpx.HTTPError):
             await server(ref, "usage", {"seconds": max(1, round(monotonic() - started))})
 
@@ -245,4 +256,4 @@ async def live(ws: WebSocket):
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    return {"status": "ok", "chromiumSandbox": app.state.sandbox}

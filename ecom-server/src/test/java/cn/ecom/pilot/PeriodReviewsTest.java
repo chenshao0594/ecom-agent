@@ -38,6 +38,12 @@ class PeriodReviewsTest {
             assertThat(topic.days()).isEqualTo(2);
             assertThat(topic.sample()).isEqualTo(100);
             assertThat(topic.rate()).isEqualByComparingTo("10");
+            upload("OBSERVATION",header+end.minusDays(2)+",A,US,50,5,尺码\n");
+            var merged=reviews.feedback("us",end,Instant.now(),java.util.Map.of("尺码","尺寸"));
+            assertThat(merged).hasSize(1);
+            assertThat(merged.getFirst().sample()).isEqualTo(150);
+            assertThat(merged.getFirst().sources()).extracting(x->x.get("reason")).contains("尺码");
+            org.assertj.core.api.Assertions.assertThatThrownBy(()->PeriodReviews.validated(java.util.Map.of("a","b","b","c"))).hasMessageContaining("最终");
             return null;
         });
     }
