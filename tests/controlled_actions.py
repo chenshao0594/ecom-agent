@@ -71,7 +71,12 @@ def browser_workflow(user, tenant, purchase):
         expect(page.get_by_text("已复盘", exact=True).first).to_be_visible()
         reviewed = user.api("GET", ENDPOINT + "/" + page.url.rsplit("/", 1)[1])
         assert reviewed["state"] == "REVIEWED" and reviewed["events"][-2]["evidence"]["values"]["amount"] == "165"
-        page.goto(f"{BASE}/#/{tenant}/actions/{purchase.rsplit('/', 1)[1]}")
+        page.goto(f"{BASE}/#/{tenant}/tasks")
+        usage = page.get_by_role("region", name="操作用量")
+        usage.get_by_label("操作类型").select_option("actions")
+        entry = usage.get_by_role("button", name="采购下单").filter(has_text=purchase.rsplit("/",1)[1][:8])
+        expect(entry).to_contain_text("0 Token")
+        entry.click()
         with page.expect_download() as download:
             page.get_by_role("link", name="下载采购单 CSV").click()
         assert download.value.suggested_filename.startswith("order-")

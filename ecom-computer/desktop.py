@@ -50,16 +50,20 @@ def allowed(host, domains):
     return any(host == name or host.endswith("." + name) for name in domains)
 
 
-def callback_code(url, target, nonce):
+def callback_result(url, target, nonce, method="GET"):
     parts = urlsplit(url)
     if parts._replace(query="", fragment="").geturl() != target:
         return None
     query = parse_qs(parts.query, keep_blank_values=True)
+    # Keep platform errors, descriptions and account information out of events and audit logs.
+    if method != "GET" or parts.fragment or query.get("state") != [nonce]:
+        return "invalid", None
+    if query.get("error") == ["access_denied"] and "code" not in query:
+        return "denied", None
     codes = query.get("code", [])
-    if (parts.fragment or "error" in query or query.get("state") != [nonce] or len(codes) != 1
-            or not codes[0].strip() or len(codes[0]) > 4096):
-        return ""
-    return codes[0]
+    if "error" in query or len(codes) != 1 or not codes[0].strip() or len(codes[0]) > 4096:
+        return "invalid", None
+    return "ready", codes[0]
 
 
 async def protect(page, job, callback):
@@ -77,10 +81,10 @@ async def protect(page, job, callback):
         rid = {"requestId": event["requestId"]}
         url = req["url"]
         top = event["frameId"] == root and event["resourceType"] == "Document"
-        code = callback_code(url, job["callback"], job["nonce"]) if top else None
-        if code is not None:
+        result = callback_result(url, job["callback"], job["nonce"], req["method"]) if top else None
+        if result is not None:
             if not callback.done():
-                callback.set_result(code if req["method"] == "GET" else "")
+                callback.set_result(result)
         elif not callback.done():
             parts = urlsplit(url)
             if demo and top and url == job["url"]:
@@ -100,7 +104,7 @@ async def protect(page, job, callback):
             await request(event)
         except Exception:
             if not callback.done():
-                callback.set_result("")
+                callback.set_result(("blocked", None))
 
     cdp.on("Fetch.requestPaused", dispatch)
     await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
@@ -124,22 +128,43 @@ class Desk:
         return await post(self.app, path, body)
 
     async def disconnect(self):
+        self.manual.clear()
         self.permission = None
         streams = list(self.streams)
         for task in streams:
             task.cancel()
         await asyncio.gather(*streams, return_exceptions=True)
 
+    async def scope(self):
+        # Only the read-only heartbeat can enter recovery, never credentials or authorization exchange.
+        for delay in (0, 0.5, 1, 2, 4):
+            if delay:
+                await asyncio.sleep(delay)
+            try:
+                reply = await asyncio.wait_for(self.send("recover" if delay else "scope"), 4)
+            except (asyncio.TimeoutError, httpx.TransportError, httpx.HTTPStatusError) as exc:
+                if not delay:
+                    await self.disconnect()
+                if isinstance(exc, httpx.HTTPStatusError):
+                    status = exc.response.status_code
+                    if status < 500 and status not in (408, 429):
+                        raise
+                continue
+            state = reply["state"]
+            if delay and state == "WAITING":
+                self.permission = "VIEW"
+            return state
+        raise RuntimeError("Desktop authorization unavailable")
+
     async def run(self):
         try:
             with TemporaryDirectory(prefix="seller-") as home:
-                code = await self.desktop(home)
+                event, code = await self.desktop(home)
             # The browser profile and X authority are gone before handback or credential exchange.
-            if not code:
-                await self.send("denied")
+            await self.send(event)
+            if event != "ready":
                 return
-            await self.send("ready")
-            while (await self.send("scope"))["state"] == "READY":
+            while await self.scope() == "READY":
                 await asyncio.sleep(0.5)
             await self.send("complete", {"state": self.job["nonce"], "code": code})
         except asyncio.CancelledError:
@@ -191,13 +216,12 @@ class Desk:
             while True:
                 if page.is_closed() or x11.returncode is not None:
                     raise RuntimeError("desktop unavailable")
-                state = (await self.send("scope"))["state"]
-                if state in ("MANUAL", "SUSPENDED") and navigation is None:
+                state = await self.scope()
+                if state == "MANUAL" and navigation is None:
                     # All view-only RFB processes must exit BEFORE navigating to a sign-in page.
                     await self.disconnect()
                     navigation = asyncio.create_task(protect(page, self.job, callback))
                 if state == "SUSPENDED" and self.permission:
-                    self.manual.clear()
                     await self.disconnect()
                 if navigation and navigation.done() and not callback.done():
                     navigation.result()

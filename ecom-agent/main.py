@@ -297,10 +297,11 @@ class Trial(BaseModel):
     engine: str
     model: str
     run: UUID
+    sample: str | None = Field(default=None, max_length=200000)
 
 
-def score_cases(answers):
-    report = benchmark()
+def score_cases(answers, suite=None):
+    report = run_benchmark(suite) if suite is not None else benchmark()
     rows = report["rows"]
     if not isinstance(answers, list) or len(answers) != len(rows):
         answers = [None] * len(rows)
@@ -313,17 +314,22 @@ def score_cases(answers):
 
 @app.post("/benchmark", dependencies=[Depends(authenticated)])
 async def trial(req: Trial):
-    suite = benchmark_cases()
+    try:
+        suite = benchmark_cases() if req.sample is None else parse_samples(req.sample)
+    except (ValueError, csv.Error):
+        return {"rejected": "sample"}
     # Only features and the requested length are visible to the deployed model.
-    examples = [{"products": c.get("products", []), "options": c["options"], "wanted": len(c["expected"])} for c in suite]
+    examples = [{"options": c["options"], "wanted": len(c["expected"])} for c in suite]
     prompt = ("每题按报价行号从1开始，选前wanted个。每行是售价、保守贡献利润、可选预算状态。"
               "按预算内(含未设置)、可能超出预算、待补、超出预算分组，再按利润率降序。缺失成本和零售价排在有效值后，同率按行号升序。"
               "只返回 JSON 对象，answers 为按题目顺序的行号数组的数组。") + json.dumps(examples, ensure_ascii=False)
     size = len(prompt.encode())
     if size > 48000:
-        raise HTTPException(400)
+        return {"rejected": "size"}
     if req.engine == "REPLAY":
-        report = benchmark()
+        report = run_benchmark(suite)
+        if req.sample is not None:
+            report["suite"] = "industry-replay-v1"
         return {"input": (size+2)//3, "output": 64, "reference": "trial-"+str(req.run), "report": report}
     credentials = project_credentials(req.tenant, req.project)
     if req.engine != "LIVE" or not credentials or req.model != os.getenv("OPENAI_MODEL","").strip():
@@ -337,8 +343,11 @@ async def trial(req: Trial):
         answers = json.loads(answer.choices[0].message.content).get("answers")
     except (TypeError, ValueError, AttributeError, IndexError):
         answers = None
+    report = score_cases(answers, suite)
+    if req.sample is not None:
+        report["suite"] = "industry-model-v1"
     return {"input": answer.usage.prompt_tokens, "output": answer.usage.completion_tokens,
-            "reference": answer.id, "report": score_cases(answers)}
+            "reference": answer.id, "report": report}
 
 
 @app.get("/health")

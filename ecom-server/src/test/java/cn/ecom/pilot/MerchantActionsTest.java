@@ -52,6 +52,18 @@ class MerchantActionsTest {
     String state(String id) { return (String)actions.detail(admin,id).get("state"); }
     void approve(String id) { actions.decide(admin,id,"approve",new Decision(1,"核对预算与店铺")); }
 
+    @Test void actionRecordsLinkToTheSourceWithoutInventingCompletionTime() {
+        var log=new OperationUsage(s);
+        String id=apply(123);
+        var pending=s.json.valueToTree(log.actions(tenant,()->tenant,"us",0)).at("/rows/0");
+        assertThat(pending.path("target").asText()).isEqualTo(id);
+        assertThat(pending.path("elapsed_ms").isNumber()).isFalse();
+        approve(id); actions.execute(member,id);
+        var completed=s.json.valueToTree(log.actions(tenant,()->tenant,"us",0)).at("/rows/0");
+        assertThat(completed.path("elapsed_ms").isNumber()).isTrue();
+        assertThat(completed.path("outcome").asText()).isEqualTo("CONFIRMED");
+    }
+
     @Test void staleApprovalAndDuplicateRequestsCannotSendChanges() {
         var key=UUID.randomUUID(); var original=form(key,150);
         String id=actions.propose(member,original);

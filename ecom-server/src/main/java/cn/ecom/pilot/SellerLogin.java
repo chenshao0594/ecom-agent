@@ -18,8 +18,10 @@ class SellerLogin {
     private final SellerOAuth oauth;
     private final PlatformSync sync;
     private static final String CURRENT="""
-        select l.*,sh.enabled,sh.market as current_market,sh.time_zone from seller_login l
-        join shop sh on sh.tenant=l.tenant and sh.id=l.shop_id where l.tenant=? and l.id=?
+        select l.*,sh.enabled,sh.market as current_market,sh.time_zone,m.role as owner_role from seller_login l
+        join shop sh on sh.tenant=l.tenant and sh.id=l.shop_id
+        left join membership m on m.tenant=l.tenant and m.login=l.actor
+        where l.tenant=? and l.id=?
         """;
     SellerLogin(Store s,TikTokShop api,SellerOAuth oauth,PlatformSync sync) {
         this.s=s; this.api=api; this.oauth=oauth; this.sync=sync;
@@ -37,7 +39,8 @@ class SellerLogin {
         };
     }
     private boolean mayLogin(String actor) {
-        return s.rbac.has(s.tenant(),actor,"ecom:sync:login") && s.rbac.has(s.tenant(),actor,"ecom:sync:connect");
+        return s.rbac.has(s.tenant(),actor,"ecom:sync:query") && s.rbac.has(s.tenant(),actor,"ecom:sync:login")
+                && s.rbac.has(s.tenant(),actor,"ecom:sync:connect");
     }
     Map<String,Object> status(String shop,String actor,String session) {
         var modes=new ArrayList<String>();
@@ -58,6 +61,7 @@ class SellerLogin {
         var rows=s.db.queryForList("""
             select id,actor,source_mode,market,login_zone,login_locale,remote_id,state,message,created_at,deadline,finished_at,connection_id,
             timestampdiff(second,created_at,coalesce(finished_at,current_timestamp(6))) as elapsed,
+            greatest(0,timestampdiff(second,current_timestamp(6),deadline)) as remaining,
             case when session_hash=? and actor=? then 1 else 0 end as owned
             from seller_login where tenant=? and shop_id=? order by seq desc limit 5
             """,session,actor,s.tenant(),shop);
@@ -65,7 +69,7 @@ class SellerLogin {
     }
     Map<String,String> start(String shop,String actor,String session,String mode,String key) {
         String tenant=s.tenant();
-        if (!mayLogin(actor)) throw s.denied(tenant,actor,shop,"登录需要店铺登录和连接配置权限");
+        if (!mayLogin(actor)) throw s.denied(tenant,actor,shop,"登录需要同步查询、店铺登录和连接配置权限");
         var existing=s.db.queryForList("select * from seller_login where tenant=? and shop_id=? and request_key=?",tenant,shop,key);
         if (!existing.isEmpty()) {
             var row=existing.getFirst();
@@ -93,6 +97,7 @@ class SellerLogin {
     private static Timestamp after(int seconds) { return Timestamp.from(Instant.now().plusSeconds(seconds)); }
     private boolean valid(Map<String,Object> job) {
         return Boolean.TRUE.equals(job.get("active")) && Boolean.TRUE.equals(job.get("enabled"))
+                && job.get("owner_role")!=null && !"VIEWER".equals(job.get("owner_role"))
                 && job.get("market").equals(job.get("current_market"))
                 && job.get("time_zone").equals(job.get("login_zone"))
                 && ((Timestamp)job.get("deadline")).after(after(0)) && ("QUEUED".equals(job.get("state")) || ((Timestamp)job.get("heartbeat")).after(after(0)))
@@ -183,7 +188,16 @@ class SellerLogin {
         return s.scoped(r.tenant,()->{
             var job=current(r);
             String state=(String)job.get("state");
-            if (event.equals("scope")) {
+            if (event.equals("recover")) {
+                // The worker has disconnected its streams. Revoke even unconsumed tickets
+                // before allowing a fresh connection. Never restore control implicitly.
+                s.db.update("update seller_desktop_ticket set ticket_hash='' where tenant=? and login_id=?",r.tenant,r.id);
+                if (state.equals("MANUAL")) {
+                    change(job,"SUSPENDED","桌面短暂失联，已暂停输入。请继续接管后核对当前页面",false);
+                    return Map.of("state","SUSPENDED");
+                }
+            }
+            if (event.equals("scope") || event.equals("recover")) {
                 if (((Timestamp)job.get("heartbeat")).before(after(32)))
                     s.db.update("update seller_login set heartbeat=? where tenant=? and id=?",after(45),r.tenant,r.id);
                 return Map.of("state",state);
@@ -193,9 +207,11 @@ class SellerLogin {
             else if (event.equals("ready") && Set.of("MANUAL","SUSPENDED").contains(state))
                 change(job,"READY","授权页已返回，请交还并核验",false);
             else if (event.equals("denied") && Set.of("MANUAL","SUSPENDED").contains(state))
-                change(job,"PAUSED","授权被拒绝、验证未通过或回调不匹配，请重新登录",true);
+                change(job,"PAUSED","卖家取消授权或人工验证未通过，请确认后重新登录",true);
+            else if (event.equals("invalid") && Set.of("MANUAL","SUSPENDED").contains(state))
+                change(job,"PAUSED","授权回调校验失败，请核对回调配置后重新登录",true);
             else if (event.equals("blocked"))
-                change(job,"PAUSED","桌面中断或授权校验失败，请重新登录",true);
+                change(job,"PAUSED",state.equals("STARTING")?"独立桌面启动失败，请检查桌面服务后重新登录":"桌面连接或授权流程中断，请重新登录",true);
             else throw conflict("桌面事件不匹配");
             return Map.of();
         });
@@ -227,11 +243,14 @@ class SellerLogin {
             change(job,"EXCHANGING","正在核对只读授权范围",false);
             return profile(job);
         });
+        String issue="未取得有效的卖家授权，请核对卖家身份和授权有效期后重新登录";
         try {
             // Do not hold any workspace locks during seller network calls.
             var grant=oauth.exchange(p,code,api);
+            issue="无法核实授权店铺，请核对卖家、店铺编号、站点和接口权限后重新登录";
             if (!grant.account().remoteId().equals(p.remote()) || api.authorize(grant.account(),p.market()).isBlank())
                 throw conflict("授权店铺不匹配");
+            issue="只读授权保存未完成，请核对店铺配置和连接状态后重新登录";
             s.scoped(r.tenant,()->{
                 var job=current(r);
                 if (!"EXCHANGING".equals(job.get("state")) || !profile(job).equals(p)) throw conflict("登录授权已变更");
@@ -255,7 +274,13 @@ class SellerLogin {
             });
         } catch (Exception failure) {
             if (failure instanceof InterruptedException) Thread.currentThread().interrupt();
-            desktop(r,"blocked");
+            // Do not store remote response text, callback parameters or the submitted code.
+            String message=issue;
+            s.scoped(r.tenant,()->{
+                var job=current(r);
+                if ("EXCHANGING".equals(job.get("state"))) change(job,"PAUSED",message,true);
+                return null;
+            });
         }
     }
     void revoke(String hash) {
@@ -288,8 +313,13 @@ class SellerLogin {
             s.lockWorkspace(tenant);
             var job=s.one(CURRENT,tenant,id);
             if (!Boolean.TRUE.equals(job.get("active"))) return null;
-            if (logout || !valid(job))
-                change(job,"STOPPED",logout?"用户已退出，终止登录":"桌面超时、失联或权限已撤回",true);
+            if (logout) change(job,"STOPPED","用户已退出，终止登录",true);
+            else if (!((Timestamp)job.get("deadline")).after(after(0)))
+                change(job,"STOPPED","已超过 10 分钟登录时限，请重新登录",true);
+            else if (!"QUEUED".equals(job.get("state")) && !((Timestamp)job.get("heartbeat")).after(after(0)))
+                change(job,"STOPPED","桌面服务失联，请等待服务恢复后重新登录",true);
+            else if (!valid(job))
+                change(job,"STOPPED","会话、成员权限或店铺授权已失效，请核对后重新登录",true);
             else if ("LIVE".equals(job.get("source_mode"))) {
                 try { profile(job); }
                 catch (RuntimeException changed) { change(job,"STOPPED","店铺登录配置已变更",true); }

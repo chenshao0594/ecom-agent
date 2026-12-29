@@ -6,6 +6,9 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 import java.math.*;
 import java.security.Principal;
+import java.nio.file.Path;
+import java.util.function.Consumer;
+import org.springframework.beans.factory.annotation.Value;
 import java.time.*;
 import java.util.*;
 import static cn.ecom.pilot.Store.*;
@@ -18,7 +21,10 @@ class ShopAnalytics {
     private final PlatformSync sync;
     private final TikTokShop shops;
     private final PeriodReviews reviews;
-    ShopAnalytics(Store s,PlatformSync sync,TikTokShop shops,PeriodReviews reviews) {
+    private final Path accounts;
+    ShopAnalytics(Store s,PlatformSync sync,TikTokShop shops,PeriodReviews reviews,
+                  @Value("${ecom.tiktok.accounts:.local/tiktok}") String directory) {
+        this.accounts=Path.of(directory);
         this.s=s;this.sync=sync;this.shops=shops;this.reviews=reviews;
     }
 
@@ -47,6 +53,9 @@ class ShopAnalytics {
         if (!s.rbac.has(tenant,actor,kind.permission) || !s.rbac.has(tenant,actor,"ecom:sync:query"))
             throw s.denied(tenant,actor,shop,"缺少经营数据权限");
         var c=sync.connection(shop,conn);
+        // Use the exact stored path components even when the SQL collation ignores case or trailing spaces.
+        if (kind.imported() && (!tenant.equals(c.get("tenant")) || !shop.equals(c.get("shop_id")) || !conn.equals(c.get("id"))))
+            throw bad("投递店铺编号必须与连接一致");
         if (pull && !sync.allowed(c,actor)) throw conflict("店铺或执行人未授权");
         return new Bound((String)c.get("remote_id"),(String)c.get("market"),(String)c.get("time_zone"),
                          (String)c.get("source_mode"),(String)c.get("owner_login"));
@@ -56,15 +65,15 @@ class ShopAnalytics {
     @GetMapping Object history(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                                @PathVariable Kind kind,Principal user,@RequestParam(required=false) String id) {
         return s.feature(tenant,user.getName(),shop,false,"diagnosis",()->{
-            authorize(user.getName(),shop,connection,kind,false);
+            var bound=authorize(user.getName(),shop,connection,kind,false);
             var history=s.db.queryForList("""
                 select id,begins,ends,actor,revision,checked_at from shop_analytics
                 where tenant=? and connection_id=? and kind=? order by checked_at desc limit 100""",tenant,connection,kind.name());
-            if (history.isEmpty() && id==null) return Map.of("history",history);
+            if (history.isEmpty() && id==null) return Map.of("history",history,"mode",bound.mode());
             var row=s.one("""
                 select id,payload,requests from shop_analytics where tenant=? and connection_id=? and kind=? and id=?""",
                 tenant,connection,kind.name(),id==null?history.getFirst().get("id"):id);
-            return Map.of("history",history,"id",row.get("id"),"data",s.decode(row.get("payload"),new TypeReference<JsonNode>(){}),
+            return Map.of("history",history,"mode",bound.mode(),"id",row.get("id"),"data",s.decode(row.get("payload"),new TypeReference<JsonNode>(){}),
                     "requests",s.decode(row.get("requests"),new TypeReference<List<String>>(){}));
         });
     }
@@ -141,6 +150,54 @@ class ShopAnalytics {
                 throw bad("请使用店铺时区已结束的日期");
             var report=ShopSignals.parse(kind,bound,input.day,input.csv,kind==Kind.REVIEWS?reviews.dictionary(shop):null);
             return save(tenant,connection,actor,kind,input.day,input.day,s.encode(report),List.of());
+        });
+    }
+    @PostMapping("/delivery")
+    @PreAuthorize("@ss.hasPermission('ecom:sync:run') and @ss.hasPermission('ecom:material:create')")
+    Object readDelivery(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
+                        @PathVariable Kind kind,Principal user,@RequestParam LocalDate day) {
+        return delivery(tenant,shop,connection,kind,user.getName(),day,current->{},null);
+    }
+    void requireDelivery(String tenant,String actor,String shop) {
+        if (!s.rbac.has(tenant,actor,"ecom:material:create"))
+            throw s.denied(tenant,actor,shop,"读取商家投递文件需要创建资料权限");
+    }
+    private Bound deliveryBound(String tenant,String shop,String connection,Kind kind,String actor,
+                                LocalDate day,Consumer<Bound> guard) {
+        requireDelivery(tenant,actor,shop);
+        var bound=authorize(actor,shop,connection,kind,true);
+        if (day.isBefore(LocalDate.of(1970,1,1)) || !day.isBefore(LocalDate.now(ZoneId.of(bound.zone))))
+            throw bad("请使用店铺时区已结束的日期");
+        guard.accept(bound);
+        return bound;
+    }
+    private String latest(String tenant,String connection,Kind kind,LocalDate day) {
+        return s.db.queryForList("""
+            select id from shop_analytics where tenant=? and connection_id=? and kind=? and begins=? and ends=?
+            order by revision desc limit 1""",String.class,tenant,connection,kind.name(),day,day).stream().findFirst().orElse(null);
+    }
+    // Read outside the write transaction. An in-flight file cannot supersede a newer manual import.
+    Map<String,Object> delivery(String tenant,String shop,String connection,Kind kind,String actor,LocalDate day,
+                                Consumer<Bound> guard,String recheck) {
+        if (!kind.imported()) throw bad("仅评价和关键词支持投递读取");
+        record Source(Bound bound,String revision) {}
+        var source=s.feature(tenant,actor,shop,false,"diagnosis",()->new Source(
+                deliveryBound(tenant,shop,connection,kind,actor,day,guard),latest(tenant,connection,kind,day)));
+        if (recheck!=null && !recheck.equals(source.revision())) return Map.of();
+        var csv=ShopSignals.delivery(accounts,tenant,shop,source.bound(),kind,day);
+        return s.feature(tenant,actor,shop,true,"diagnosis",()->{
+            var current=deliveryBound(tenant,shop,connection,kind,actor,day,guard);
+            if (!current.equals(source.bound())) throw conflict("店铺授权已变更，请重新读取");
+            var report=ShopSignals.parse(kind,current,day,csv,kind==Kind.REVIEWS?reviews.dictionary(shop):null);
+            var previous=latest(tenant,connection,kind,day);
+            if (!Objects.equals(previous,source.revision())) {
+                if (recheck!=null) return Map.of();
+                throw conflict("所选日期已有更新，请刷新后重新读取");
+            }
+            var result=save(tenant,connection,actor,kind,day,day,s.encode(report),List.of());
+            if (!Objects.equals(previous,result.get("id")))
+                s.record(tenant,actor,(String)result.get("id"),("DEMO".equals(current.mode)?"演示导出":"商家投递")+" "+kind+" "+day);
+            return result;
         });
     }
     static class Pending extends org.springframework.web.server.ResponseStatusException {

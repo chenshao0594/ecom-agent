@@ -124,6 +124,46 @@ class SellerLoginTest {
         assertThat(s.db.queryForList("select reason from access_log where tenant=?",tenant).toString())
                 .doesNotContain(token,control,fresh,session,nonce);
     }
+    @Test void workerReconnectRevokesPendingAndConsumedTicketsAndRequiresExplicitResume() {
+        open();
+        String view=(String)action("ticket").get("ticket");
+        assertThat(login.desktop(ref,"recover")).containsEntry("state","WAITING");
+        assertThatThrownBy(()->login.ticket(ref,view,session,true)).hasMessageContaining("404");
+        action("takeover");
+        String old=(String)action("ticket").get("ticket");
+        login.ticket(ref,old,session,true);
+        assertThat(login.desktop(ref,"recover")).containsEntry("state","SUSPENDED");
+        assertThat(login.desktop(ref,"recover")).containsEntry("state","SUSPENDED");
+        assertThatThrownBy(()->action("ticket")).hasMessageContaining("当前阶段");
+        action("resume");
+        assertThatThrownBy(()->login.ticket(ref,old,session,false)).hasMessageContaining("404");
+        String fresh=(String)action("ticket").get("ticket");
+        assertThat(login.ticket(ref,fresh,session,true)).containsEntry("permission","CONTROL");
+        action("stop");
+        assertThatThrownBy(()->login.desktop(ref,"recover")).hasMessageContaining("失效");
+    }
+    @Test void revokingQueryAloneClosesAnActiveControlChannel() {
+        long org=tenants.idFor(tenant);
+        s.db.update("delete from system_user_role where tenant_id=?",org);
+        s.rbac.bindInitial(org,tenant,"OPERATOR");
+        s.db.update("""
+            insert into system_role_menu(tenant_id,role_id,menu_id)
+            select r.tenant_id,r.id,m.id from system_role r cross join system_menu m
+            where r.tenant_id=? and r.code='operator' and m.permission in ('ecom:sync:login','ecom:sync:connect')
+            """,org);
+        open();
+        action("takeover");
+        String ticket=(String)action("ticket").get("ticket");
+        login.ticket(ref,ticket,session,true);
+        s.db.update("""
+            delete from system_role_menu where tenant_id=? and menu_id in
+            (select id from system_menu where permission='ecom:sync:query')
+            """,org);
+        assertThatThrownBy(()->login.ticket(ref,ticket,session,false)).hasMessageContaining("失效");
+        assertThatThrownBy(()->login.desktop(ref,"recover")).hasMessageContaining("失效");
+        login.reap();
+        assertThat(status()).isEqualTo("STOPPED");
+    }
     @Test void onlyVerifiedCallbackCanCreateOneReadOnlyConnection() {
         handBack();
         assertThatThrownBy(()->login.complete(ref,id(),"demo-seller-1")).hasMessageContaining("回调状态无效");
@@ -142,16 +182,40 @@ class SellerLoginTest {
         login.complete(ref,nonce,"demo-seller-1");
         assertThat(s.scoped(tenant,()->sync.connection("us",connection))).containsEntry("enabled",false);
     }
+    @Test void loginFailuresAreActionableAndReleaseTheSlotWithoutLoggingPrivateDetails() {
+        for (var event:List.of("denied","invalid")) {
+            open();
+            assertThatThrownBy(()->login.desktop(ref,event)).hasMessageContaining("事件不匹配");
+            action("takeover");
+            login.desktop(ref,event);
+            assertThat(status()).isEqualTo("PAUSED");
+            String reason=event.equals("denied")?"取消授权":"回调校验失败";
+            assertThat(s.db.queryForObject("select message from seller_login where tenant=? and id=?",String.class,tenant,job))
+                    .contains(reason).doesNotContain(nonce,session);
+        }
+        open();
+        s.db.update("update seller_login set deadline=timestampadd(second,55,current_timestamp(6)) where tenant=? and id=?",tenant,job);
+        var view=s.json.valueToTree(s.scoped(tenant,()->login.status("us",tenant,session)));
+        assertThat(view.at("/jobs/0/remaining").asInt()).isBetween(1,55);
+        s.db.update("update seller_login set deadline=current_timestamp(6) where tenant=? and id=?",tenant,job);
+        login.reap();
+        assertThat(status()).isEqualTo("STOPPED");
+        assertThat(s.db.queryForObject("select message from seller_login where tenant=? and id=?",String.class,tenant,job))
+                .contains("登录时限");
+        assertThat(s.db.queryForList("select * from platform_connection where tenant=?",tenant)).isEmpty();
+    }
     @Test void mismatchedAccountOrShopFailsClosedAndAllowsNewLogin() {
         handBack();
         login.complete(ref,nonce,"demo-other");
         assertThat(status()).isEqualTo("PAUSED");
+        assertThat(s.db.queryForObject("select message from seller_login where tenant=? and id=?",String.class,tenant,job))
+                .contains("卖家身份").doesNotContain("demo-other");
         verify(api,never()).authorize(account,"US");
         handBack();
         when(api.authorize(account,"US")).thenThrow(new TikTokShop.Failure("private response",false,0));
         login.complete(ref,nonce,"demo-seller-1");
         assertThat(status()).isEqualTo("PAUSED");
-        assertThat(s.one("select message from seller_login where tenant=? and id=?",tenant,job).toString()).doesNotContain("private response");
+        assertThat(s.one("select message from seller_login where tenant=? and id=?",tenant,job).toString()).contains("授权店铺").doesNotContain("private response");
         assertThat(s.db.queryForList("select * from platform_connection where tenant=?",tenant)).isEmpty();
     }
     @Test void revokeDuringExternalRequestCannotInstallGrant() {

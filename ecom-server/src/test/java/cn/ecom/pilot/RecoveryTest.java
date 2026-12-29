@@ -48,6 +48,14 @@ class RecoveryTest {
             assertThat(s.db.queryForObject("select count(*) from product where tenant=?",Integer.class,tenant)).isEqualTo(1);
             return null;
         });
+        var log=new OperationUsage(s);
+        var rows=s.json.valueToTree(log.workspace(tenant,()->user,"us",UUID.fromString(task),0)).get("rows");
+        assertThat(rows.size()).isEqualTo(2);
+        assertThat(rows.get(0).get("elapsed_ms").isNumber()).isTrue();
+        assertThat(rows.get(0).get("input_units").asInt()+rows.get(1).get("input_units").asInt()).isEqualTo(165);
+        assertThat(rows.toString()).contains("DELIVERED","EXPIRED");
+        assertThat(s.encode(log.platform(tenant,0))).doesNotContain("测试",user);
+        assertThat(s.json.valueToTree(log.platform("another-tenant",0)).get("rows").size()).isZero();
         s.scoped("another-tenant",()->{
             assertThatThrownBy(()->tasks.snapshot(task)).hasMessageContaining("资源不存在");
             assertThatThrownBy(()->s.scoped(tenant,()->tasks.snapshot(task))).hasMessageContaining("不能跨企业");

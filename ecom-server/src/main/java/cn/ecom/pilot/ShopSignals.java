@@ -3,6 +3,12 @@ package cn.ecom.pilot;
 import org.apache.commons.csv.*;
 import java.io.*;
 import java.math.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.Channels;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.nio.file.attribute.*;
+import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
 import java.time.LocalDate;
 import java.util.*;
 import static cn.ecom.pilot.ShopAnalytics.*;
@@ -16,7 +22,80 @@ final class ShopSignals {
                   List<Group> groups) {}
     record Group(String topic,int count,int low,BigDecimal average,List<Long> records) {}
 
+    static final int MAX_BYTES=300_000;
+    static class Missing extends org.springframework.web.server.ResponseStatusException {
+        Missing() { super(org.springframework.http.HttpStatus.CONFLICT,"尚未收到所选日期的店铺 CSV，请核对投递目录和文件日期"); }
+    }
+
+    /** The client supplies only the date and dimension, never a path. No fallback from LIVE to DEMO. */
+    static String delivery(Path accounts,String tenant,String shop,Bound bound,Kind kind,LocalDate day) {
+        if (!kind.imported() || !tenant.matches("[a-zA-Z0-9_-]{1,64}") || !shop.matches("[a-zA-Z0-9_-]{1,64}")
+                || !bound.remote().matches("[a-zA-Z0-9_-]{1,80}")) throw bad("投递店铺或报表类型无效");
+        if ("DEMO".equals(bound.mode())) return demo(bound,kind,day);
+        if (!"LIVE".equals(bound.mode()) || Files.isSymbolicLink(accounts)) throw conflict("请检查店铺投递配置");
+        // Resolve each component relative to an open directory, including the final file.
+        try (var base=Files.newDirectoryStream(accounts)) {
+            if (!(base instanceof SecureDirectoryStream<Path> root))
+                return portable(accounts,List.of(tenant,shop+".signals",bound.remote(),kind.name()),day+".csv");
+            var name=Path.of(day+".csv");
+            try (var org=root.newDirectoryStream(Path.of(tenant),NOFOLLOW_LINKS);
+                 var local=org.newDirectoryStream(Path.of(shop+".signals"),NOFOLLOW_LINKS);
+                 var remote=local.newDirectoryStream(Path.of(bound.remote()),NOFOLLOW_LINKS);
+                 var folder=remote.newDirectoryStream(Path.of(kind.name()),NOFOLLOW_LINKS)) {
+                var view=folder.getFileAttributeView(name,BasicFileAttributeView.class,NOFOLLOW_LINKS);
+                return checkedCsv(view,()->folder.newByteChannel(name,Set.of(StandardOpenOption.READ,NOFOLLOW_LINKS)));
+            }
+        } catch (NoSuchFileException e) { throw new Missing(); }
+        catch (java.nio.charset.CharacterCodingException e) { throw bad("投递文件须使用 UTF-8 编码"); }
+        catch (IOException e) { throw conflict("投递文件无法读取，请核对目录权限并移除符号链接"); }
+    }
+
+    // Some local JDKs do not support relative opens. Only use a trusted, read-only export tree.
+    private static String portable(Path accounts,List<String> parts,String name) throws IOException {
+        var keys=new LinkedHashMap<Path,Object>();
+        var dir=accounts;
+        for (String part:parts) {
+            dir=dir.resolve(part);
+            var attr=Files.readAttributes(dir,BasicFileAttributes.class,NOFOLLOW_LINKS);
+            if (!attr.isDirectory() || attr.fileKey()==null) throw conflict("投递目录无效或含有符号链接");
+            keys.put(dir,attr.fileKey());
+        }
+        var path=dir.resolve(name);
+        var csv=checkedCsv(Files.getFileAttributeView(path,BasicFileAttributeView.class,NOFOLLOW_LINKS),
+                ()->Files.newByteChannel(path,StandardOpenOption.READ,NOFOLLOW_LINKS));
+        for (var part:keys.entrySet()) {
+            var attr=Files.readAttributes(part.getKey(),BasicFileAttributes.class,NOFOLLOW_LINKS);
+            if (!attr.isDirectory() || !Objects.equals(attr.fileKey(),part.getValue()))
+                throw conflict("投递目录已变化，请重新读取");
+        }
+        return csv;
+    }
+    @FunctionalInterface private interface OpenFile { java.nio.channels.SeekableByteChannel open() throws IOException; }
+    private static String checkedCsv(BasicFileAttributeView view,OpenFile opener) throws IOException {
+        var before=view.readAttributes();
+        if (!before.isRegularFile()) throw bad("投递文件须为普通 CSV 文件");
+        if (before.size()>MAX_BYTES) throw bad("投递文件不能超过 300 KB");
+        try (var file=opener.open()) {
+            var bytes=Channels.newInputStream(file).readNBytes(MAX_BYTES+1);
+            var after=view.readAttributes();
+            if (bytes.length!=before.size() || bytes.length!=after.size() || !Objects.equals(before.fileKey(),after.fileKey())
+                    || !before.lastModifiedTime().equals(after.lastModifiedTime()))
+                throw conflict("投递文件已变化，请在文件保存完整后重试");
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        }
+    }
+
+    private static String demo(Bound bound,Kind kind,LocalDate day) {
+        String row=bound.remote()+","+day+",";
+        if (kind==Kind.REVIEWS) return REVIEWS+"\n"+row+"7001,R001,1,拉链卡顿\n"+row+"7001,R002,2,拉链卡顿\n"
+                +row+"7002,R003,5,容量\n"+row+"7001,R004,4,包装\n";
+        var currency=ListingRules.draftCurrency(bound.market());
+        return KEYWORDS+"\n"+row+"7001,travel cubes,1200,100,8,"+currency+",28.80,192\n"
+                +row+"7002,zip bag,800,49,0,"+currency+",17.40,0\n"+row+"7003,luggage,0,0,0,"+currency+",0,0\n";
+    }
+
     static Report parse(Kind kind,Bound bound,LocalDate day,String csv,PeriodReviews.Dictionary dictionary) {
+        if (csv.getBytes(StandardCharsets.UTF_8).length>MAX_BYTES) throw bad("文件不能超过 300 KB");
         boolean reviews=kind==Kind.REVIEWS;
         var header=List.of((reviews?REVIEWS:KEYWORDS).split(","));
         var rows=new ArrayList<Map<String,Object>>();

@@ -112,6 +112,12 @@ def exercise_ui(user, tenant, second):
         expect(another.get_by_label("企业简称", exact=True)).to_have_value("")
         assert len([c for c in page.context.cookies() if c["name"] == "ECOM_DESKTOP"]) == 1
         another.close()
+        # The first request fails before any job exists. The panel must recover without a reload.
+        interrupted = []
+        def fail_once(route):
+            interrupted.append(True)
+            route.fulfill(status=503, json={"message": "模拟暂不可用"})
+        page.route("**/shops/us/tiktok/login", fail_once, times=1)
         page.get_by_role("link", name="平台同步与对账", exact=True).click()
         area = page.get_by_role("region", name="店铺登录")
         def click(name):
@@ -132,8 +138,11 @@ def exercise_ui(user, tenant, second):
                 canvas.click(position={"x": box["width"] / 2, "y": box["height"] * field_y / 720})
 
         click("登录店铺")
+        assert interrupted, "未注入首次状态读取失败"
+        expect(area.get_by_role("alert")).to_have_count(0)
         wait(user, "WAITING")
         expect(area).to_contain_text("桌面语言 en-US · America/Los_Angeles")
+        expect(area).to_contain_text("到期 · 剩余")
         click("仅查看现场")
         connected("只读现场")
         click("接管登录")

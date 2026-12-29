@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OperationLog from './OperationLog.vue'
 import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ChevronLeft, CircleCheck, Monitor, Pause, Play, Square, ScrollText } from 'lucide-vue-next'
@@ -189,6 +190,7 @@ function scroll(direction: string) {
       </div>
       <span class="tag" :data-status="task.status">{{ states[task.status] }}</span>
     </div>
+    <OperationLog :base="base" :shop="task.shop_id" :task="task.id" :status="task.status" />
     <section class="panel">
       <div class="section-head">
         <h2>执行现场</h2>

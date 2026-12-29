@@ -15,9 +15,9 @@ class Workers {
     Workers(Store s,Tasks tasks,ResearchBudget budget) { this.budget=budget; this.s=s; this.tasks=tasks; }
     static final String AGENT="/internal/agent/{tenant}/{task}/{run}";
     static final String COMPUTER="/internal/computer/{tenant}/{task}/{run}";
-    record ModelUsage(@Min(0) @Max(1000000) int input,@Min(0) @Max(1000000) int output,
+    record ModelUsage(@NotNull @Min(0) @Max(1000000) Integer input,@NotNull @Min(0) @Max(1000000) Integer output,
                       @Pattern(regexp="[A-Za-z0-9._:-]{1,160}") String reference) {}
-    record BrowserUsage(@Min(0) @Max(3600) int seconds) {}
+    record BrowserUsage(@NotNull @Min(0) @Max(3600) Integer seconds) {}
     record Code(@NotBlank String code) {}
     record Page(@NotBlank String shop,@NotBlank String market,@NotBlank @Size(max=1000) String source,
                 @NotNull @Size(max=30) List<Map<String,String>> rows) {}
@@ -97,6 +97,7 @@ class Workers {
                 update task set page_evidence=?,status='QUEUED',attempts=0,run_id=null,expires_at=null,
                 controller=null,next_at=current_timestamp(6),message='网页采集已完成，等待分析',updated_at=current_timestamp(6) where tenant=? and id=?
                 """,s.encode(rows),tenant,task);
+            budget.end(tenant,task,"CAPTURED",null);
             tasks.event(tenant,task,"CAPTURED","已保存 "+rows.size()+" 条网页证据及采集日期"); return null;
         });
     }

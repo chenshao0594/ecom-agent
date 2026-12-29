@@ -185,6 +185,10 @@ class ResearchBudget {
     }
     void end(String tenant,String task,String outcome,Integer picked) {
         s.db.update("""
+            update attempt set outcome=?,elapsed_ms=timestampdiff(microsecond,started_at,current_timestamp(6)) / 1000
+            where tenant=? and task_id=? and outcome='RUNNING'
+            """,outcome,tenant,task);
+        s.db.update("""
             update research_run set outcome=?,picked=?,elapsed_ms=timestampdiff(microsecond,started_at,current_timestamp(6)) / 1000,
               cost=case when meter_state='RESERVED' then 0 else cost end,
               meter_state=case when meter_state='RESERVED' then 'RELEASED' when meter_state='STARTED' then 'UNKNOWN' else meter_state end

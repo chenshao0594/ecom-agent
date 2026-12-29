@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OperationLog from './OperationLog.vue'
 import { defineAsyncComponent, onMounted, ref } from 'vue'
 import { can, iamPages, type Page } from './access'
 import { Users, ShieldCheck, Network, ListTree } from 'lucide-vue-next'
@@ -26,6 +27,10 @@ interface Tenant {
   member_limit: number
 }
 interface Usage {
+  tenant_id: number
+  missing_receipts: number
+  trial_input: number
+  trial_output: number
   id: string
   name: string
   quota: number
@@ -38,7 +43,8 @@ interface Usage {
   model_output: number
 }
 const usage = ref<Usage[]>([]),
-  selectedUsage = ref('')
+  selectedUsage = ref(''),
+  logTenant = ref('')
 interface Plan {
   id: string
   name: string
@@ -111,7 +117,7 @@ async function openTab(path: string) {
   error.value = ''
   if (id === 'audit' || id === 'usage') {
     try {
-      if (id === 'usage') usage.value = await api('/api/platform/usage')
+      if (id === 'usage') usage.value = await api('/api/platform/usage?includeOperations=true')
       else audit.value = await api('/api/platform/audit')
     } catch (e) {
       error.value = (e as Error).message
@@ -378,19 +384,32 @@ onMounted(() =>
           <div class="record">
             <div class="grow">
               <strong>{{ u.name }}</strong>
+              <small v-if="u.missing_receipts" class="alert">
+                有 {{ u.missing_receipts }} 笔正式调用缺少回执，请核对模型账单
+              </small>
               <small>
                 交付 {{ u.delivered }} / {{ u.quota }} 次 · 预留 {{ u.reserved }} 次 · 失败 {{ u.failed }} 次
                 · 人工接管 {{ u.manual_tasks }} 项
               </small>
               <small>
-                浏览器 {{ u.browser_seconds }} 秒 · 模型输入 {{ u.model_input }} Token · 输出
-                {{ u.model_output }} Token
+                浏览器 {{ u.browser_seconds }} 秒 · 选品模型输入 {{ u.model_input }} Token · 输出
+                {{ u.model_output }} Token · 正式评测输入 {{ u.trial_input }} Token · 输出
+                {{ u.trial_output }} Token
               </small>
             </div>
+            <button @click="logTenant = logTenant === u.id ? '' : u.id">
+              {{ logTenant === u.id ? '收起记录' : '操作记录' }}
+            </button>
             <button @click="selectedUsage = selectedUsage === u.id ? '' : u.id">
               {{ selectedUsage === u.id ? '收起预算' : '模型预算与评测' }}
             </button>
           </div>
+          <OperationLog
+            v-if="logTenant === u.id"
+            :base="'/api/platform/usage/' + u.id"
+            :tenant="u.id"
+            :tenant-id="u.tenant_id"
+          />
           <ResearchBudget v-if="selectedUsage === u.id" :tenant="u.id" :name="u.name" />
         </div>
         <p v-if="!usage.length" class="empty">暂无企业用量</p>

@@ -485,6 +485,16 @@ class PlatformSyncTest {
         finish(fresh);
     }
 
+    @Test void operationHistoryLinksToOriginalBatchAndRespectsShop() {
+        var run=enqueue("operations");
+        orderPage(null,null,List.of()); stockPage(List.of()); finish(run);
+        var log=new OperationUsage(s);
+        var row=s.json.valueToTree(log.sync(tenant,()->tenant,"us",0)).at("/rows/0");
+        assertThat(row.path("target").asText()).isEqualTo(conn+"~"+run);
+        assertThat(row.path("elapsed_ms").isNumber()).isTrue();
+        assertThatThrownBy(()->log.sync(tenant,()->tenant,"other",0)).hasMessageContaining("店铺");
+        assertThatThrownBy(()->log.sync(tenant,()->tenant,"us",-1)).hasMessageContaining("分页");
+    }
     @Test void oldUncountedCursorIsReplayedSeparatelyWithOriginalBounds() {
         String original=enqueue("legacy");
         String cursor="{\"from\":1,\"to\":100,\"token\":\"more\"}";

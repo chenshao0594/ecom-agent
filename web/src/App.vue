@@ -58,6 +58,13 @@ async function resolveTenantContext(forceInput = false) {
     return
   }
   if (forceInput) return
+  const target = new URLSearchParams(location.search).get('targetTenant')
+  if (target && /^[0-9]+$/.test(target) && route.value[1] === 'tasks' && route.value[2]) {
+    resolved.value = await lookup<TenantInfo | null>('get-simple-info?id=' + target)
+    if (!resolved.value) throw new Error('目标企业不可用，请核对企业状态')
+    loginName.value = resolved.value.loginName
+    return
+  }
   const last = localStorage.getItem('lastTenantId')
   if (last && /^[0-9]+$/.test(last)) {
     resolved.value = await lookup<TenantInfo | null>('get-simple-info?id=' + last)
@@ -72,6 +79,10 @@ async function load() {
     (domainTenant.value && data.user.tenantId !== domainTenant.value.id)
   )
     throw new Error('当前登录与企业入口不一致，请重新登录')
+  if (!platformEntry && new URLSearchParams(location.search).has('targetTenant')) {
+    if (data.workspace?.id !== route.value[0]) throw new Error('请使用任务所属企业的账号登录')
+    history.replaceState(null, '', location.pathname + location.hash)
+  }
   if (JSON.stringify(data) === JSON.stringify(state.value)) return
   setAccess(data)
   state.value = data
@@ -256,6 +267,7 @@ onUnmounted(() => {
     :login="state.user.username"
     :route="route[0] === org.id ? route[1] || 'home' : 'home'"
     :item-id="route[2] || ''"
+    :linked-shop="route[3]"
     :can-switch="!domainTenant"
     @logout="signOut()"
     @switch-tenant="signOut(true)"

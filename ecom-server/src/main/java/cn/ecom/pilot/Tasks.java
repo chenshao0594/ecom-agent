@@ -217,7 +217,9 @@ class Tasks {
                     update task set status='RUNNING',run_id=?,attempts=attempts+1,message=?,
                     expires_at=timestampadd(second,120,current_timestamp(6)),updated_at=current_timestamp(6) where tenant=? and id=?
                     """,run,msg,tenant,task);
-                s.db.update("insert into attempt values (?,?,?)",tenant,task,run);
+                s.db.update("""
+                    insert into attempt(tenant,task_id,run_id,step,started_at,outcome)
+                    values(?,?,?,?,current_timestamp(6),'RUNNING')""",tenant,task,run,browser?"BROWSER":"RESEARCH");
                 var dossier=browser?null:research.dossier(t);
                 if (!browser) {
                     var blocked=budget.reserve(tenant,task,run,dossier.candidates().isEmpty());
@@ -292,7 +294,8 @@ class Tasks {
     }
     void meter(String tenant,String task,String run,String kind,int amount) {
         if (amount<0 || amount>10_000_000) throw bad("用量超出范围");
-        if (s.db.queryForList("select 1 from attempt where tenant=? and task_id=? and run_id=?",tenant,task,run).isEmpty())
+        String step=kind.equals("browser_seconds")?"BROWSER":"RESEARCH";
+        if (s.db.queryForList("select 1 from attempt where tenant=? and task_id=? and run_id=? and (step is null or step=?)",tenant,task,run,step).isEmpty())
             throw s.denied(tenant,"worker",task,"无效用量批次");
         s.insertOnce("insert into usage_event values (?,?,?,?,?)",tenant,task,run,kind,amount);
     }

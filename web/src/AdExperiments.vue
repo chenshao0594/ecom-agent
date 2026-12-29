@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { can } from './access'
+import BudgetFollowups from './BudgetFollowups.vue'
 import { onMounted, reactive, ref } from 'vue'
 import {
   api,
@@ -42,6 +43,7 @@ const show = ref(false),
   error = ref(''),
   busy = ref(false),
   useControl = ref(false),
+  randomized = ref(false),
   useFunnel = ref(false)
 const controlLabels = {
   audience: '投放组人数',
@@ -70,7 +72,7 @@ type Row = {
   created_at: string
   inputs: typeof form & {
     currency: string
-    control?: typeof control & { design: string }
+    control?: typeof control & { design: string; randomized?: boolean }
     funnel?: typeof funnel
   }
   result: {
@@ -80,6 +82,7 @@ type Row = {
     quoteBatch: string
     quoteLine: number
     attributedCost?: number
+    liftInterval?: { low: number; high: number }
     incremental?: number
     incrementalCost?: number
     needed?: number
@@ -102,6 +105,7 @@ type Comparison = {
   window: string
   source: string
   design: string
+  randomized: boolean
   stage: number
   ids: string[]
   from: string
@@ -129,7 +133,7 @@ function sample() {
   Object.assign(control, { audience: '1000', orders: '12', baselineAudience: '1000', baselineOrders: '4' })
   Object.assign(funnel, { reached: '10000', clicked: '1000', added: '100', purchased: '12' })
   design.value = '随机留出，同期同价，每位下单用户一单一件'
-  useControl.value = useFunnel.value = true
+  randomized.value = useControl.value = useFunnel.value = true
 }
 async function load() {
   const list = await api<Row[]>(endpoint + '?productId=' + encodeURIComponent(p.item.id))
@@ -149,9 +153,10 @@ async function save() {
       productId: p.item.id,
       currency,
       advertiser: form.advertiser || null,
-      control: useControl.value ? { ...control, design: design.value } : null,
+      control: useControl.value ? { ...control, design: design.value, randomized: randomized.value } : null,
       funnel: useFunnel.value ? funnel : null,
     })
+    randomized.value = false
     key.value = crypto.randomUUID()
     show.value = false
     await load()
@@ -180,6 +185,7 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
         </b>
         <small>
           {{ r.from }} 至 {{ r.to }} · {{ r.window }} · 阶段 v{{ r.stage }} · {{ r.design || '无对照' }}
+          <span v-if="r.design">· {{ r.randomized ? '独立随机分组' : '观察性对比' }}</span>
         </small>
         <p v-if="r.overlap">观察日期重叠，未合计花费和订单。</p>
         <template v-else>
@@ -249,6 +255,10 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
             />
           </label>
         </div>
+        <label class="check">
+          <input v-model="randomized" type="checkbox" />
+          确认同期独立随机分组，两组无重复用户且除投放外条件一致
+        </label>
         <label>
           分组与口径说明
           <input v-model.trim="design" maxlength="500" required />
@@ -277,6 +287,12 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
     </label>
     <template v-for="{ id, inputs: i, result: r, actor, created_at } in rows" :key="id">
       <div v-if="selected === id">
+        <BudgetFollowups
+          v-if="can('ecom:action:query') && org.capabilities.split(',').includes('execution')"
+          :url="endpoint + '/' + id + '/budget-follow-up'"
+          :tenant="org.id"
+          :currency="i.currency"
+        />
         <details v-if="can('ecom:sync:ads') && can('ecom:sync:query')">
           <summary>按活动日报核对实验花费</summary>
           <p>店铺与广告主时区、币种须一致。请确认该活动在此期间只服务于本次实验。估计值不计入经营实绩。</p>
@@ -317,9 +333,16 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
         </div>
         <p>
           花费 {{ money(Number(i.spend), i.currency) }} · 达标需新增 {{ r.needed ?? '未知' }} 单 ·
-          新增单笔贡献 {{ money(r.unitContribution ?? null, i.currency) }} · 合计贡献
+          预计新增单笔贡献 {{ money(r.unitContribution ?? null, i.currency) }} · 预计合计贡献
           {{ money(r.incrementalContribution ?? null, i.currency) }}
         </p>
+        <div v-if="r.liftInterval" class="inset">
+          <strong>新增订单 95% 置信区间　{{ r.liftInterval.low }} 至 {{ r.liftInterval.high }} 单</strong>
+          <p>
+            按登记的同期随机分组估计，使用 Newcombe 区间。负值表示可能减少订单，区间未计入成本和分组偏差。
+          </p>
+        </div>
+        <p v-else-if="i.control" class="alert">未确认随机分组，仅展示组间差异，无法确认投放带来的收益。</p>
         <p>
           库存覆盖 {{ r.cover ?? '未知' }} 天 · 到货前缺口 {{ r.shortage ?? '未知' }} 件 ·
           {{ r.stage.stage ? stages[r.stage.stage] + ' 第 ' + r.stage.revision + ' 版' : '未设置经营阶段' }}

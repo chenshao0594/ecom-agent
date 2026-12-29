@@ -54,10 +54,12 @@ def products(user, other, viewer, day):
     assert user.api("POST", experiments, json=trial)["id"] == exp
     user.api("POST", experiments, json={**trial, "spend": 1}, status=409)
     other.api("GET", experiments + "/" + exp, status=404)
+    other.api("GET", experiments + "/" + exp + "/budget-follow-up", status=404)
     metrics = viewer.api("GET", experiments + "/" + exp)["result"]
     assert [metrics[k] for k in ("attributedCost", "incremental", "incrementalCost", "unitContribution",
                                   "shortage", "needed")] == [5, 8, 7.5, 1.5, 80, 10]
     assert metrics["rates"] == [10, 10, 12] and metrics["advice"] == "暂缓扩大预算"
+    assert "liftInterval" not in metrics and any("未确认" in note for note in metrics["reasons"])
     form = proposal("AD_BUDGET", "9001", amount=95, currency="USD", experimentId=exp)
     user.api("POST", "/shops/us/actions", json={**form, "objectId": "9002"}, status=409)
     action = create(user, form)
@@ -66,6 +68,7 @@ def products(user, other, viewer, day):
     user.api("PUT", path, json={**stage, "stage": "CLEARANCE", "revision": 2})
     approve(user, action)
     assert user.api("GET", action)["state"] == "STALE"
+    assert user.api("GET", experiments + "/" + exp + "/budget-follow-up") == []
     return product
 
 
@@ -139,6 +142,7 @@ def browser_test(tenant, product):
         page.get_by_role("button", name="保存实验并测算").click()
         expect(page.get_by_label("实验记录")).to_be_visible()
         expect(page.get_by_text("估计新增 8 单", exact=False)).to_be_visible()
+        expect(page.get_by_text("新增订单 95% 置信区间", exact=False)).to_be_visible()
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "商品页溢出"
         page.get_by_role("button", name="带入预算审批").click()
@@ -149,6 +153,15 @@ def browser_test(tenant, product):
         page.get_by_role("button", name="读取原值并提交审批").click()
         expect(page.get_by_role("heading", name="广告日预算 · 9001")).to_be_visible()
         expect(page.get_by_text("单笔增量成本")).to_be_visible()
+        page.get_by_label("处理说明").fill("核对本次模拟广告预算")
+        page.get_by_role("button", name="批准本次操作").click()
+        page.get_by_role("button", name="执行已批准操作").click()
+        expect(page.get_by_role("heading", name="经营效果复盘")).to_be_visible()
+        page.goto(f"{BASE}/#/{tenant}/products/{product}")
+        page.get_by_text("预算调整前后对比", exact=True).click()
+        page.get_by_role("button", name="核对审批后变化").click()
+        expect(page.get_by_text("请等观察期结束后再核对", exact=True)).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "预算跟踪页溢出"
         page.goto(f"{BASE}/#/{tenant}/home")
         page.get_by_role("link", name="卖家结算 · 3 项待核对").click()
         expect(page.get_by_role("heading", name="卖家结算核对")).to_be_visible()

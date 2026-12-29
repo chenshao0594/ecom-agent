@@ -53,7 +53,16 @@ type Row = {
   acos?: number
   advice: string
 }
+type Schedule = {
+  state: 'OFF' | 'RUNNING' | 'WAITING' | 'PAUSED' | 'STOPPED'
+  next_at?: string
+  target_day?: string
+  actor?: string
+  last_report?: string
+  message?: string
+}
 type Report = {
+  mode: 'DEMO' | 'LIVE'
   history: { id: string; begins: string; revision: number; actor: string; checked_at: string }[]
   id?: string
   data?: {
@@ -72,6 +81,31 @@ const report = ref<Report>(),
   topic = ref(''),
   low = ref(false)
 const waste = ref(false)
+const job = ref<Schedule>()
+const notice = ref('')
+const active = computed(() => job.value?.state === 'WAITING' || job.value?.state === 'RUNNING')
+const canImport = computed(() => props.enabled && can('ecom:sync:run') && can('ecom:material:create'))
+async function schedule(action: 'refresh' | 'start' | 'stop' | 'retry' = 'refresh') {
+  if (busy.value) return
+  busy.value = true
+  error.value = notice.value = ''
+  try {
+    let target = url + '/schedule'
+    if (action === 'start') {
+      target += '?enabled=true&source=EXPORT'
+      if (job.value?.state !== 'PAUSED') target += '&from=' + day.value
+    } else if (action === 'stop') target += '?enabled=false'
+    else if (action === 'retry') target += '/retry'
+    job.value = await api<Schedule>(
+      target,
+      action === 'refresh' ? 'GET' : action === 'retry' ? 'POST' : 'PUT',
+    )
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 const percent = (v?: number) => (v == null ? '—' : v + '%')
 const rows = computed(() =>
   (report.value?.data?.rows || [])
@@ -86,17 +120,20 @@ const rows = computed(() =>
     )
     .sort((a, b) => (reviews ? a.record - b.record : b.spend - a.spend)),
 )
-async function load(id = '', file?: File) {
+async function load(id = '', file?: File, delivery = false) {
   if (busy.value) return
-  error.value = ''
+  error.value = notice.value = ''
   busy.value = true
   try {
-    if (file) {
+    if (delivery) {
+      id = (await api<{ id: string }>(url + '/delivery?day=' + day.value, 'POST')).id
+    } else if (file) {
       if (file.size > 300000) throw new Error('文件不能超过 300 KB')
       const csv = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
       id = (await api<{ id: string }>(url + '/import', 'POST', { day: day.value, csv })).id
     }
     report.value = await api<Report>(url + (id ? '?id=' + id : ''))
+    if (delivery) notice.value = day.value + ' 的' + title + '已读取，内容相同会沿用已有版本。'
     search.value = topic.value = ''
     low.value = waste.value = false
   } catch (e) {
@@ -116,7 +153,10 @@ function pick(e: Event) {
   input.value = ''
   if (file) void load('', file)
 }
-onMounted(() => load())
+onMounted(async () => {
+  await load()
+  if (can('ecom:sync:reports') && !error.value) await schedule()
+})
 </script>
 <template>
   <section class="panel signals" :aria-label="title">
@@ -131,7 +171,9 @@ onMounted(() => load())
       每个商品和关键词一行。曝光、点击、成交使用同一天同一批用户的去重人数。金额使用
       {{ currency }}，按花费从高到低显示。分母为零时不计算比率。
     </p>
-    <div class="fields" v-if="enabled && can('ecom:sync:run') && can('ecom:material:create')">
+    <p v-if="report?.mode === 'DEMO'">演示连接使用合成导出文件，真实店铺需由商家按日投递。</p>
+    <p v-else-if="report?.mode === 'LIVE'">正式连接读取商家投递目录中的 {{ kind }}/{{ day }}.csv。</p>
+    <div class="fields" v-if="canImport">
       <label>
         店铺日期
         <input type="date" v-model="day" :max="yesterday" :disabled="busy" />
@@ -141,7 +183,46 @@ onMounted(() => load())
         导入{{ title }}
         <input type="file" accept=".csv" @change="pick" :disabled="busy || !day" />
       </label>
+      <button :disabled="busy || !day" @click="load('', undefined, true)">立即读取{{ title }}</button>
     </div>
+    <div v-if="can('ecom:sync:reports')" class="inset">
+      <strong>定时读取商家投递</strong>
+      <p>
+        从所选店铺日期开始补读，可选最近 31 个已结束的自然日。此后按店铺时间每天 10:00
+        读取前一天，同时复查上一份投递的修订。缺少文件时每小时重试，单日手动读取不改变进度。
+      </p>
+      <p v-if="job?.actor" role="status">
+        {{ job.actor }} · {{ job.message }}
+        <template v-if="active || job.state === 'PAUSED'">· 目标日期 {{ job.target_day }}</template>
+        <template v-if="job.state === 'WAITING' && job.next_at">· 下次 {{ time(job.next_at) }}</template>
+      </p>
+      <button
+        v-if="job && !active && canImport"
+        :disabled="busy || (!day && job.state !== 'PAUSED')"
+        @click="schedule('start')"
+      >
+        {{ job.state === 'PAUSED' ? '恢复投递读取' : '开启投递读取' }}
+      </button>
+      <button
+        v-if="canImport && job?.state === 'WAITING' && job.target_day && job.target_day <= yesterday"
+        :disabled="busy"
+        @click="schedule('retry')"
+      >
+        立即重试待收日期
+      </button>
+      <button
+        v-if="(active || job?.state === 'PAUSED') && can('ecom:sync:run')"
+        :disabled="busy"
+        @click="schedule('stop')"
+      >
+        停止投递读取
+      </button>
+      <button :disabled="busy" @click="schedule()">刷新投递状态</button>
+      <button v-if="job?.last_report" :disabled="busy" @click="load(job.last_report)">
+        打开最近投递报表
+      </button>
+    </div>
+    <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="error" class="alert">{{ error }}</p>
     <template v-if="report?.data">
       <label>

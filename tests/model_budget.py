@@ -1,8 +1,9 @@
 """Exercise policy versions, independent per-tenant budgets, usage and rollback without a provider key."""
 import os
+import re
 from uuid import uuid4
 from playwright.sync_api import sync_playwright, expect
-from pilot import BASE, User, setting, provision
+from pilot import BASE, User, setting, provision, PASSWORD
 from workspace_ui import sign_in
 
 def main():
@@ -52,6 +53,11 @@ def main():
         member.api("POST", "/tasks/" + task + "/resume")
         report = member.wait(task, "DELIVERED")["report"]
         assert report["analysisRevision"] == 2 and "模拟" in report["method"]
+        row = member.api("GET", "/operations?shop=us&task="+task)["rows"][0]
+        assert row["engine"] == "REPLAY" and row["input_units"] > 0 and row["output_units"] > 0
+        assert row["elapsed_ms"] >= 0 and row["task_id"] == task
+        masked = platform.call("GET", path.removesuffix("/research") + "/operations")["rows"][0]
+        assert not masked.get("goal") and not masked.get("owner_login") and masked["task_id"] == task
         state = platform.call("GET", path)
         assert 0 < state["used"] < state["reserve"] and state["stats"][0]["held"] == 0
         bill = path + "/bills?engine=REPLAY&month=" + state["month"]
@@ -90,11 +96,12 @@ def main():
         trial["revision"] = 2
         first = platform.call("POST", path+"/trials", json=trial)
         assert first[0]["meter_state"] == "SETTLED" and len(first)==1
+        assert first[0]["input_units"] > 0 and first[0]["elapsed_ms"] >= 0
         assert platform.call("POST",path+"/trials",json=trial)==first
         assert platform.call("GET",path)["used"] > state["used"]
         assert len(platform.call("GET",bill)["ledger"]) == 2
         area.get_by_text("版本评测与费用").click()
-        area.get_by_role("button", name="运行模拟计量评测").click()
+        area.get_by_role("button", name=re.compile("^运行模拟计量评测")).click()
         expect(area.locator("summary").filter(has_text="通过 20 / 20")).to_have_count(2)
         area.get_by_text("核对模型供应商账单",exact=True).click()
         area.get_by_text("供应商项目月费",exact=True).click()
@@ -147,6 +154,31 @@ def main():
         area.get_by_role("button", name="刷新用量").click()
         expect(area).to_contain_text("人工认可 1 / 1")
         expect(area).to_contain_text("交付率 100.0%")
+        area.get_by_role("button", name="用本样本运行模拟计量评测").click()
+        expect(area).to_contain_text("企业样本 · v2 · 模拟计量 · 通过 1 / 2")
+        sample_trial = next(t for t in platform.call("GET", path+"/trials") if t.get("sample_id") == original)
+        platform.call("POST",path+"/trials",json={**trial,"requestId":sample_trial["run_id"]},status=409)
+        platform.call("POST",path+"/trials",json={**trial,"requestId":str(uuid4()),"sampleId":str(uuid4())},status=404)
+        page.locator(".record").filter(has_text=tenant).get_by_role("button", name="操作记录", exact=True).click()
+        records = page.get_by_role("region",name="操作用量")
+        records.get_by_label("操作类型").select_option("trials")
+        custom = records.get_by_role("button",name="企业标注集").first
+        expect(custom).to_contain_text("模拟 Token")
+        custom.click()
+        expect(records).to_contain_text("本次评测通过 1 / 2")
+        member.call("GET",path.removesuffix("/research")+"/operations/trials",status=403)
+        platform.call("GET","/api/platform/usage/forest/operations/trials/"+sample_trial["run_id"],status=404)
+        records.get_by_label("操作类型").select_option("tasks")
+        with page.context.expect_page() as popup:
+            records.get_by_role("button", name="查看任务结果").first.click()
+        detail = popup.value
+        expect(detail.get_by_label("企业简称",exact=True)).to_have_value(tenant)
+        detail.get_by_label("账号",exact=True).fill(tenant)
+        detail.get_by_label("密码",exact=True).fill(PASSWORD)
+        detail.get_by_role("button",name="登录",exact=True).click()
+        expect(detail.get_by_role("heading",name="选品报告")).to_be_visible()
+        expect(detail).to_have_url(f"{BASE}/#/{tenant}/tasks/{task}")
+        detail.close()
         area.get_by_role("button", name="回退至 v0").click()
         expect(area).to_contain_text("当前 v3")
         page.set_viewport_size({"width": 390, "height": 900})

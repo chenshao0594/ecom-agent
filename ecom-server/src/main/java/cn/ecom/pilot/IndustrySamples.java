@@ -31,6 +31,7 @@ class IndustrySamples {
         if ((input.csv==null)==(input.previous==null)) throw bad("请提供样本或选择历史记录");
         String csv=input.csv==null?(String)s.one("select source_csv from industry_sample where tenant=? and id=?",
                 tenant,input.previous.toString()).get("source_csv"):input.csv;
+        if (csv.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>200000) throw bad("行业标注集不能超过 200 KB");
         var result=dispatch.industry(csv);
         String digest=TikTokShop.digest(csv),encoded=s.encode(result);
         return s.scoped(tenant,()->{

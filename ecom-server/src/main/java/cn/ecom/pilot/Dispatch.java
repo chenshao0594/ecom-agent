@@ -68,10 +68,12 @@ class Dispatch {
         catch (java.io.IOException e) { log.warn("选品回归服务不可用"); }
         throw Store.conflict("选品回归服务不可用，请稍后重试");
     }
-    com.fasterxml.jackson.databind.JsonNode trial(String tenant,ResearchBudget.Policy policy,String id) {
+    com.fasterxml.jackson.databind.JsonNode trial(String tenant,ResearchBudget.Policy policy,String id,String sample) {
         try {
-            var payload=s.encode(java.util.Map.of("engine",policy.engine(),"model",policy.model(),"run",id,
+            var input=new java.util.HashMap<String,Object>(java.util.Map.of("engine",policy.engine(),"model",policy.model(),"run",id,
                     "tenant",tenant,"project",java.util.Objects.toString(policy.project(),"")));
+            if (sample!=null) input.put("sample",sample);
+            var payload=s.encode(input);
             var req=request("/benchmark").timeout(Duration.ofSeconds(48)).header("Content-Type","application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(payload)).build();
             var reply=client.send(req,HttpResponse.BodyHandlers.ofString());

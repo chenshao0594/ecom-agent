@@ -24,6 +24,35 @@ class SelectionBenchmark(TestCase):
             with self.assertRaises(ValueError):
                 agent.parse_samples(bad)
 
+    def test_custom_model_evaluation_redacts_identifiers_and_scores_in_original_order(self):
+        self.credentials()
+        source = (Path(__file__).parents[1] / "examples/industry.csv").read_text()
+        req = agent.Trial(tenant="a", project="proj_a", run=uuid4(), engine="LIVE", model="fixture", sample=source)
+        client = AsyncMock()
+        client.chat.completions.create.return_value = SimpleNamespace(
+            id="custom", usage=SimpleNamespace(prompt_tokens=100, completion_tokens=10),
+            choices=[SimpleNamespace(message=SimpleNamespace(content='{"answers":[[1],[1]]}'))])
+        with patch.object(agent, "AsyncOpenAI") as factory:
+            factory.return_value.__aenter__.return_value = client
+            result = asyncio.run(agent.trial(req))
+            prompt = client.chat.completions.create.await_args.kwargs["messages"][0]["content"]
+            for field in ["case-1", "宠物用品", "leash", "collar", "expected", "rank"]:
+                self.assertNotIn(field, prompt)
+            self.assertEqual(2, result["report"]["passed"])
+            req.engine = "REPLAY"
+            self.assertEqual(1, asyncio.run(agent.trial(req))["report"]["passed"])
+            client.chat.completions.create.assert_awaited_once()
+
+    def test_too_large_custom_suite_is_rejected_before_model_invocation(self):
+        header = "industry,case_id,sku,price,profit_low,budget,rank"
+        rows = [f"T,C{i},S{j},999999999.9999,199999999.9999,预算内,{1 if j == 0 else ''}"
+                for i in range(100) for j in range(20)]
+        req = agent.Trial(tenant="a", project="proj_a", run=uuid4(), engine="LIVE", model="fixture",
+                          sample="\n".join([header] + rows))
+        with patch.object(agent, "AsyncOpenAI") as factory:
+            self.assertEqual({"rejected": "size"}, asyncio.run(agent.trial(req)))
+            factory.assert_not_called()
+
     def test_fixed_labels(self):
         run = agent.benchmark()
         self.assertEqual((20, 20), (len(run["rows"]), run["passed"]))

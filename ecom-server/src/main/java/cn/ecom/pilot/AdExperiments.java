@@ -18,7 +18,13 @@ import static cn.ecom.pilot.Store.*;
 class AdExperiments {
     record Control(@NotNull @Min(1) Integer audience,@NotNull @Min(0) Integer orders,
                    @NotNull @Min(1) Integer baselineAudience,@NotNull @Min(0) Integer baselineOrders,
-                   @NotBlank @Size(max=500) String design) {}
+                   @NotBlank @Size(max=500) String design,
+                   @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                   Boolean randomized) {
+        Control(Integer audience,Integer orders,Integer baselineAudience,Integer baselineOrders,String design) {
+            this(audience,orders,baselineAudience,baselineOrders,design,null);
+        }
+    }
     record Funnel(@NotNull @Min(1) Integer reached,@NotNull @Min(0) Integer clicked,
                   @NotNull @Min(0) Integer added,@NotNull @Min(0) Integer purchased) {}
     record Trial(@NotNull UUID requestId,@NotBlank String productId,@NotBlank @Pattern(regexp="[0-9]{1,40}") String campaign,
@@ -26,6 +32,8 @@ class AdExperiments {
                  @NotNull LocalDate start,@NotNull LocalDate end,@NotNull @Pattern(regexp="[A-Z]{3}") String currency,
                  @NotNull @Positive @Digits(integer=12,fraction=6) BigDecimal spend,@NotNull @Min(0) Integer attributed,
                  @Valid Control control,@Valid Funnel funnel,@Pattern(regexp="[0-9]{1,40}") String advertiser) {}
+    // Conservative demo advice only. This never prevents recording an experiment or requesting review.
+    static final int MIN_GROUP_FOR_SCALING=30;
     private static final TypeReference<Map<String,Object>> MAP=new TypeReference<>(){};
     private final Store s;
     AdExperiments(Store s) { this.s=s; }
@@ -114,13 +122,13 @@ class AdExperiments {
             var base=BigDecimal.valueOf(c.baselineAudience);
             var extra=BigDecimal.valueOf(c.orders).multiply(base)
                     .subtract(BigDecimal.valueOf(c.baselineOrders).multiply(BigDecimal.valueOf(c.audience)));
-            if (extra.signum()>0) out.put("estimated",margin.decimalValue().multiply(extra).subtract(total.multiply(base))
+            out.put("estimated",margin.decimalValue().multiply(extra).subtract(total.multiply(base))
                     .divide(base,4,RoundingMode.HALF_UP));
         }
         return out;
     }
     private record Series(String advertiser,String campaign,String currency,String window,String source,String design,
-                          String task,int stage,String pricing) {}
+                          String task,int stage,String pricing,boolean randomized) {}
     private record Sample(String id,Trial trial) {}
 
     @PreAuthorize("@ss.hasPermission('ecom:product:query')")
@@ -138,7 +146,7 @@ class AdExperiments {
                 var t=s.decode(row.get("inputs"),new TypeReference<Trial>(){});
                 var price=Objects.toString(s.decode(row.get("result"),MAP).get("pricing"),"");
                 var key=new Series(t.advertiser,t.campaign,t.currency,t.window,t.source,t.control==null?"":t.control.design,
-                        (String)row.get("source_task"),(int)row.get("stage_revision"),price);
+                        (String)row.get("source_task"),(int)row.get("stage_revision"),price,t.control!=null && Boolean.TRUE.equals(t.control.randomized));
                 groups.computeIfAbsent(key,k->new ArrayList<>()).add(new Sample((String)row.get("id"),t));
             }
             var result=new ArrayList<Map<String,Object>>();
@@ -147,6 +155,7 @@ class AdExperiments {
                 var out=new LinkedHashMap<String,Object>();
                 out.put("campaign",key.campaign);out.put("advertiser",key.advertiser);out.put("currency",key.currency);
                 out.put("window",key.window);out.put("source",key.source);out.put("design",key.design);
+                out.put("randomized",key.randomized);
                 out.put("stage",key.stage);out.put("ids",samples.stream().map(Sample::id).toList());
                 out.put("from",samples.getFirst().trial.start);
                 LocalDate last=null;
@@ -193,6 +202,7 @@ class AdExperiments {
             """,String.class,s.tenant(),shop,t.campaign,r.get("seq")).stream()
                 .anyMatch(json->Objects.equals(t.advertiser,s.decode(json,MAP).get("advertiser")));
         var today=LocalDate.now(ZoneId.of((String)r.get("time_zone")));
+        if (result.hasNonNull("timeZone") && !result.path("timeZone").asText().equals(r.get("time_zone"))) return null;
         var review=result.path("stage").path("review_on");
         if (result.hasNonNull("validUntil") && LocalDate.parse(result.get("validUntil").asText()).isBefore(today)) return null;
         if (review.isTextual() && result.hasNonNull("assessedOn")) {
@@ -213,8 +223,14 @@ class AdExperiments {
         facts.put("quoteBatch",result.path("quoteBatch").asText());
         facts.put("quoteLine",result.path("quoteLine").asText());
         if (result.path("forecast").hasNonNull("maxAd")) facts.put("maxAd",result.path("forecast").get("maxAd").asText());
-        if (t.control!=null) facts.put("adControl",t.control.design+" · "+t.control.orders+"/"+t.control.audience
-                +" 对照 "+t.control.baselineOrders+"/"+t.control.baselineAudience);
+        if (t.control!=null) {
+            var interval=result.path("liftInterval");
+            String basis=interval.hasNonNull("low") && interval.hasNonNull("high")
+                    ?"随机分组，新增订单 95% 区间 "+interval.get("low").asText()+" 至 "+interval.get("high").asText()
+                    :"未确认随机分组，仅供观察";
+            facts.put("adControl",t.control.design+" · "+t.control.orders+"/"+t.control.audience
+                    +" 对照 "+t.control.baselineOrders+"/"+t.control.baselineAudience+" · "+basis);
+        }
         facts.put("adSource",t.source+" · "+t.start+" 至 "+t.end+" · "+t.window);
         facts.put("adSpend",t.spend+" "+t.currency);
         facts.put("attributed",t.attributed.toString());
@@ -267,6 +283,7 @@ class AdExperiments {
             var result=calculate(trial,quote,stock,stage,today);
             result.put("validUntil",quote.get("valid_until"));
             result.put("assessedOn",today.toString());
+            result.put("timeZone",p.get("time_zone"));
             result.put("quoteBatch",basis.quoteBatch());
             result.put("quoteLine",basis.candidate().line());
             result.put("pricing",Objects.toString(pricing,""));
@@ -305,6 +322,7 @@ class AdExperiments {
         if (f.maxAd()==null || f.maxAd().signum()<=0) reasons.add("可承受广告费待核实或没有正的投放空间");
         else result.put("needed",t.spend.divide(f.maxAd(),0,RoundingMode.CEILING));
         if (LocalDate.parse(quote.get("valid_until")).isBefore(asOf)) reasons.add("供应商报价已过期，请更新成本");
+        if (!t.end.isBefore(asOf)) reasons.add("观察期尚未结束，请在店铺次日复核");
         if (t.control==null) reasons.add("缺少同口径对照，增量收益未知");
         else {
             var c=t.control;
@@ -314,15 +332,25 @@ class AdExperiments {
             var numerator=BigDecimal.valueOf(c.orders).multiply(people)
                     .subtract(BigDecimal.valueOf(c.baselineOrders).multiply(BigDecimal.valueOf(c.audience)));
             result.put("incremental",numerator.divide(people,4,RoundingMode.HALF_UP));
+            var interval=AdLift.interval(c);
+            if (interval==null) reasons.add("未确认同期独立随机分组，组间差异仅供观察");
+            else {
+                result.put("liftInterval",interval);
+                if (Math.min(c.audience,c.baselineAudience)<MIN_GROUP_FOR_SCALING)
+                    reasons.add("任一组少于 "+MIN_GROUP_FOR_SCALING+" 人，样本较少，建议继续观察");
+                if (interval.low().signum()<=0) reasons.add("区间下限未显示正增量，请核查样本量和分组");
+                else if (f.maxAd()!=null && f.maxAd().signum()>0 && interval.low().multiply(f.maxAd()).compareTo(t.spend)<0)
+                    reasons.add("按区间下限估算尚不能覆盖目标成本");
+            }
+            var spendScaled=t.spend.multiply(people);
+            if (f.breakEvenAd()!=null) {
+                var profit=f.breakEvenAd().multiply(numerator).subtract(spendScaled);
+                result.put("incrementalContribution",profit.divide(people,4,RoundingMode.HALF_UP));
+                if (numerator.signum()>0) result.put("unitContribution",profit.divide(numerator,4,RoundingMode.HALF_UP));
+            }
             if (numerator.signum()<=0) reasons.add("对照估计未观察到正增量");
             else {
-                var spendScaled=t.spend.multiply(people);
                 result.put("incrementalCost",spendScaled.divide(numerator,4,RoundingMode.HALF_UP));
-                if (f.breakEvenAd()!=null) {
-                    var profit=f.breakEvenAd().multiply(numerator).subtract(spendScaled);
-                    result.put("unitContribution",profit.divide(numerator,4,RoundingMode.HALF_UP));
-                    result.put("incrementalContribution",profit.divide(people,4,RoundingMode.HALF_UP));
-                }
                 if (f.maxAd()!=null && spendScaled.compareTo(f.maxAd().multiply(numerator))>0)
                     reasons.add("每笔新增订单成本超过目标上限，先复核流量和转化");
             }

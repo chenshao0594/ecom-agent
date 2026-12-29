@@ -75,8 +75,9 @@ const states: Record<string, string> = {
 const payoutMatch = ref({ connection: '', id: '', sequence: 0 })
 const [connectionId, linkedRun, linkedBatch] = p.initialConnection.split('~')
 const linked = ref(
-  !!linkedRun && !!linkedBatch && [linkedRun, linkedBatch].every((v) => /^[0-9a-f-]{36}$/.test(v)),
+  !!linkedRun && /^[0-9a-f-]{36}$/.test(linkedRun) && (!linkedBatch || /^[0-9a-f-]{36}$/.test(linkedBatch)),
 )
+const selectedRun = ref<Run>()
 const modes = ref<string[]>([]),
   connections = ref<Connection[]>([]),
   selected = ref(connectionId),
@@ -139,6 +140,7 @@ async function refresh(reset = false) {
   const stamp = ++sequence
   clearTimeout(timer)
   if (reset) {
+    selectedRun.value = undefined
     chosen.value = ''
     offset.value = 0
     runs.value = []
@@ -175,8 +177,13 @@ async function refresh(reset = false) {
   const follow = !chosen.value || chosen.value === published.value
   published.value = data.published
   if (follow) chosen.value = data.published
-  if (linked.value && selected.value === connectionId && data.published) {
-    chosen.value = linkedRun
+  if ((linked.value || selectedRun.value) && selected.value === connectionId) {
+    const target =
+      runs.value.find((r) => r.id === linkedRun) ||
+      (await api<Run>(url + '/' + connectionId + '/runs/' + linkedRun))
+    if (stamp !== sequence || !alive) return
+    selectedRun.value = target
+    chosen.value = target.state === 'SUCCEEDED' ? linkedRun : ''
     linked.value = false
   }
   await facts()
@@ -245,6 +252,8 @@ async function sync() {
       from: from.value || null,
     })
     requestId.value = crypto.randomUUID()
+    selectedRun.value = undefined
+    chosen.value = ''
     from.value = ''
     await refresh()
     notice.value = '已提交同步'
@@ -252,10 +261,12 @@ async function sync() {
 }
 function viewTracked(w: Tracked) {
   focus.value = w
+  selectedRun.value = undefined
   chosen.value = w.run_id
   selectFacts()
 }
 function selectFacts() {
+  selectedRun.value = undefined
   offset.value = 0
   rows.value = []
   total.value = 0
@@ -389,6 +400,9 @@ onUnmounted(() => {
         <button class="primary" :disabled="busy || running">立即同步</button>
       </form>
       <small>订单按更新时间增量读取，库存每次按 SKU 与仓库重新读取。两者全部完成后发布本批结果。</small>
+      <p v-if="selectedRun" class="inset">
+        所选同步批次 #{{ selectedRun.seq }} · {{ states[selectedRun.state] }} · {{ selectedRun.message }}
+      </p>
       <div v-for="r in runs.slice(0, 5)" :key="r.id" class="record">
         <div class="grow">
           <strong>{{ time(r.created_at) }} · {{ states[r.state] }}</strong>
@@ -410,7 +424,7 @@ onUnmounted(() => {
         <button @click="viewTracked(w)">查看最新结算</button>
       </div>
     </section>
-    <section v-if="published" class="panel">
+    <section v-if="published && chosen" class="panel">
       <div class="section-head">
         <h2>平台明细</h2>
         <span class="tag">{{ connection.source_mode === 'DEMO' ? '合成数据' : '卖家授权数据' }}</span>

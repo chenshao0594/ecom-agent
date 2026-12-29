@@ -42,6 +42,14 @@ def main():
         page.get_by_role("button", name="创建任务").click()
         expect(page.get_by_role("heading", name="选品报告")).to_be_visible(timeout=30000)
         assert failures, "未触发事件流临时故障"
+        report_url = page.url
+        log = page.get_by_role("region", name="操作用量")
+        expect(log).to_contain_text("0 Token · 未调用模型")
+        expect(log).to_contain_text("耗时")
+        page.get_by_role("button", name="任务中心", exact=True).click()
+        log.get_by_role("button", name="查看任务结果", exact=False).first.click()
+        expect(page).to_have_url(report_url)
+        expect(page.get_by_role("heading",name="选品报告")).to_be_visible()
         page.reload()
         expect(page.get_by_role("heading",name="选品报告")).to_be_visible()
         assert page.get_by_role("button",name="打开商品档案").count()==2

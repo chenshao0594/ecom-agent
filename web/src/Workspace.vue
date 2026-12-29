@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import OperationLog from './OperationLog.vue'
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { can, iamPages, type Page } from './access'
 import AccountSecurity from './AccountSecurity.vue'
@@ -39,6 +40,7 @@ const props = defineProps<{
   login: string
   route: string
   itemId: string
+  linkedShop?: string
 }>()
 defineEmits<{ logout: []; switchTenant: [] }>()
 const data = ref<Overview>(),
@@ -68,7 +70,13 @@ const roleLabels: Record<string, string> = {
   operator: '运营成员',
   viewer: '只读成员',
 }
-const shopId = ref('')
+const shopId = ref(props.linkedShop || '')
+watch(
+  () => props.linkedShop,
+  (id) => {
+    if (id && data.value?.shops.some((s) => s.id === id)) shopId.value = id
+  },
+)
 const shop = computed(() => data.value?.shops.find((s) => s.id === shopId.value) || data.value?.shops[0])
 function switchShop(event: Event) {
   const next = (event.target as HTMLSelectElement).value
@@ -79,7 +87,14 @@ function switchShop(event: Event) {
 function go(page: string, id = '', targetShop?: string) {
   if (targetShop) shopId.value = targetShop
   const target = props.menus.find((n) => n.path === page) ?? props.menus.find((n) => n.component === page)
-  if (target) location.hash = '/' + props.org.id + '/' + target.path + (id ? '/' + id : '')
+  if (target)
+    location.hash =
+      '/' +
+      props.org.id +
+      '/' +
+      target.path +
+      (id ? '/' + id : '') +
+      (targetShop && id && ['sync', 'actions'].includes(page) ? '/' + encodeURIComponent(targetShop) : '')
 }
 function download(event: MouseEvent) {
   void downloadFile(event).catch((e) => (error.value = e.message))
@@ -359,6 +374,13 @@ const metrics = computed(() => [
               :browser="caps.includes('browser')"
               @changed="refresh"
               @open="(id) => go('tasks', id)"
+            />
+            <OperationLog
+              :base="base"
+              :shop="shop.id"
+              :sync-enabled="menus.some((m) => m.component === 'sync')"
+              :actions-enabled="menus.some((m) => m.component === 'actions')"
+              @open="(id, kind) => go(kind, id, shop?.id)"
             />
             <section class="panel">
               <p v-if="!shopTasks.length" class="empty">暂无任务</p>

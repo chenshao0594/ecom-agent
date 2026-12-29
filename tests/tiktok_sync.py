@@ -114,6 +114,17 @@ def verify_browser(tenant, user, path, original):
         assert user.api("GET", f"{path}/reports/{original}?filter=OPEN")["total"] == 4
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "同步页面移动端溢出"
+        page.goto(f"{BASE}/#/{tenant}/tasks")
+        usage = page.get_by_role("region", name="操作用量")
+        usage.get_by_label("操作类型").select_option("sync")
+        syncs = usage.get_by_role("button",name="订单与库存同步")
+        expect(syncs.first).to_contain_text("0 Token")
+        expect(syncs.first).to_contain_text("耗时")
+        previous = user.api("GET", "/operations/sync?shop=us")["rows"][1]["run_id"]
+        syncs.nth(1).click()
+        expect(page.get_by_label("已发布批次")).to_have_value(previous)
+        page.reload()
+        expect(page.get_by_label("已发布批次")).to_have_value(previous)
         assert not errors, errors
         browser.close()
 

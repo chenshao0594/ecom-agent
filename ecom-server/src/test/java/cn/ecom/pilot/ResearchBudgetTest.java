@@ -34,9 +34,45 @@ class ResearchBudgetTest {
         budget.publish(tenant,"platform",new ResearchBudget.Change(0,"LIVE",ONE,ONE,CAP,CAP,null));
     }
     private String reserve(String run) {
-        s.db.update("insert into attempt values(?,?,?)",tenant,task,run);
+        s.db.update("insert into attempt(tenant,task_id,run_id) values(?,?,?)",tenant,task,run);
         return budget.reserve(tenant,task,run,false);
     }
+    @Test void rejectedSampleReleasesOnlyItsOwnReservationAndNeverChargesTwice() throws Exception {
+        var sample=UUID.randomUUID();
+        s.db.update("insert into industry_sample(tenant,id,actor,digest,source_csv,result) values(?,?,?,?,?,?)",
+                tenant,sample.toString(),"operator",TikTokShop.digest("large"),"large","{}");
+        var dispatcher=org.mockito.Mockito.mock(Dispatch.class);
+        var trials=new ModelTrials(s,budget,dispatcher);
+        var request=new ModelTrials.Input(1,UUID.randomUUID(),"LIVE",false,sample);
+        org.mockito.Mockito.when(dispatcher.trial(tenant,budget.cards(tenant).getFirst(),request.requestId().toString(),"large"))
+                .thenReturn(s.json.readTree("{\"rejected\":\"size\"}"));
+        assertThatThrownBy(()->trials.run(tenant,request,()->"operator")).hasMessageContaining("48 KB");
+        trials.run(tenant,request,()->"operator");
+        org.mockito.Mockito.verify(dispatcher).trial(tenant,budget.cards(tenant).getFirst(),request.requestId().toString(),"large");
+        org.mockito.Mockito.verifyNoMoreInteractions(dispatcher);
+        var result=s.json.valueToTree(trials.history(tenant)).get(0);
+        assertThat(result.get("meter_state").asText()).isEqualTo("RELEASED");
+        assertThat(result.get("cost").decimalValue()).isEqualByComparingTo("0");
+        assertThat(result.get("elapsed_ms").isNumber()).isTrue();
+        assertThat(result.has("source_csv")).isFalse();
+    }
+
+    @Test void fractionalReceiptCannotBeRoundedIntoRealUsage() throws Exception {
+        var dispatch=org.mockito.Mockito.mock(Dispatch.class);
+        var trials=new ModelTrials(s,budget,dispatch);
+        var request=new ModelTrials.Input(1,UUID.randomUUID(),"LIVE",false,null);
+        org.mockito.Mockito.when(dispatch.trial(tenant,budget.cards(tenant).getFirst(),request.requestId().toString(),null))
+                .thenReturn(s.json.readTree("""
+                    {"input":12.8,"output":40,"reference":"test","report":{"rows":[]}}
+                    """));
+        assertThatThrownBy(()->trials.run(tenant,request,()->"operator")).hasMessageContaining("回执异常");
+        var rows=s.json.valueToTree(new OperationUsage(s).trials(tenant,0,true)).get("rows");
+        assertThat(rows.size()).isOne();
+        assertThat(rows.get(0).path("meter_state").asText()).isEqualTo("UNKNOWN");
+        assertThat(rows.get(0).path("input_units").isNumber()).isFalse();
+        assertThat(rows.get(0).path("elapsed_ms").isNumber()).isTrue();
+    }
+
     @Test void lastMonthReservationCannotAuthorizeANewMonthCall() {
         String run=Store.id();
         assertThat(reserve(run)).isNull();

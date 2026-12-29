@@ -53,12 +53,13 @@ class Tenancy {
             """);
     }
     @PreAuthorize("@ss.hasPermission('system:usage:query')")
-    @GetMapping("/api/platform/usage") Object usage() {
-        return s.db.queryForList("""
-            select w.id,w.name,w.quota,coalesce(t.delivered,0) as delivered,coalesce(t.reserved,0) as reserved,
+    @GetMapping("/api/platform/usage") Object usage(@RequestParam(defaultValue="false") boolean includeOperations) {
+        var rows=s.db.queryForList("""
+            select w.id,w.name,w.quota,(select id from system_tenant where workspace_id=w.id) as tenant_id,coalesce(t.delivered,0) as delivered,coalesce(t.reserved,0) as reserved,
                    coalesce(t.failed,0) as failed,coalesce(t.manual_tasks,0) as manual_tasks,
                    coalesce(u.browser_seconds,0) as browser_seconds,coalesce(u.model_input,0) as model_input,
-                   coalesce(u.model_output,0) as model_output
+                   coalesce(u.model_output,0) as model_output,coalesce(m.trial_input,0) as trial_input,coalesce(m.trial_output,0) as trial_output,
+                   coalesce(m.missing,0)+coalesce(r.missing,0) as missing_receipts
             from workspace w left join (
                 select t.tenant,sum(t.billed) as delivered,sum(t.reserved) as reserved,
                        sum(case when t.status='FAILED' then 1 else 0 end) as failed,
@@ -70,8 +71,16 @@ class Tenancy {
                        sum(case when kind='model_input' then amount else 0 end) as model_input,
                        sum(case when kind='model_output' then amount else 0 end) as model_output
                 from usage_event group by tenant
-            ) u on u.tenant=w.id order by w.name
+            ) u on u.tenant=w.id left join (
+                select tenant,sum(input_units) as trial_input,sum(output_units) as trial_output,
+                    sum(case when meter_state='UNKNOWN' and started_at<timestampadd(minute,-1,current_timestamp(6)) then 1 else 0 end) as missing
+                from model_trial where engine='LIVE' group by tenant
+            ) m on m.tenant=w.id left join (
+                select tenant,count(*) as missing from research_run where engine='LIVE' and meter_state='UNKNOWN' group by tenant
+            ) r on r.tenant=w.id order by w.name
             """);
+        if (!includeOperations) rows.forEach(row->row.keySet().removeAll(Set.of("tenant_id","trial_input","trial_output","missing_receipts")));
+        return rows;
     }
     @PreAuthorize("@ss.hasPermission('system:tenant-package:query')")
     @GetMapping("/api/platform/packages") Object packages() {

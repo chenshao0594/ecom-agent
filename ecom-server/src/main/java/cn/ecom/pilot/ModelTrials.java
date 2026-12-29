@@ -19,17 +19,31 @@ class ModelTrials {
     }
     @GetMapping Object history(@PathVariable String tenant) {
         return s.db.queryForList("""
-            select run_id,revision,engine,actor,cost,meter_state,started_at,result from model_trial
-            where tenant=? order by started_at desc limit 30""",tenant);
+            select t.run_id,t.revision,t.engine,t.actor,t.cost,t.meter_state,t.started_at,t.elapsed_ms,t.input_units,t.output_units,t.result,t.sample_id,i.digest
+            from model_trial t left join industry_sample i on i.tenant=t.tenant and i.id=t.sample_id
+            where t.tenant=? order by t.started_at desc,t.run_id desc limit 30""",tenant);
     }
-    record Input(int revision,UUID requestId,String engine,boolean simulateMissing) {}
+    private static int units(com.fasterxml.jackson.databind.JsonNode n) {
+        return n.isIntegralNumber() && n.canConvertToInt() && n.intValue()<=1_000_000 ? n.intValue() : -1;
+    }
+    record Input(int revision,UUID requestId,String engine,boolean simulateMissing,UUID sampleId) {}
+    private record Evaluation(ResearchBudget.Policy policy,String source) {}
     @PostMapping Object run(@PathVariable String tenant,@RequestBody Input in,Principal actor) {
         if (in.requestId==null) throw bad("缺少请求编号");
         if (in.simulateMissing && !"REPLAY".equals(in.engine)) throw bad("仅模拟计量可演示回执缺失");
         String id=in.requestId.toString();
-        var card=s.scoped(tenant,()->{
+        String sample=Objects.toString(in.sampleId,null);
+        var evaluation=s.scoped(tenant,()->{
             s.lockWorkspace(tenant);
-            if (!s.db.queryForList("select 1 from model_trial where tenant=? and run_id=?",tenant,id).isEmpty()) return null;
+            var existing=s.db.queryForList("select revision,engine,sample_id from model_trial where tenant=? and run_id=?",tenant,id);
+            if (!existing.isEmpty()) {
+                var prior=existing.getFirst();
+                if (!Objects.equals(prior.get("sample_id"),sample) || !Objects.equals(prior.get("engine"),in.engine)
+                        || !Objects.equals(prior.get("revision"),in.revision))
+                    throw conflict("同一请求号不能更换评测样本或模型版本");
+                return null;
+            }
+            String source=sample==null?null:(String)s.one("select source_csv from industry_sample where tenant=? and id=?",tenant,sample).get("source_csv");
             var policy=budget.cards(tenant).getFirst();
             if (in.revision!=policy.revision() || !policy.engine().equals(in.engine) || "RULES".equals(in.engine))
                 throw conflict("请刷新并确认当前模型版本");
@@ -41,18 +55,26 @@ class ModelTrials {
                 throw conflict("评测预算不足，未调用模型");
             // An interrupted call must still occupy its reservation.
             s.db.update("""
-                insert into model_trial(tenant,run_id,revision,engine,month_key,actor,cost,meter_state)
-                values(?,?,?,?,?,?,?,'UNKNOWN')""",tenant,id,policy.revision(),policy.engine(),month,actor.getName(),amount);
-            s.record(tenant,actor.getName(),id,"固定标注集评测 v"+policy.revision());
-            return policy;
+                insert into model_trial(tenant,run_id,revision,engine,month_key,actor,cost,meter_state,sample_id)
+                values(?,?,?,?,?,?,?,'UNKNOWN',?)""",tenant,id,policy.revision(),policy.engine(),month,actor.getName(),amount,sample);
+            s.record(tenant,actor.getName(),id,(sample==null?"固定标注集":"企业标注集 "+sample)+" 评测 v"+policy.revision());
+            return new Evaluation(policy,source);
         });
-        if (card!=null) {
-            var result=dispatch.trial(tenant,card,id);
-            if (result.path("unavailable").asBoolean()) {
-                s.db.update("update model_trial set cost=0,meter_state='RELEASED' where tenant=? and run_id=?",tenant,id);
+        if (evaluation!=null) {
+            var card=evaluation.policy();
+            com.fasterxml.jackson.databind.JsonNode result;
+            long start=System.nanoTime();
+            try { result=dispatch.trial(tenant,card,id,evaluation.source()); }
+            finally {
+                long elapsed=(System.nanoTime()-start)/1_000_000;
+                s.db.update("update model_trial set elapsed_ms=? where tenant=? and run_id=?",elapsed,tenant,id);
+            }
+            if (result.path("unavailable").asBoolean() || result.has("rejected")) {
+                s.db.update("update model_trial set cost=0,meter_state='RELEASED' where tenant=? and run_id=? and meter_state='UNKNOWN'",tenant,id);
+                if (result.has("rejected")) throw bad("企业样本格式异常或评测内容超过 48 KB，请拆分文件后重试，未调用模型");
                 throw conflict("部署模型不可用，未调用，预留已释放");
             }
-            int input=result.path("input").asInt(-1),output=result.path("output").asInt(-1);
+            int input=units(result.path("input")),output=units(result.path("output"));
             String reference=result.path("reference").asText("");
             if (input<0 || output<0 || !reference.matches("[a-zA-Z0-9._:-]{1,160}") || !result.path("report").has("rows"))
                 throw conflict("评测回执异常，保留预留");

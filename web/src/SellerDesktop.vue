@@ -2,7 +2,7 @@
 import { can } from './access'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import type RFB from '@novnc/novnc'
-import { api, time, type Shop, type Workspace } from './api'
+import { api, ApiError, time, type Shop, type Workspace } from './api'
 
 type Job = {
   id: string
@@ -17,6 +17,7 @@ type Job = {
   finished_at: string | null
   deadline: string
   elapsed: number
+  remaining: number
   message: string
   connection_id: string | null
 }
@@ -36,13 +37,15 @@ const jobs = ref<Job[]>([]),
   modes = ref<string[]>([]),
   mode = ref('DEMO'),
   error = ref(''),
+  statusError = ref(''),
+  loaded = ref(false),
   busy = ref(false)
 const job = computed(() => jobs.value[0])
 const active = computed(() => job.value && !job.value.finished_at)
 const mayLogin = can('ecom:sync:login') && can('ecom:sync:connect')
 const owner = computed(() => job.value?.owned === 1 && mayLogin)
 const control = computed(() => job.value?.state === 'MANUAL' && owner.value)
-const canConnect = computed(() => job.value?.state === 'WAITING' || control.value)
+const canConnect = computed(() => !statusError.value && (job.value?.state === 'WAITING' || control.value))
 const stage: Record<string, string> = {
   QUEUED: '等待分配',
   STARTING: '创建桌面',
@@ -66,7 +69,8 @@ const screen = ref<HTMLElement>(),
 let socket: WebSocket | undefined, rfb: RFB | undefined, timer: ReturnType<typeof setTimeout> | undefined
 let alive = true,
   revision = 0,
-  stream = 0
+  stream = 0,
+  failures = 0
 
 function close() {
   ++stream
@@ -83,6 +87,9 @@ async function load() {
   try {
     const data = await api<{ modes: string[]; jobs: Job[]; grants: Grant[] }>(p.endpoint)
     if (!alive || version !== revision) return
+    failures = 0
+    statusError.value = ''
+    loaded.value = true
     const previous = job.value
     modes.value = data.modes
     grants.value = data.grants
@@ -100,13 +107,23 @@ async function load() {
       emit('authorized', job.value.connection_id)
     }
   } catch (e) {
-    if (version === revision) {
-      close()
-      error.value = (e as Error).message
+    if (!alive || version !== revision) return
+    close()
+    error.value = ''
+    const retry = !(e instanceof ApiError) || e.status >= 500 || [408, 429].includes(e.status)
+    if (!retry) {
+      jobs.value = []
+      modes.value = []
+      grants.value = []
+      statusError.value = (e as Error).message
+      return
     }
-  } finally {
-    if (alive && version === revision && active.value) timer = setTimeout(load, 1100)
+    const seconds = Math.min(15, 2 ** Math.min(4, failures++))
+    statusError.value = `登录状态读取中断，${seconds} 秒后重试。恢复后可手动重新连接桌面。`
+    timer = setTimeout(load, seconds * 1000)
+    return
   }
+  if (alive && version === revision && active.value) timer = setTimeout(load, 1100)
 }
 async function connect() {
   if (!canConnect.value || !alive) return
@@ -195,78 +212,100 @@ onUnmounted(() => {
       <h2>TikTok Shop 店铺登录</h2>
       <button class="link" :disabled="busy" @click="load">刷新登录状态</button>
     </div>
-    <p v-if="error" class="alert" role="alert">{{ error }}</p>
-    <div class="desk-row" v-if="job">
-      <strong :class="{ ok: job.state === 'AUTHORIZED' }">{{ stage[job.state] }}</strong>
-      <span>
-        {{ job.source_mode === 'DEMO' ? '本地演示' : '正式授权' }} · {{ shop.market }} · {{ job.remote_id }}
-      </span>
-      <span v-if="job.login_locale">桌面语言 {{ job.login_locale }} · {{ job.login_zone }}</span>
-      <span>{{ job.actor }} 发起 · 用时 {{ Math.max(0, job.elapsed) }} 秒</span>
-      <span v-if="active">{{ time(job.deadline) }} 到期</span>
-    </div>
-    <p v-if="job && (owner || job.state !== 'MANUAL')" role="status">{{ job.message }}</p>
-    <p v-for="grant in grants" :key="grant.remote_id">
-      正式店铺 {{ grant.remote_id }} 的授权令牌将于 {{ time(grant.expires_at) }} 到期，请及时重新登录。
-    </p>
-    <template v-if="!active">
-      <div v-if="mayLogin && shop.enabled && modes.length" class="desk-row">
-        <label>
-          登录环境
-          <select v-model="mode">
-            <option v-for="m of modes" :key="m" :value="m">
-              {{ m === 'DEMO' ? '本地模拟店铺' : '正式卖家授权' }}
-            </option>
-          </select>
-        </label>
-        <button :disabled="busy || blocked" @click="act('start')">
-          {{ job ? '重新登录店铺' : '登录店铺' }}
-        </button>
-      </div>
-      <p v-else-if="!modes.length">当前店铺还未配置卖家登录。</p>
-      <p v-else-if="!mayLogin">请由同时拥有店铺登录和连接配置权限的成员发起登录。接管前可查看等待桌面。</p>
-      <p v-if="blocked" class="alert">请通过 HTTPS 打开工作台。仅本机演示支持 HTTP。</p>
-      <p v-else-if="modes.length">
-        登录限时 10 分钟。核验通过后可手动同步订单和库存，首次连接默认读取近 7 天。
-      </p>
-    </template>
+    <p v-if="statusError" class="alert" role="alert">{{ statusError }}</p>
+    <p v-else-if="!loaded" role="status">正在读取登录状态…</p>
     <template v-else>
-      <p v-if="job.state === 'MANUAL' && !owner">桌面已由发起人独占，画面和输入均已隔离。</p>
-      <p v-if="control">
-        请在下方桌面内完成账号登录、验证码和授权。不要把密码或验证码发给 Agent。断线后可在本会话重连。
-      </p>
-      <div class="desk-row">
-        <button v-if="owner && job.state === 'WAITING'" :disabled="busy || blocked" @click="act('takeover')">
-          接管登录
-        </button>
-        <button v-if="canConnect && link === 'off'" class="link" :disabled="busy || blocked" @click="connect">
-          {{ control ? '重新连接桌面' : '仅查看现场' }}
-        </button>
-        <button v-if="link !== 'off'" class="link" @click="close">断开桌面</button>
-        <button v-if="control" class="link" :disabled="busy" @click="act('pause')">暂停接管</button>
-        <button v-if="owner && job.state === 'SUSPENDED'" :disabled="busy || blocked" @click="act('resume')">
-          继续接管
-        </button>
-        <button v-if="owner && job.state === 'READY'" :disabled="busy" @click="act('return')">
-          交还并核验
-        </button>
-        <button v-if="mayLogin" class="link stop-login" :disabled="busy" @click="act('stop')">
-          停止并清理
-        </button>
+      <p v-if="error" class="alert" role="alert">{{ error }}</p>
+      <div class="desk-row" v-if="job">
+        <strong :class="{ ok: job.state === 'AUTHORIZED' }">{{ stage[job.state] }}</strong>
+        <span>
+          {{ job.source_mode === 'DEMO' ? '本地演示' : '正式授权' }} · {{ shop.market }} · {{ job.remote_id }}
+        </span>
+        <span v-if="job.login_locale">桌面语言 {{ job.login_locale }} · {{ job.login_zone }}</span>
+        <span>{{ job.actor }} 发起 · 用时 {{ Math.max(0, job.elapsed) }} 秒</span>
+        <span v-if="active">{{ time(job.deadline) }} 到期 · 剩余 {{ job.remaining }} 秒</span>
       </div>
-      <div v-show="link !== 'off'" class="desktop-wrap">
-        <div class="desktop-title">
-          noVNC · {{ control ? '独占接管' : '只读现场' }} · {{ link === 'on' ? '已连接' : '正在连接' }}
+      <p v-if="active && owner && job.remaining <= 60" class="alert">
+        登录即将到期。{{ job.state === 'READY' ? '请及时交还并核验。' : '到期后桌面自动关闭，需重新登录。' }}
+      </p>
+      <p v-if="job && (owner || job.state !== 'MANUAL')" role="status">{{ job.message }}</p>
+      <p v-for="grant in grants" :key="grant.remote_id">
+        正式店铺 {{ grant.remote_id }} 的授权令牌将于 {{ time(grant.expires_at) }} 到期，请及时重新登录。
+      </p>
+      <template v-if="!active">
+        <div v-if="mayLogin && shop.enabled && modes.length" class="desk-row">
+          <label>
+            登录环境
+            <select v-model="mode">
+              <option v-for="m of modes" :key="m" :value="m">
+                {{ m === 'DEMO' ? '本地模拟店铺' : '正式卖家授权' }}
+              </option>
+            </select>
+          </label>
+          <button :disabled="busy || blocked" @click="act('start')">
+            {{ job ? '重新登录店铺' : '登录店铺' }}
+          </button>
         </div>
-        <div ref="screen" class="desktop-screen" aria-label="noVNC 桌面"></div>
-      </div>
+        <p v-else-if="!modes.length">当前店铺还未配置卖家登录。</p>
+        <p v-else-if="!mayLogin">
+          请由拥有同步查询、店铺登录和连接配置权限的成员发起登录。接管前可查看等待桌面。
+        </p>
+        <p v-if="blocked" class="alert">请通过 HTTPS 打开工作台。仅本机演示支持 HTTP。</p>
+        <p v-else-if="modes.length">
+          登录限时 10 分钟。核验通过后可手动同步订单和库存，首次连接默认读取近 7 天。
+        </p>
+      </template>
+      <template v-else>
+        <p v-if="job.state === 'MANUAL' && !owner">桌面已由发起人独占，画面和输入均已隔离。</p>
+        <p v-if="control">
+          请在下方桌面内完成账号登录、验证码和授权。不要把密码或验证码发给 Agent。断线后可在本会话重连。
+        </p>
+        <div class="desk-row">
+          <button
+            v-if="owner && job.state === 'WAITING'"
+            :disabled="busy || blocked"
+            @click="act('takeover')"
+          >
+            接管登录
+          </button>
+          <button
+            v-if="canConnect && link === 'off'"
+            class="link"
+            :disabled="busy || blocked"
+            @click="connect"
+          >
+            {{ control ? '重新连接桌面' : '仅查看现场' }}
+          </button>
+          <button v-if="link !== 'off'" class="link" @click="close">断开桌面</button>
+          <button v-if="control" class="link" :disabled="busy" @click="act('pause')">暂停接管</button>
+          <button
+            v-if="owner && job.state === 'SUSPENDED'"
+            :disabled="busy || blocked"
+            @click="act('resume')"
+          >
+            继续接管
+          </button>
+          <button v-if="owner && job.state === 'READY'" :disabled="busy" @click="act('return')">
+            交还并核验
+          </button>
+          <button v-if="mayLogin" class="link stop-login" :disabled="busy" @click="act('stop')">
+            停止并清理
+          </button>
+        </div>
+        <div v-show="link !== 'off'" class="desktop-wrap">
+          <div class="desktop-title">
+            noVNC · {{ control ? '独占接管' : '只读现场' }} · {{ link === 'on' ? '已连接' : '正在连接' }}
+          </div>
+          <div ref="screen" class="desktop-screen" aria-label="noVNC 桌面"></div>
+        </div>
+      </template>
+      <details v-if="jobs.length > 1">
+        <summary>最近登录记录</summary>
+        <p v-for="item of jobs.slice(1)" :key="item.id">
+          {{ time(item.created_at) }} · {{ item.actor }} · {{ item.source_mode }} · {{ item.message }}
+        </p>
+      </details>
     </template>
-    <details v-if="jobs.length > 1">
-      <summary>最近登录记录</summary>
-      <p v-for="item of jobs.slice(1)" :key="item.id">
-        {{ time(item.created_at) }} · {{ item.actor }} · {{ item.source_mode }} · {{ item.message }}
-      </p>
-    </details>
   </section>
 </template>
 <style scoped>

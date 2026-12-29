@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { api, time } from './api'
+import { consumption, duration, type Meter } from './metering'
 import ModelBills from './ModelBills.vue'
 import { can } from './access'
 const p = defineProps<{ tenant: string; name: string }>()
@@ -125,7 +126,9 @@ type Result = {
     passed: boolean
   }[]
 }
-type Trial = {
+type Trial = Meter & {
+  sample_id?: string
+  digest?: string
   run_id: string
   revision: number
   engine: string
@@ -169,16 +172,23 @@ function score(row: Trial): Result | undefined {
   return row.result ? JSON.parse(row.result) : undefined
 }
 const receipt = ref('')
-async function evaluate(simulateMissing = false) {
+async function evaluate(simulateMissing = false, sampleId?: string) {
   const c = current.value
   if (!c || busy.value) return
-  if (c.engine === 'LIVE' && !window.confirm('将用固定样本发起一次真实模型调用并占用本企业预算。确认评测？'))
+  if (
+    c.engine === 'LIVE' &&
+    !window.confirm(
+      `${sampleId ? '将发送所选企业样本的价格、利润、预算状态和所需名次个数，不发送 SKU 和人工答案。' : '将使用固定样本。'}本次会调用真实模型并占用本企业预算，确认评测？`,
+    )
+  )
     return
   busy.value = true
   error.value = ''
+  receipt.value = ''
   try {
     const response = await api<{ csv?: string }>(path + '/trials', 'POST', {
       simulateMissing,
+      sampleId,
       revision: c.revision,
       engine: c.engine,
       requestId: crypto.randomUUID(),
@@ -186,6 +196,7 @@ async function evaluate(simulateMissing = false) {
     receipt.value = response.csv || ''
     await load()
   } catch (e) {
+    await load()
     error.value = (e as Error).message
   } finally {
     busy.value = false
@@ -242,6 +253,20 @@ onMounted(load)
             </option>
           </select>
           <button :disabled="busy" @click="industry('', { previous: samples.id })">复跑原样本</button>
+          <button v-if="current.engine !== 'RULES'" :disabled="busy" @click="evaluate(false, samples.id)">
+            用本样本运行{{ labels[current.engine] }}评测 · 预留 {{ usd(data.reserve) }} USD
+          </button>
+          <p v-else>使用模拟计量或部署模型版本后可对所选样本进行版本评测。</p>
+          <p v-for="t in trials.filter((t) => t.sample_id === samples?.id)" :key="t.run_id">
+            企业样本 · v{{ t.revision }} · {{ labels[t.engine] }} ·
+            {{
+              score(t)
+                ? '通过 ' + score(t)?.passed + ' / ' + score(t)?.rows.length
+                : t.meter_state === 'RELEASED'
+                  ? '未调用'
+                  : '暂无结果'
+            }}
+          </p>
           <p>行业样本通过 {{ samples.report.passed }} / {{ samples.report.rows.length }}</p>
           <p v-for="r in samples.report.rows" :key="r.label" :class="{ alert: !r.passed }">
             {{ r.industry }} · {{ r.label }} · 人工
@@ -260,7 +285,7 @@ onMounted(load)
       <details v-if="can('system:usage:configure')">
         <summary>版本评测与费用</summary>
         <p>
-          使用固定选品样本，每次评测占用一次模型预算。模拟计量仅回放离线规则。回执未知时保留预留金额，请先核查再运行。
+          这里运行固定选品样本。企业样本在上方单独发起，每次评测占用一次模型预算。模拟计量仅回放离线规则。回执未知时保留预留金额，请先核查再运行。
         </p>
         <button v-if="current.engine !== 'RULES'" :disabled="busy" @click="evaluate()">
           运行{{ labels[current.engine] }}评测 · 预留 {{ usd(data.reserve) }} USD
@@ -275,7 +300,8 @@ onMounted(load)
         </template>
         <details v-for="t in trials" :key="t.run_id">
           <summary>
-            v{{ t.revision }} · {{ labels[t.engine] }} · {{ t.actor }} · {{ usd(t.cost) }} USD ·
+            {{ t.digest ? '企业样本 ' + t.digest.slice(0, 10) : '固定集' }} · v{{ t.revision }} ·
+            {{ labels[t.engine] }} · {{ t.actor }} · {{ usd(t.cost) }} USD ·
             {{
               score(t)
                 ? '通过 ' + score(t)?.passed + ' / ' + score(t)?.rows.length
@@ -285,7 +311,9 @@ onMounted(load)
                     ? '费用已补记，未取得评测结果'
                     : '待回执'
             }}
+            · {{ consumption(t) }} · {{ duration(t.elapsed_ms) }}
           </summary>
+          <small>请求 {{ t.run_id }}</small>
           <p>{{ score(t)?.suite }}</p>
           <span v-for="(g, k) in score(t)?.groups" :key="k" class="tag">
             {{ k }} {{ g.passed }} / {{ g.total }}
