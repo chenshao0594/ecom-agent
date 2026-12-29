@@ -119,6 +119,86 @@ class ResearchBudgetTest {
         assertThat(s.db.queryForObject("select cost from research_run where tenant=?",BigDecimal.class,tenant))
                 .isEqualByComparingTo("0.000111");
     }
+    @Test void onlyPublishedAndStillBoundProjectsCanReadProviderData() throws Exception {
+        var costs=new ProjectCosts(s,folder.toString(),"");
+        java.nio.file.Files.writeString(folder.resolve("projects.json"),s.encode(Map.of("projects",Map.of(tenant,"proj_unpublished"))));
+        assertThatThrownBy(()->costs.verifyPeriod(tenant,"proj_unpublished",java.time.YearMonth.now())).hasMessageContaining("先发布");
+        assertThatThrownBy(()->costs.recheck(tenant,"LIVE",project,"2026-01")).hasMessageContaining("变更");
+    }
+    @Test void dailyUsageIsGroupedByOneProjectAndOneUtcDay() throws Exception {
+        var days=new TreeMap<java.time.LocalDate,ProjectCosts.Tokens>();
+        var month=java.time.YearMonth.of(2024,11);
+        String json="""
+                {"has_more":false,"data":[{"start_time":1730419200,"end_time":1730505600,"results":[
+                {"object":"organization.usage.completions.result","project_id":"proj_a","input_tokens":100,
+                "output_tokens":30,"input_cached_tokens":40,"num_model_requests":1}]}]}""";
+        ProjectCosts.appendUsage(s.json.readTree(json),"proj_a",month,days);
+        assertThat(days.get(month.atDay(1))).isEqualTo(new ProjectCosts.Tokens(1,100,30,40));
+        assertThatThrownBy(()->ProjectCosts.appendUsage(s.json.readTree(json),"proj_a",month,days)).hasMessageContaining("账期");
+        for (String invalid:List.of(json.replace("proj_a","proj_b"),json.replace(":40",":101"),json.replace(":30",":3.5"),
+                json.replace(":30",":-3"),json.replace("1730505600","1730505601"),json.replace("input_tokens","unknown")))
+            assertThatThrownBy(()->ProjectCosts.appendUsage(s.json.readTree(invalid),"proj_a",month,new TreeMap<>())).isInstanceOf(RuntimeException.class);
+    }
+    @Test void nativeUsagePagesRequireCompleteMonthAndStableProjectBeforeSaving() throws Exception {
+        var period=java.time.YearMonth.of(2024,2);
+        var file=folder.resolve("projects.json");
+        java.nio.file.Files.writeString(file,s.encode(Map.of("projects",Map.of(tenant,project),"adminKey","fixture")));
+        var pages=new ArrayDeque<com.fasterxml.jackson.databind.JsonNode>();
+        var uris=new ArrayList<String>();
+        var costs=new ProjectCosts(s,folder.toString(),"") {
+            @Override com.fasterxml.jackson.databind.JsonNode readPage(java.net.http.HttpRequest req) {
+                assertThat(req.method()).isEqualTo("GET");
+                assertThat(req.headers().firstValue("Authorization")).contains("Bearer fixture");
+                uris.add(req.uri().toString());
+                return pages.remove();
+            }
+        };
+        var buckets=new ArrayList<Object>();
+        for (int day=1;day<=29;day++) {
+            long from=period.atDay(day).toEpochDay()*86400;
+            buckets.add(Map.of("start_time",from,"end_time",from+86400,"results",List.of()));
+        }
+        var api=new ProjectUsage(s,costs);
+        pages.add(s.json.valueToTree(Map.of("data",buckets.subList(0,28),"has_more",false)));
+        assertThatThrownBy(()->api.reconcile(tenant,"LIVE","2024-02",()->"operator")).hasMessageContaining("整月");
+        assertThat(s.db.queryForList("select * from model_project_usage where tenant=?",tenant)).isEmpty();
+        var first=s.json.createObjectNode().put("has_more",true).put("next_page","next+/=");
+        first.set("data",s.json.valueToTree(buckets.subList(0,28)));
+        pages.add(first);
+        pages.add(s.json.valueToTree(Map.of("data",buckets.subList(28,29),"has_more",false)));
+        api.reconcile(tenant,"LIVE","2024-02",()->"operator");
+        assertThat(uris.getLast()).startsWith("https://api.openai.com/v1/organization/usage/completions?")
+                .contains("group_by=project_id&project_ids="+project+"&start_time=1706745600&end_time=1709251200")
+                .endsWith("&page=next%2B%2F%3D").doesNotContain("fixture");
+        var repeated=s.json.createObjectNode().put("has_more",true).put("next_page","loop");
+        repeated.putArray("data");
+        pages.add(repeated);
+        pages.add(repeated);
+        assertThatThrownBy(()->api.reconcile(tenant,"LIVE","2024-02",()->"operator")).hasMessageContaining("分页异常");
+        assertThat(s.db.queryForList("select * from model_project_usage where tenant=?",tenant)).hasSize(1);
+    }
+
+    @Test void dailySnapshotIncludesTrialsButDoesNotSpendPendingReservations() {
+        var costs=new ProjectCosts(s,folder.toString(),"demo");
+        var api=new ProjectUsage(s,costs);
+        var month=java.time.YearMonth.now(java.time.ZoneOffset.UTC);
+        String run=Store.id();
+        assertThat(reserve(run)).isNull();
+        budget.authorize(tenant,task,run);
+        s.db.update("""
+                insert into model_trial(tenant,run_id,revision,engine,month_key,actor,cost,meter_state,input_units,output_units,elapsed_ms)
+                values(?,?,1,'LIVE',?,'operator',0.01,'SETTLED',30,20,16)""",tenant,Store.id(),month.toString());
+        var days=costs.usage(tenant,"REPLAY",month).days();
+        var report=api.compare(tenant,"LIVE",month,new ProjectCosts.Usage(project,days));
+        assertThat(report.days()).hasSize(month.lengthOfMonth());
+        assertThat(report.days().stream().mapToInt(ProjectUsage.Day::pending).sum()).isEqualTo(1);
+        assertThat(report.days().stream().mapToLong(ProjectUsage.Day::input).sum()).isEqualTo(30);
+        assertThat(report.days().stream().flatMap(d->d.runs().stream()).map(ProjectUsage.Run::task)).containsExactlyInAnyOrder(task,null);
+        var saved=api.reconcile(tenant,"REPLAY",month.toString(),()->"actor");
+        assertThat(api.reconcile(tenant,"REPLAY",month.toString(),()->"actor")).isEqualTo(saved);
+        assertThat(s.json.valueToTree(api.read(tenant,"REPLAY",month.toString(),null)).at("/report/days/0/provider/cached").asInt()).isEqualTo(40);
+        assertThat(s.db.queryForObject("select meter_state from research_run where tenant=?",String.class,tenant)).isEqualTo("STARTED");
+    }
     @Test void invoiceDirectoryPollIsProjectScopedAndIdempotent() throws Exception {
         var costs=new ProjectCosts(s,folder.toString(),"");
         var bills=new ModelBills(s,costs,recovery);

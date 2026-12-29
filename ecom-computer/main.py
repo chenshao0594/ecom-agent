@@ -88,12 +88,15 @@ async def source_document(key):
         path = (directory / entry["file"]).resolve()
         if not path.is_relative_to(directory) or path.stat().st_size > 524288:
             raise ValueError("invalid source")
-        return path.read_text(), entry["citation"]
+        return path.read_text(), entry["citation"], path
     url = entry["https"]
     parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+    if parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.password is not None:
         raise ValueError("invalid source")
-    async with app.state.client.stream("GET", url, headers={"Accept": "text/html"}) as page:
+    # The internal API client lives for the entire process. Never share its cookie jar with a
+    # research site or carry Set-Cookie state between tenants or manual verification passes.
+    async with (httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False) as source,
+                source.stream("GET", url, headers={"Accept": "text/html"}) as page):
         if page.status_code != 200 or "text/html" not in page.headers.get("content-type", ""):
             raise ValueError("unavailable source")
         raw = bytearray()
@@ -101,15 +104,17 @@ async def source_document(key):
             raw.extend(chunk)
             if len(raw) > 524288:
                 raise ValueError("source too large")
-        return raw.decode("utf-8"), url
+        # Keep the exact URL only for change detection. Query strings may include signed access.
+        return raw.decode("utf-8"), parts._replace(query="", fragment="").geturl(), url
 
 
 def read_facts(text):
     doc = BeautifulSoup(text, "html.parser")
-    shop = doc.select_one('meta[name="ecom-shop"]')
-    market = doc.select_one('meta[name="ecom-market"]')
-    if shop is None or market is None:
-        raise ValueError("missing identity")
+    shops = doc.select('meta[name="ecom-shop"]')
+    markets = doc.select('meta[name="ecom-market"]')
+    if len(shops) != 1 or len(markets) != 1:
+        raise ValueError("missing or ambiguous identity")
+    shop, market = shops[0], markets[0]
     rows = []
     for card in doc.select("article[data-sku][data-spec]")[:30]:
         row = {"sku": card["data-sku"], "spec": card["data-spec"], "sample": card.get("data-sample", "")}
@@ -149,7 +154,8 @@ async def run_session(session, scope):
     code = "BROWSER"
     try:
         code = "SOURCE"
-        doc, citation = await source_document(scope["source"])
+        source_key = scope["source"]
+        doc, citation, source_id = await source_document(source_key)
         shop, market, rows = read_facts(doc)
         if (shop, market) != (scope["shop"], scope["market"]):
             code = "IDENTITY"
@@ -171,14 +177,17 @@ async def run_session(session, scope):
                 if page.is_closed():
                     raise RuntimeError("browser session closed")
                 scope = await server(ref, "scope")
+                if scope["source"] != source_key:
+                    code = "CHANGED"
+                    raise ValueError(code)
                 if scope["status"] == "VERIFYING":
                     code = "SOURCE"
-                    latest_doc, latest_citation = await source_document(scope["source"])
+                    latest_doc, latest_citation, latest_id = await source_document(scope["source"])
                     current_shop, current_market, current_rows = read_facts(latest_doc)
                     if (current_shop, current_market) != (shop, market):
                         code = "IDENTITY"
                         raise ValueError(code)
-                    if (latest_citation, current_rows) != (citation, rows):
+                    if (latest_id, latest_citation, current_rows) != (source_id, citation, rows):
                         code = "CHANGED"
                         raise ValueError(code)
                 if scope["status"] == "VERIFYING" or (scope["status"] == "RUNNING" and not scope["review"]):
@@ -221,7 +230,10 @@ async def collect(ref: Run):
     except httpx.HTTPError:
         raise HTTPException(403, "会话授权无效")
     async with app.state.allocation:
-        if ref.run not in sessions:
+        active = sessions.get(ref.run)
+        if active and active.ref != ref:
+            raise HTTPException(409, "会话标识冲突")
+        if active is None:
             if ref.tenant in isolation.saturated(sessions, desktop.desks):
                 raise HTTPException(409, "企业并发会话已满")
             if scope["status"] != "RUNNING" or len(sessions) + len(desktop.desks) >= 4:
@@ -248,8 +260,10 @@ async def live(ws: WebSocket):
         ticket["connect"] = False
         for _ in range(330):
             async with session.lock:
-                mode = (await server(ref, "ticket", ticket))["mode"]
+                await server(ref, "ticket", ticket)
                 frame = await session.page.screenshot(type="jpeg", quality=65, timeout=2500)
+                # Recheck after a slow capture so revocation during capture discards the frame.
+                mode = (await server(ref, "ticket", ticket))["mode"]
             await ws.send_json({"image": base64.b64encode(frame).decode(), "mode": mode})
             try:
                 action = await asyncio.wait_for(ws.receive_json(), timeout=1.0)

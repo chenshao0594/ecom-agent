@@ -92,11 +92,15 @@ class SellerOAuth {
     private static String encode(String value) { return URLEncoder.encode(value,StandardCharsets.UTF_8); }
     Grant parse(Profile p,JsonNode reply) {
         var data=reply.path("data");
-        String token=data.path("access_token").asText("");
-        long expiry=data.path("access_token_expire_in").asLong(0);
-        if (reply.path("code").asInt(-1)!=0 || token.isBlank() || token.length()>8192
-                || !p.field("openId").equals(data.path("open_id").asText(""))
-                || data.path("user_type").asInt(-1)!=0 || expiry<=Instant.now().getEpochSecond()+30)
+        String token=data.path("access_token").textValue();
+        String seconds=data.path("access_token_expire_in").asText("");
+        long expiry=seconds.matches("[0-9]{1,10}")?Long.parseLong(seconds):0;
+        // Numeric zero and its canonical string form are accepted. Jackson's asInt also
+        // coerces booleans and truncates fractional values, which must not authorize a seller.
+        if (!"0".equals(reply.path("code").asText()) || !"0".equals(data.path("user_type").asText())
+                || token==null || token.isBlank() || token.length()>8192 || token.chars().anyMatch(Character::isISOControl)
+                || !p.field("openId").equals(data.path("open_id").textValue())
+                || expiry<=Instant.now().getEpochSecond()+30 || expiry>Integer.MAX_VALUE)
             throw conflict("卖家身份或授权有效期不匹配");
         return new Grant(p.account(token),Instant.ofEpochSecond(expiry));
     }
@@ -108,6 +112,7 @@ class SellerOAuth {
     }
     void save(Profile p,Grant grant) {
         if (p.demo()) return;
+        if (!grant.expires.isAfter(Instant.now().plusSeconds(30))) throw conflict("卖家授权即将过期，请重新登录");
         String sealed;
         try {
             byte[] iv=new byte[12]; RANDOM.nextBytes(iv);

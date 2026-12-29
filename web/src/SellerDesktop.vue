@@ -10,6 +10,7 @@ type Job = {
   actor: string
   owned: number
   source_mode: string
+  market: string
   login_locale?: string
   login_zone?: string
   remote_id: string
@@ -38,6 +39,7 @@ const jobs = ref<Job[]>([]),
   mode = ref('DEMO'),
   error = ref(''),
   statusError = ref(''),
+  liveIssue = ref(''),
   loaded = ref(false),
   busy = ref(false)
 const job = computed(() => jobs.value[0])
@@ -85,7 +87,7 @@ async function load() {
   clearTimeout(timer)
   const version = ++revision
   try {
-    const data = await api<{ modes: string[]; jobs: Job[]; grants: Grant[] }>(p.endpoint)
+    const data = await api<{ modes: string[]; jobs: Job[]; grants: Grant[]; liveIssue?: string }>(p.endpoint)
     if (!alive || version !== revision) return
     failures = 0
     statusError.value = ''
@@ -93,6 +95,7 @@ async function load() {
     const previous = job.value
     modes.value = data.modes
     grants.value = data.grants
+    liveIssue.value = data.liveIssue || ''
     jobs.value = data.jobs
     if (active.value) mode.value = job.value.source_mode
     else if (!data.modes.includes(mode.value)) mode.value = data.modes[0] || ''
@@ -216,10 +219,11 @@ onUnmounted(() => {
     <p v-else-if="!loaded" role="status">正在读取登录状态…</p>
     <template v-else>
       <p v-if="error" class="alert" role="alert">{{ error }}</p>
+      <p v-if="liveIssue" class="alert" role="alert">{{ liveIssue }}</p>
       <div class="desk-row" v-if="job">
         <strong :class="{ ok: job.state === 'AUTHORIZED' }">{{ stage[job.state] }}</strong>
         <span>
-          {{ job.source_mode === 'DEMO' ? '本地演示' : '正式授权' }} · {{ shop.market }} · {{ job.remote_id }}
+          {{ job.source_mode === 'DEMO' ? '本地演示' : '正式授权' }} · {{ job.market }} · {{ job.remote_id }}
         </span>
         <span v-if="job.login_locale">桌面语言 {{ job.login_locale }} · {{ job.login_zone }}</span>
         <span>{{ job.actor }} 发起 · 用时 {{ Math.max(0, job.elapsed) }} 秒</span>
@@ -246,7 +250,7 @@ onUnmounted(() => {
             {{ job ? '重新登录店铺' : '登录店铺' }}
           </button>
         </div>
-        <p v-else-if="!modes.length">当前店铺还未配置卖家登录。</p>
+        <p v-else-if="!modes.length && !liveIssue">当前店铺还未配置卖家登录。</p>
         <p v-else-if="!mayLogin">
           请由拥有同步查询、店铺登录和连接配置权限的成员发起登录。接管前可查看等待桌面。
         </p>
@@ -257,6 +261,9 @@ onUnmounted(() => {
       </template>
       <template v-else>
         <p v-if="job.state === 'MANUAL' && !owner">桌面已由发起人独占，画面和输入均已隔离。</p>
+        <p v-if="owner && job.source_mode === 'LIVE' && ['WAITING', 'MANUAL'].includes(job.state)">
+          请核对当前站点和店铺，使用 TikTok Shop 官方登录方式。桌面不支持第三方登录、弹窗和文件上传。
+        </p>
         <p v-if="control">
           请在下方桌面内完成账号登录、验证码和授权。不要把密码或验证码发给 Agent。断线后可在本会话重连。
         </p>
@@ -302,7 +309,8 @@ onUnmounted(() => {
       <details v-if="jobs.length > 1">
         <summary>最近登录记录</summary>
         <p v-for="item of jobs.slice(1)" :key="item.id">
-          {{ time(item.created_at) }} · {{ item.actor }} · {{ item.source_mode }} · {{ item.message }}
+          {{ time(item.created_at) }} · {{ item.market }} · {{ item.actor }} · {{ item.source_mode }} ·
+          {{ item.message }}
         </p>
       </details>
     </template>

@@ -78,7 +78,7 @@ class Tasks {
             hold(tenant,task,"PAUSED","企业任务额度或并发名额不足，可在释放额度后恢复"); return;
         }
         s.db.update("""
-            update task set status='QUEUED',message='任务已排队',reserved=1,attempts=0,run_id=null,controller=null,
+            update task set status='QUEUED',message='任务已排队',model_wait_since=null,reserved=1,attempts=0,run_id=null,controller=null,
                 next_at=current_timestamp(6),updated_at=current_timestamp(6) where tenant=? and id=?
             """,tenant,task);
         event(tenant,task,"QUEUED","已确认资料、店铺范围和企业额度");
@@ -144,7 +144,7 @@ class Tasks {
     void hold(String tenant,String task,String status,String reason) {
         budget.end(tenant,task,status,null);
         s.db.update("""
-            update task set status=?,message=?,run_id=null,expires_at=null,controller=null,reserved=0,
+            update task set status=?,message=?,model_wait_since=null,run_id=null,expires_at=null,controller=null,reserved=0,
             updated_at=current_timestamp(6) where tenant=? and id=?
             """,status,reason,tenant,task);
         event(tenant,task,status,reason);
@@ -212,18 +212,33 @@ class Tasks {
                 if ((int)t.get("attempts")>=3) { hold(tenant,task,"FAILED","步骤达到三次尝试上限，请核查执行记录"); continue; }
                 String run=id();
                 boolean browser=Boolean.TRUE.equals(t.get("use_page")) && t.get("page_evidence")==null;
+                var dossier=browser?null:research.dossier(t);
+                boolean metered=!browser && !dossier.candidates().isEmpty() && !"RULES".equals(budget.cards(tenant).getFirst().engine());
+                if (metered && !ModelCapacity.acquire(s,tenant,"RESEARCH",run)) {
+                    String reason="模型并发名额已满，正在排队，不消耗尝试次数";
+                    s.db.update("""
+                        update task set status='QUEUED',run_id=null,expires_at=null,message=?,
+                        model_wait_since=coalesce(model_wait_since,current_timestamp(6)),
+                        next_at=timestampadd(second,3,current_timestamp(6)),updated_at=current_timestamp(6)
+                        where tenant=? and id=?""",reason,tenant,task);
+                    if (t.get("model_wait_since")==null) event(tenant,task,"QUEUED",reason);
+                    continue;
+                }
                 String msg=browser?"正在读取授权资料页":"正在匹配报价、评价样本和成本测算";
                 s.db.update("""
-                    update task set status='RUNNING',run_id=?,attempts=attempts+1,message=?,
+                    update task set status='RUNNING',model_wait_since=null,run_id=?,attempts=attempts+1,message=?,
                     expires_at=timestampadd(second,120,current_timestamp(6)),updated_at=current_timestamp(6) where tenant=? and id=?
                     """,run,msg,tenant,task);
                 s.db.update("""
                     insert into attempt(tenant,task_id,run_id,step,started_at,outcome)
                     values(?,?,?,?,current_timestamp(6),'RUNNING')""",tenant,task,run,browser?"BROWSER":"RESEARCH");
-                var dossier=browser?null:research.dossier(t);
                 if (!browser) {
                     var blocked=budget.reserve(tenant,task,run,dossier.candidates().isEmpty());
-                    if (blocked!=null) { hold(tenant,task,"PAUSED",blocked); continue; }
+                    if (blocked!=null) {
+                        if (metered) ModelCapacity.release(s,tenant,"RESEARCH",run);
+                        hold(tenant,task,"PAUSED",blocked);
+                        continue;
+                    }
                 }
                 event(tenant,task,"RUNNING",msg);
                 return new Job(tenant,task,run,browser?"collect":"analyze",(String)t.get("goal"),(int)t.get("wanted"),dossier);

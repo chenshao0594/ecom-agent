@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import ProjectUsage from './ProjectUsage.vue'
 import { api, time } from './api'
-const p = defineProps<{ path: string; month: string; demo: boolean }>()
+const p = defineProps<{ tenant: string; tenantId: number; path: string; month: string; demo: boolean }>()
 type Entry = { reference: string; input?: number; output?: number; usd: number; state?: string }
 type Review = {
   ref_key: string
@@ -188,6 +189,13 @@ const summary = (e?: Entry) =>
         {{ engine === 'REPLAY' ? '读取模拟请求文件' : '读取项目请求文件' }}
       </button>
     </div>
+    <ProjectUsage
+      :key="path + engine + month"
+      :tenant="tenant"
+      :tenant-id="tenantId"
+      :month="month"
+      :engine="engine"
+    />
     <details>
       <summary>供应商项目月费</summary>
       <p>

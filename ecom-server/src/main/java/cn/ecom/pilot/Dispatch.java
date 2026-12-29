@@ -22,7 +22,13 @@ class Dispatch {
     }
     @Scheduled(fixedDelayString="${ecom.tick-ms:1200}",initialDelayString="${ecom.initial-delay-ms:1000}")
     void tick() {
-        for (String tenant:s.db.queryForList("select id from workspace",String.class)) {
+        // Rotate admission by the oldest waiting task, so a busy tenant cannot always take the next free permit.
+        for (String tenant:s.db.queryForList("""
+                select w.id from workspace w left join (
+                    select tenant,min(model_wait_since) as waiting from task
+                    where status='QUEUED' and model_wait_since is not null and next_at<=current_timestamp(6)
+                    group by tenant
+                ) q on q.tenant=w.id order by case when q.waiting is null then 1 else 0 end,q.waiting,w.id""",String.class)) {
             try {
                 Tasks.Job job=tasks.claim(tenant);
                 if (job!=null) send(job);

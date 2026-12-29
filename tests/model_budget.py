@@ -104,6 +104,33 @@ def main():
         area.get_by_role("button", name=re.compile("^运行模拟计量评测")).click()
         expect(area.locator("summary").filter(has_text="通过 20 / 20")).to_have_count(2)
         area.get_by_text("核对模型供应商账单",exact=True).click()
+        tokens=bill.replace("/bills?", "/bills/tokens?")
+        member.call("POST",tokens,status=403)
+        record=platform.call("POST",tokens)
+        assert platform.call("POST",tokens)==record
+        platform.call("GET",tokens.replace(tenant,"forest")+"&id="+record["id"],status=404)
+        assert platform.call("GET",tokens.replace("REPLAY","LIVE"))["history"]==[]
+        days=platform.call("GET",tokens)["report"]["days"]
+        assert sum(d["requests"] for d in days)==3 and sum(d["pending"] for d in days)==0
+        assert days[0]["provider"]=={"input":100,"output":30,"cached":40,"requests":1}
+        area.get_by_text("每日 Token 核对",exact=True).click()
+        area.get_by_role("button",name="核对模拟用量").click()
+        expect(area).to_contain_text("含缓存 40")
+        day=next(d["date"] for d in days if any(r.get("task")==task for r in d["runs"]))
+        area.locator("summary").filter(has_text=day+" · 需核对").click()
+        link_target=area.get_by_role("link",name="查看任务结果 "+task[:8])
+        assert link_target.get_attribute("href").endswith("/"+tenant+"/tasks/"+task)
+        with page.context.expect_page() as target_popup:
+            link_target.click()
+        destination=target_popup.value
+        expect(destination.get_by_label("企业简称",exact=True)).to_have_value(tenant)
+        destination.close()
+        eval_day=next(d["date"] for d in days if any(r["run"]==trial["requestId"] for r in d["runs"]))
+        if eval_day!=day:
+            area.locator("summary").filter(has_text=eval_day+" · 需核对").click()
+        area.get_by_role("button",name="查看评测 "+trial["requestId"][:8]).click()
+        expect(area).to_contain_text("本次评测通过 20 / 20")
+        area.get_by_text("每日 Token 核对",exact=True).click()
         area.get_by_text("供应商项目月费",exact=True).click()
         area.get_by_role("button",name="读取并核对项目月费").click()
         expect(area).to_contain_text("供应商 0.005 USD")
@@ -124,6 +151,9 @@ def main():
         local.get_by_label("选择同一请求的回执").select_option(key)
         local.get_by_label("模型费用复核依据").fill("核对唯一请求编号及原费率")
         snapshot=platform.call("GET",bill)
+        assert platform.call("POST",tokens)!=record
+        assert sum(d["pending"] for d in platform.call("GET",tokens)["report"]["days"])==1
+        assert platform.call("GET",tokens+"&id="+record["id"])["report"]["days"]==days
         before=platform.call("GET",path)["used"]
         link=path+"/bills/"+snapshot["id"]+"/recover"
         body={"local":key,"provider":key,"note":"已复核"}

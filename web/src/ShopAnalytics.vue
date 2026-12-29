@@ -8,12 +8,18 @@ const p = defineProps<{
   yesterday: string
   kind: 'PRODUCTS' | 'VIDEOS' | 'LIVES'
 }>()
-const url = p.path + '/analytics/' + p.kind
 const video = p.kind === 'VIDEOS'
 const live = p.kind === 'LIVES'
-const title = live ? '官方账号直播表现' : video ? '视频与达人表现' : '商品表现'
-const stamp = (v: number, zone: string) =>
-  new Date(v * 1000).toLocaleString('zh-CN', { timeZone: zone, hour12: false })
+const accounts = { LIVES: '官方账号', LIVE_MARKETING: '营销账号', LIVE_AFFILIATE: '联盟达人' }
+const account = ref<keyof typeof accounts>('LIVES')
+const url = computed(() => p.path + '/analytics/' + (live ? account.value : p.kind))
+const title = computed(() =>
+  live ? accounts[account.value] + '直播表现' : video ? '视频与达人表现' : '商品表现',
+)
+const stamp = (v: number | string, zone: string) =>
+  typeof v === 'string'
+    ? v + '（平台原始时间）'
+    : new Date(v * 1000).toLocaleString('zh-CN', { timeZone: zone, hour12: false })
 type Creator = {
   id: string
   views: number
@@ -24,8 +30,8 @@ type Creator = {
   clicks: number
 }
 type Metric = {
-  start?: number
-  end?: number
+  start?: number | string
+  end?: number | string
   likes?: number
   comments?: number
   title?: string
@@ -36,14 +42,17 @@ type Metric = {
   id: string
   gmv: number
   currency: string
-  impressions: number
-  clicks: number
+  impressions?: number
+  clicks?: number
   ctr?: number
   cart?: number
   orders: number
   items: number
 }
+type Receipt = { id: string; reused: boolean; requests: string[] }
 type Response = {
+  accountType?: string
+  mode: 'DEMO' | 'LIVE'
   history: { id: string; begins: string; ends: string; actor: string; checked_at: string; revision: number }[]
   id?: string
   requests?: string[]
@@ -56,6 +65,13 @@ const start = ref(p.yesterday),
   search = ref(''),
   report = ref<Response>()
 const creator = ref('')
+const receipt = ref<Receipt>()
+const backfill = ref('')
+const earliest = (days: number) => {
+  const date = new Date(p.yesterday + 'T00:00:00Z')
+  date.setUTCDate(date.getUTCDate() - (days - 1))
+  return date.toISOString().slice(0, 10)
+}
 type Schedule = {
   state: 'OFF' | 'RUNNING' | 'WAITING' | 'PAUSED' | 'STOPPED'
   next_at?: string
@@ -71,10 +87,12 @@ async function schedule(enable?: boolean) {
   busy.value = true
   error.value = ''
   try {
+    const from = enable && live && backfill.value ? '&from=' + encodeURIComponent(backfill.value) : ''
     job.value = await api<Schedule>(
-      url + '/schedule' + (enable == null ? '' : '?enabled=' + enable),
+      url.value + '/schedule' + (enable == null ? '' : '?enabled=' + enable + from),
       enable == null ? 'GET' : 'PUT',
     )
+    if (enable) backfill.value = ''
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -97,8 +115,13 @@ async function load(id = '', pull = false) {
   error.value = ''
   busy.value = true
   try {
-    if (pull) id = (await api<{ id: string }>(url + '?start=' + start.value + '&end=' + end.value, 'POST')).id
-    report.value = await api<Response>(url + (id ? '?id=' + id : ''))
+    receipt.value = undefined
+    const result = pull
+      ? await api<Receipt>(url.value + '?start=' + start.value + '&end=' + end.value, 'POST')
+      : undefined
+    if (result) id = result.id
+    report.value = await api<Response>(url.value + (id ? '?id=' + encodeURIComponent(id) : ''))
+    receipt.value = result
     search.value = ''
     creator.value = ''
   } catch (e) {
@@ -107,14 +130,30 @@ async function load(id = '', pull = false) {
     busy.value = false
   }
 }
-onMounted(async () => {
+async function refresh() {
+  report.value = undefined
+  job.value = undefined
+  backfill.value = ''
+  search.value = ''
+  creator.value = ''
   await load()
   if (can('ecom:sync:reports') && !error.value) await schedule()
-})
+}
+onMounted(refresh)
 </script>
 <template>
   <section class="panel analytics" :aria-label="title">
     <h2>{{ title }}</h2>
+    <template v-if="live">
+      <label>
+        直播账号类型
+        <select v-model="account" :disabled="busy" @change="refresh">
+          <option v-for="(name, key) in accounts" :key="key" :value="key">{{ name }}</option>
+        </select>
+      </label>
+      <p>起始日最多回溯 180 天。各账号类型的历史和定时读取互相独立。</p>
+      <p v-if="account !== 'LIVES'">仅显示本地场次编号，平台未提供的指标显示为「未提供」。</p>
+    </template>
     <p>
       使用店铺时区已经结束的 1 至 31 天。GMV
       为平台交易额，含义与卖家净结算额不同。不同维度存在重叠，请分开分析。
@@ -122,7 +161,7 @@ onMounted(async () => {
     <form v-if="enabled && can('ecom:sync:run')" class="fields" @submit.prevent="load('', true)">
       <label>
         开始日
-        <input type="date" required v-model="start" :max="end" />
+        <input type="date" required v-model="start" :min="live ? earliest(180) : undefined" :max="end" />
       </label>
       <label>
         结束日
@@ -132,10 +171,17 @@ onMounted(async () => {
     </form>
     <div class="inset" v-if="can('ecom:sync:reports')">
       <strong>自动读取日报</strong>
-      <p>首次读取店铺昨天的数据，之后每天按店铺时间 10:00 读取前一日。平台数据未齐时每小时重试。</p>
+      <p>默认首次读取店铺昨天的数据，之后每天按店铺时间 10:00 读取前一日。平台数据未齐时每小时重试。</p>
+      <template v-if="live && job && !active && enabled && can('ecom:sync:run')">
+        <label>
+          直播补读起始日
+          <input type="date" :disabled="busy" v-model="backfill" :min="earliest(31)" :max="yesterday" />
+        </label>
+        <p>可选最近 31 天，逐日补读至昨天。留空时，暂停的任务从原目标日期继续。</p>
+      </template>
       <p v-if="job?.actor">
         {{ job.actor }} · {{ job.message }}
-        <template v-if="active">· 目标日期 {{ job.target_day }}</template>
+        <template v-if="active || job.state === 'PAUSED'">· 目标日期 {{ job.target_day }}</template>
         <template v-if="job.state === 'WAITING' && job.next_at">· 下次 {{ time(job.next_at) }}</template>
       </p>
       <button
@@ -186,29 +232,41 @@ onMounted(async () => {
       <p>{{ report.data.zone }} · {{ rows.length }} / {{ report.data.rows.length }} 条 · 按 GMV 降序</p>
       <div class="reports">
         <article v-for="r in rows" :key="r.id">
-          <strong>{{ live ? '直播' : video ? '视频' : '商品' }} {{ r.id }} {{ r.title }}</strong>
+          <strong>
+            {{ live ? (account === 'LIVES' ? '直播' : '本地场次') : video ? '视频' : '商品' }} {{ r.id }}
+            {{ r.title }}
+          </strong>
           <template v-if="video">
             <p>达人 {{ r.creator || '未提供' }} · {{ r.authorType }} · 播放 {{ r.views }}</p>
             <p>关联商品 {{ r.products?.join('、') || '未提供' }}</p>
           </template>
           <template v-if="live && r.start && r.end">
             <p>{{ stamp(r.start, report.data.zone) }} 至 {{ stamp(r.end, report.data.zone) }}</p>
-            <p>观看 {{ r.views }} · 点赞 {{ r.likes }} · 评论 {{ r.comments }}</p>
+            <p>
+              观看 {{ r.views ?? '未提供' }} · 点赞 {{ r.likes ?? '未提供' }} · 评论
+              {{ r.comments ?? '未提供' }}
+            </p>
           </template>
           <p>
             {{ live ? '直播归因 ' : '' }}GMV {{ r.gmv }} {{ r.currency }} · SKU 订单 {{ r.orders }} · 售出
             {{ r.items }} 件
           </p>
           <p>
-            商品曝光 {{ r.impressions }} · 点击 {{ r.clicks }} · 点击率
+            商品曝光 {{ r.impressions ?? '未提供' }} · 点击 {{ r.clicks ?? '未提供' }} · 点击率
             {{ r.ctr == null ? '—' : r.ctr + '%' }}
           </p>
           <p v-if="r.cart != null">加购 {{ r.cart }} 次</p>
         </article>
       </div>
+      <details v-if="receipt?.reused">
+        <summary>数据未变，沿用原版本 · 本次读取 {{ receipt.requests.length }} 页</summary>
+        <p v-for="(id, i) in receipt.requests" :key="i">第 {{ i + 1 }} 页 · {{ id }}</p>
+      </details>
       <details>
         <summary>查看平台请求记录 · {{ report.requests?.length }} 页</summary>
-        <p v-for="id in report.requests" :key="id">{{ id }}</p>
+        <p>{{ report.mode === 'DEMO' ? '演示' : 'TikTok Shop' }} · {{ report.accountType || title }}</p>
+        <p>版本编号 {{ report.id }} · {{ report.data.start }} 至 {{ report.data.end }}</p>
+        <p v-for="(id, i) in report.requests" :key="i">第 {{ i + 1 }} 页 · {{ id }}</p>
       </details>
     </template>
     <p v-else-if="!busy && !error">尚未读取报表。</p>

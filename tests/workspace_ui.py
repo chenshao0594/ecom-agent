@@ -114,7 +114,8 @@ def main():
         expect(page.get_by_role("heading",name="套餐管理")).to_be_visible()
         page.get_by_role("button",name="资源用量",exact=True).click()
         expect(page.get_by_role("heading",name="资源用量")).to_be_visible()
-        expect(page.get_by_text("浏览器",exact=False).first).to_be_visible()
+        expect(page.get_by_role("region",name="模型并发")).to_contain_text("单企业上限")
+        expect(page.locator(".record").get_by_text("浏览器",exact=False).first).to_be_visible()
         assert not errors, errors
         browser.close()
     print("通过：企业登录、样例导入、委派任务、SSE 更新、刷新恢复、首批投入复算、上架预览采用和手工编辑、每日清单生成与批准暂缓、建立试卖计划、移动端布局与平台入口")

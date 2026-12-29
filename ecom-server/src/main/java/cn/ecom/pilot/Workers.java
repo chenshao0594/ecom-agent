@@ -29,7 +29,9 @@ class Workers {
     @PostMapping(AGENT+"/authorize") Object authorize(@PathVariable String tenant,@PathVariable String task,@PathVariable String run) {
         return s.scoped(tenant,()->{
             tasks.grant(tenant,task,run,"agent",Set.of("RUNNING"));
-            return budget.authorize(tenant,task,run);
+            var plan=budget.authorize(tenant,task,run);
+            if (!"RULES".equals(plan.engine())) ModelCapacity.renew(s,tenant,run);
+            return plan;
         });
     }
     @PostMapping(AGENT+"/result") void result(@PathVariable String tenant,@PathVariable String task,@PathVariable String run,

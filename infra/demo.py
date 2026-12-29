@@ -26,8 +26,11 @@ class Merchant:
         self.tenant = tenant
         self.http = build_opener(ProxyHandler({}))
         self.headers = {"client-type": "2"}
-        found = self.request("/admin-api/system/tenant/get-by-login-name?" + urlencode({"loginName": tenant}))
-        self.headers["tenant-id"] = str(found["id"])
+        if tenant == "platform":
+            tenant_id = self.request("/admin-api/system/tenant/entry")["platformId"]
+        else:
+            tenant_id = self.request("/admin-api/system/tenant/get-by-login-name?" + urlencode({"loginName": tenant}))["id"]
+        self.headers["tenant-id"] = str(tenant_id)
         auth = self.request("/admin-api/system/auth/login", "POST", {"username": tenant, "password": password})
         self.headers["Authorization"] = "Bearer " + auth["accessToken"]
 
@@ -237,10 +240,23 @@ def platform_demo(merchant):
     merchant.api(path+"/payouts", "POST", payout)
     merchant.api(path + "/cycles?start=2026-01-01&end=2026-01-07&includePayments=true", "POST", {})
     merchant.api(path + f"/analytics/PRODUCTS?start={day}&end={day}", "POST", {})
+    # Pin two closed months of identifiable synthetic product reviews for the monthly comparison.
+    closing = (day + timedelta(days=1)).replace(day=1) - timedelta(days=1)
+    existing = {row["begins"] for row in merchant.api(path + "/analytics/REVIEWS")["history"]}
+    for end in (closing.replace(day=1) - timedelta(days=1), closing):
+        sample = end - timedelta(days=5)
+        if str(sample) in existing:
+            continue
+        topics = [(2, "背带太紧"), (1, "背带偏紧"), (5, "容量")] if end == closing else [(2, "背带偏紧"), (4, "容量")]
+        reviews = "shop_id,date,product_id,review_id,stars,topic\n" + "".join(
+            f"{connection['remote_id']},{sample},7001,DM{sample:%Y%m}{index},{stars},{topic}\n"
+            for index, (stars, topic) in enumerate(topics))
+        merchant.api(path + "/analytics/REVIEWS/import", "POST", {"day": str(sample), "csv": reviews})
     for kind, file in (("REVIEWS","shop-reviews.csv"),("KEYWORDS","shop-keywords.csv")):
         csv=(ROOT/"examples"/file).read_text().replace("STORE_ID",connection["remote_id"]).replace("2026-01-01",str(day))
         merchant.api(path + "/analytics/"+kind+"/import","POST",{"day":str(day),"csv":csv})
-    merchant.api(path + f"/analytics/LIVES?start={day}&end={day}", "POST", {})
+    for kind in ("LIVES", "LIVE_MARKETING", "LIVE_AFFILIATE"):
+        merchant.api(path + f"/analytics/{kind}?start={day}&end={day}", "POST", {})
     merchant.api(path + f"/analytics/VIDEOS?start={day}&end={day}", "POST", {})
     ad = merchant.api(path + "/ads", "POST", {})
     print(f"{merchant.tenant} · 广告活动日报 {ad['id']} · {merchant.url}/#/{merchant.tenant}/sync")
@@ -434,6 +450,41 @@ def prepare(merchant):
     print(f"{brief['business_date']} 行动 {len(brief['payload']['actions'])} 项 · {merchant.url}/#/{tenant}/diagnosis")
 
 
+def token_demo(merchant, platform):
+    """Only initialize an unconfigured demo. Never replace an operator's policy or request LIVE inference."""
+    path = "/api/platform/usage/voyage/research"
+    policy = {"engine": "REPLAY", "inputRate": 1, "outputRate": 2, "monthLimit": 1, "callLimit": 0.1}
+    state = platform.request(path)
+    current = state["cards"][0]
+    if not state["demo"] or merchant.tenant != "voyage":
+        return
+    if current["revision"] == 0:
+        platform.request(path, "POST", {"expectedRevision": 0, **policy})
+        state = platform.request(path)
+        current = state["cards"][0]
+    if current["revision"] != 1 or any(current.get(k) != v for k, v in policy.items()):
+        print("voyage · 保留当前模型版本，跳过模拟用量样例")
+        return
+    month = state["month"]
+
+    def sample(kind, name):
+        first = (ROOT / "examples" / name).read_text().splitlines()[:2]
+        content = "\n".join(first).replace("TR-080", "TR-TOKEN") + "\n"
+        return merchant.upload(kind, "demo-token-" + name, content)
+
+    body = {"requestId": str(uuid5(NAMESPACE_URL, "ecom-pilot/token-demo/voyage/" + month)),
+            "goal": "演示 · 逐笔 Token 与耗时", "shop": SHOP, "wanted": 1, "usePage": False,
+            "manualReview": False, "quoteId": sample("QUOTE", "quotes.csv"),
+            "evidenceId": sample("EVIDENCE", "evidence.csv")}
+    task_id = merchant.api("/tasks", "POST", body)["id"]
+    wait_for(lambda: merchant.api("/tasks/" + task_id), lambda t: t["status"] == "DELIVERED", "模拟用量样例")
+    runs = merchant.api("/operations?shop=us&task=" + task_id)["rows"]
+    measured = next(r for r in runs if r["engine"] == "REPLAY" and r["meter_state"] == "SETTLED")
+    platform.request(path + "/bills/tokens?engine=REPLAY&month=" + month, "POST")
+    print(f"voyage · 输入 {measured['input_units']} · 输出 {measured['output_units']} 模拟 Token · "
+          f"耗时 {measured['elapsed_ms']} 毫秒 · {merchant.url}/#/voyage/tasks/{task_id}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seed-only", action="store_true", help="为已经启动的本地演示环境准备数据")
@@ -450,7 +501,10 @@ def main():
     if not args.seed_only:
         subprocess.run(["docker", "compose", "up", "-d", "--build", "--wait"], cwd=ROOT, check=True)
     for tenant in ("voyage", "forest"):
-        prepare(Merchant(url, tenant, password))
+        merchant = Merchant(url, tenant, password)
+        prepare(merchant)
+        if tenant == "voyage" and not (os.environ.get("PLATFORM_PASSWORD") or cfg.get("PLATFORM_PASSWORD")):
+            token_demo(merchant, Merchant(url, "platform", password))
     password_hint = "密码 admin0594" if password == "admin0594" else "密码取自 DEMO_PASSWORD"
     print(f"工作台 {url} · 管理端 {url}/platform · 演示账号 admin · {password_hint}")
     if os.environ.get("PLATFORM_PASSWORD") or cfg.get("PLATFORM_PASSWORD"):

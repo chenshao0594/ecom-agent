@@ -179,11 +179,17 @@ class ResearchBudget {
         s.db.update("""
             update research_run set meter_state='SETTLED',input_units=?,output_units=?,cost=?,provider_ref=? where tenant=? and task_id=? and run_id=?
             """,input,output,amount,reference,tenant,task,run);
+        ModelCapacity.release(s,tenant,"RESEARCH",run);
         if (amount.compareTo((BigDecimal)row.get("cost"))>0)
             s.record(tenant,"agent",task,"实际用量超出模型费用预留，请核对服务商账单");
         return (String)row.get("engine");
     }
     void end(String tenant,String task,String outcome,Integer picked) {
+        // A request already handed to the provider keeps its slot until receipt or expiry.
+        for (var run:s.db.queryForList("""
+                select run_id from research_run where tenant=? and task_id=? and meter_state='RESERVED'
+                and outcome='RUNNING'""",String.class,tenant,task))
+            ModelCapacity.release(s,tenant,"RESEARCH",run);
         s.db.update("""
             update attempt set outcome=?,elapsed_ms=timestampdiff(microsecond,started_at,current_timestamp(6)) / 1000
             where tenant=? and task_id=? and outcome='RUNNING'

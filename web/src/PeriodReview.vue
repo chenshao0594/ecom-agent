@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { api, money, time, type Metric, type Shop } from './api'
 import { can } from './access'
+import ReviewTrend from './ReviewTrend.vue'
 const p = defineProps<{ base: string; shop: Shop }>()
 type Source = { material_id: string; first_line: number; line_count: number; currency: string }
 type Period = {
@@ -77,6 +78,7 @@ type Cluster = {
   change: number | null
 }
 type Report = {
+  ratingArchives?: { connection: string; remote: string; mode: string }[]
   clusters?: Cluster[]
   dictionary?: Dictionary
   zone: string
@@ -145,27 +147,52 @@ function firstRefs(summary: Period) {
   return Array.from(refs)
 }
 const aliases = ref('')
+const rulesError = ref('')
+const rulesEditor = ref<HTMLDetailsElement>()
+const canSuggest = computed(() =>
+  Boolean(
+    canGenerate &&
+    p.shop.enabled &&
+    result.value?.dictionary &&
+    report.value?.dictionary?.revision === result.value.dictionary.revision &&
+    result.value.revision === result.value.history[0]?.revision,
+  ),
+)
 function show(response: Review) {
+  rulesError.value = ''
   result.value = response
   aliases.value = Object.entries(response.dictionary?.terms ?? {})
     .map(([a, b]) => a + '=' + b)
     .join('\n')
 }
-function suggest(group: Cluster) {
+function suggest(group: Pick<Cluster, 'label' | 'reasons'>) {
+  if (!canSuggest.value || busy.value) return
   const existing = aliases.value
     .split('\n')
+    .filter((line) => line.trim())
     .map((line) => line.split('=').map((word) => word.trim().replace(/\s+/g, ' ')))
   if (existing.some(([word]) => word === group.label)) {
-    error.value = '统一名称已有其他映射，请先检查当前规则'
+    rulesError.value = '统一名称已有其他映射，请先检查当前规则'
     return
   }
-  const lines = group.reasons.filter(
-    (term) => term !== group.label && !existing.some(([key, value]) => key === term || value === term),
-  )
+  const terms = group.reasons.filter((term) => term !== group.label)
+  if (terms.some((term) => existing.some(([a, b]) => b === term || (a === term && b !== group.label)))) {
+    rulesError.value = '建议和正在编辑的规则冲突，未写入。请先核对同义词。'
+    return
+  }
+  const lines = terms.filter((term) => !existing.some(([key]) => key === term))
+  if (existing.length + lines.length > 100) {
+    rulesError.value = '加入此建议将超出每店 100 条规则的上限，请先整理规则。'
+    return
+  }
   aliases.value = [aliases.value.trim(), ...lines.map((term) => term + '=' + group.label)]
     .filter(Boolean)
     .join('\n')
-  error.value = lines.length ? '' : '建议词已在编辑区，请检查规则'
+  rulesError.value = lines.length ? '' : '建议词已在编辑区，请检查规则'
+  if (rulesEditor.value && !rulesEditor.value.open) {
+    rulesEditor.value.open = true
+    rulesEditor.value.scrollIntoView({ block: 'center' })
+  }
 }
 function describeWindow(w: SampleWindow) {
   return w.rate == null ? '无样本' : w.issues + ' / ' + w.sample + ' 条（' + w.rate + '%）'
@@ -173,7 +200,7 @@ function describeWindow(w: SampleWindow) {
 async function updateTopics() {
   if (!result.value?.dictionary || busy.value) return
   busy.value = true
-  error.value = ''
+  rulesError.value = ''
   try {
     const terms: Record<string, string> = Object.create(null)
     for (const line of aliases.value.split('\n').filter((x) => x.trim())) {
@@ -189,7 +216,7 @@ async function updateTopics() {
       }),
     )
   } catch (e) {
-    error.value = (e as Error).message
+    rulesError.value = (e as Error).message
   } finally {
     busy.value = false
   }
@@ -375,12 +402,25 @@ onMounted(() => load())
           <b>{{ r.rate == null ? '待补' : r.rate + '%' }}</b>
         </div>
       </template>
+      <ReviewTrend
+        v-if="report.ratingArchives && result?.revision && can('ecom:sync:query') && can('ecom:sync:reviews')"
+        :key="shop.id + '-' + result.dates.to + '-' + result.revision"
+        :path="base + '/shops/' + shop.id + '/period-reviews/ratings'"
+        :archives="report.ratingArchives"
+        :end="result.dates.to"
+        :revision="result.revision"
+        :dictionary="report.dictionary?.revision ?? 0"
+        :can-suggest="canSuggest"
+        @suggest="suggest"
+      />
       <template v-if="report.feedback">
         <h3>月末回看 90 天买家反馈</h3>
         <p>此报告使用店铺归并规则 v{{ report.dictionary?.revision ?? 0 }}</p>
         <template v-if="report.clusters?.length">
           <h4>相近反馈归并建议</h4>
-          <small>按同款商品的中英文常见短语匹配。问题占比以各期上报样本计算，变化不代表经营收益。</small>
+          <small>
+            按同款商品的常见短语或相同部位、相同方向的描述匹配。问题占比以各期上报样本计算，变化不代表经营收益。
+          </small>
           <div v-for="group in report.clusters" :key="JSON.stringify([group.sku, group.label])" class="inset">
             <strong>{{ group.sku }} · {{ group.reasons.join('、') }} → {{ group.label }}</strong>
             <p>
@@ -391,12 +431,17 @@ onMounted(() => load())
             </small>
           </div>
         </template>
-        <details v-if="canGenerate && result?.dictionary && shop.enabled">
+        <details
+          v-if="canGenerate && result?.dictionary && shop.enabled"
+          ref="rulesEditor"
+          :open="Boolean(rulesError)"
+        >
           <summary>维护本店同义词 · 当前 v{{ result.dictionary.revision }}</summary>
           <p>
             仅归并完全匹配的表述。每行填写 原词=统一名称，清空可取消。保存后重算当前月报，历史版本保持原样。
           </p>
-          <template v-if="report.dictionary?.revision === result.dictionary.revision">
+          <p>规则对本店复盘成员可见，同时用于后续商品评价导入。只填写可共享的分类词，每店最多 100 条。</p>
+          <template v-if="canSuggest">
             <button
               v-for="group in report.clusters"
               :key="JSON.stringify([group.sku, group.label])"
@@ -410,6 +455,7 @@ onMounted(() => load())
             归并规则
             <textarea v-model="aliases" rows="4" placeholder="尺码偏小=尺寸偏小" />
           </label>
+          <p v-if="rulesError" class="alert">{{ rulesError }}</p>
           <button :disabled="busy" @click="updateTopics">保存规则并重算</button>
         </details>
         <small>同日同款取最后一份经营观察，按相同原因汇总样本。未上报的日期不参与计算。</small>

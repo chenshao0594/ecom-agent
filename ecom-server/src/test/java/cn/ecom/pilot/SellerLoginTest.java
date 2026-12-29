@@ -183,13 +183,22 @@ class SellerLoginTest {
         assertThat(s.scoped(tenant,()->sync.connection("us",connection))).containsEntry("enabled",false);
     }
     @Test void loginFailuresAreActionableAndReleaseTheSlotWithoutLoggingPrivateDetails() {
-        for (var event:List.of("denied","invalid")) {
+        for (var event:List.of("denied","invalid","unsupported","unavailable")) {
             open();
             assertThatThrownBy(()->login.desktop(ref,event)).hasMessageContaining("事件不匹配");
             action("takeover");
+            String ticket=(String)action("ticket").get("ticket");
+            if (event.equals("unavailable")) action("pause");
             login.desktop(ref,event);
             assertThat(status()).isEqualTo("PAUSED");
-            String reason=event.equals("denied")?"取消授权":"回调校验失败";
+            assertThatThrownBy(()->login.ticket(ref,ticket,session,true)).hasMessageContaining("已失效");
+            assertThatThrownBy(()->login.desktop(ref,"ready")).hasMessageContaining("已失效");
+            String reason=switch (event) {
+                case "denied" -> "取消授权";
+                case "unsupported" -> "未授权的登录地址";
+                case "unavailable" -> "授权服务暂时不可用";
+                default -> "回调校验失败";
+            };
             assertThat(s.db.queryForObject("select message from seller_login where tenant=? and id=?",String.class,tenant,job))
                     .contains(reason).doesNotContain(nonce,session);
         }
@@ -253,14 +262,37 @@ class SellerLoginTest {
         var profile=auth.live(tenant,"us","US");
         assertThat(profile.start("test")).isEqualTo("https://services.us.tiktokshop.com/open/authorize?service_id=42&state=test");
         assertThatThrownBy(()->auth.live(tenant,"us","GB")).hasMessageContaining("配置无效");
+        var service=new SellerLogin(s,api,auth,null);
+        var jp=new HashMap<>(settings);
+        jp.put("market","JP");
+        Files.writeString(file,s.encode(jp));
+        assertThat(auth.live(tenant,"us","JP").start("test"))
+                .isEqualTo("https://services.tiktokshop.com/open/authorize?service_id=42&state=test");
+        var invalid=s.scoped(tenant,()->service.status("us",tenant,session));
+        assertThat(invalid.get("modes")).isEqualTo(List.of("DEMO"));
+        assertThat(invalid.get("liveIssue").toString()).contains("站点").doesNotContain("secret","expected","merchant.example");
+        Files.writeString(file,s.encode(settings));
+        var restored=s.scoped(tenant,()->service.status("us",tenant,session));
+        assertThat(restored.get("liveIssue")).isEqualTo("");
+        assertThat(restored.get("modes")).isEqualTo(List.of("DEMO","LIVE"));
         var data=s.json.createObjectNode().put("user_type",0).put("open_id","expected").put("access_token","private-token")
                 .put("access_token_expire_in",Instant.now().plusSeconds(7200).getEpochSecond());
         var reply=s.json.createObjectNode().put("code",0);
         reply.set("data",data);
         var grant=auth.parse(profile,reply);
+        assertThatThrownBy(()->auth.parse(profile,reply.deepCopy().put("code",false))).hasMessageContaining("身份");
+        for (var malformed:List.of(data.deepCopy().put("user_type",0.5),data.deepCopy().put("user_type",false),
+                data.deepCopy().put("access_token",123),data.deepCopy().put("access_token","secret\r\n"),
+                data.deepCopy().put("access_token_expire_in",Long.MAX_VALUE))) {
+            var bad=reply.deepCopy();
+            bad.set("data",malformed);
+            assertThatThrownBy(()->auth.parse(profile,bad)).hasMessageContaining("身份");
+        }
+        var expiring=new SellerOAuth.Grant(grant.account(),Instant.now().plusSeconds(10));
+        assertThatThrownBy(()->auth.save(profile,expiring)).hasMessageContaining("过期");
+        assertThat(s.db.queryForList("select * from seller_grant where tenant=?",tenant)).isEmpty();
         auth.save(profile,grant);
         assertThat(auth.account(tenant,"us","US").token()).isEqualTo("private-token");
-        var service=new SellerLogin(s,api,auth,null);
         java.util.function.Supplier<Integer> shown=()->s.scoped(tenant,()->s.json.valueToTree(service.status("us",tenant,session)).get("grants").size());
         assertThat(shown.get()).isEqualTo(1);
         assertThat(s.one("select * from seller_grant where tenant=?",tenant).toString()).doesNotContain("private-token","secret");

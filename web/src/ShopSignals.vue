@@ -78,6 +78,7 @@ const report = ref<Report>(),
   error = ref(''),
   busy = ref(false),
   search = ref(''),
+  product = ref(''),
   topic = ref(''),
   low = ref(false)
 const waste = ref(false)
@@ -107,10 +108,27 @@ async function schedule(action: 'refresh' | 'start' | 'stop' | 'retry' = 'refres
   }
 }
 const percent = (v?: number) => (v == null ? '—' : v + '%')
+const products = computed(() => [...new Set(report.value?.data?.rows.map((r) => r.product))].sort())
+const groups = computed(() => {
+  if (!product.value) return report.value?.data?.groups || []
+  const totals = new Map<string, { topic: string; low: number; count: number; sum: number }>()
+  for (const r of report.value?.data?.rows ?? []) {
+    if (r.product !== product.value) continue
+    const g = totals.get(r.topic) ?? { topic: r.topic, low: 0, count: 0, sum: 0 }
+    g.count++
+    g.sum += r.stars
+    if (r.stars <= 2) g.low++
+    totals.set(r.topic, g)
+  }
+  return [...totals.values()]
+    .map((g) => ({ ...g, average: Number((g.sum / g.count).toFixed(2)) }))
+    .sort((a, b) => b.low - a.low || a.average - b.average)
+})
 const rows = computed(() =>
   (report.value?.data?.rows || [])
     .filter(
       (r) =>
+        (!product.value || product.value === r.product) &&
         (!topic.value || r.topic === topic.value) &&
         (!low.value || r.stars <= 2) &&
         (!waste.value || (r.spend > 0 && !r.gmv)) &&
@@ -134,7 +152,7 @@ async function load(id = '', file?: File, delivery = false) {
     }
     report.value = await api<Report>(url + (id ? '?id=' + id : ''))
     if (delivery) notice.value = day.value + ' 的' + title + '已读取，内容相同会沿用已有版本。'
-    search.value = topic.value = ''
+    product.value = search.value = topic.value = ''
     low.value = waste.value = false
   } catch (e) {
     error.value = (e as Error).message
@@ -243,9 +261,19 @@ onMounted(async () => {
       <div v-if="reviews">
         <h3>低星主题 · 词典 v{{ report.data.dictionary }}</h3>
         <p>优先复查 1 至 2 星的高频问题。点击主题查看对应商品与原始记录。</p>
+        <label>
+          按商品编号筛选评价
+          <select v-model="product" @change="filterTopic('')">
+            <option value="">全部商品</option>
+            <option v-for="id in products" :key="id" :value="id">{{ id }}</option>
+          </select>
+        </label>
+        <small v-if="can('ecom:diagnosis:query')">
+          在“经营分析 → 每月库存”中按最新资料复盘，可对比两个完整月份的商品评价。
+        </small>
         <button
           type="button"
-          v-for="g in report.data.groups"
+          v-for="g in groups"
           :key="g.topic"
           :aria-pressed="topic === g.topic"
           @click="filterTopic(g.topic)"

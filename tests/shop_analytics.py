@@ -1,4 +1,4 @@
-"""Signed product and video performance, shop isolation and mobile filtering."""
+"""Signed product, video and LIVE performance, shop isolation and mobile filtering."""
 import os
 from playwright.sync_api import sync_playwright, expect
 from pilot import BASE, User, setting
@@ -14,14 +14,20 @@ shop = "/shops/us/tiktok"
 conn = next(x for x in user.api("GET",shop)["connections"] if x["source_mode"]=="DEMO")
 url = shop+"/"+conn["id"]+"/analytics/"
 reports = {}
-for kind in ["PRODUCTS", "VIDEOS", "LIVES"]:
+for kind in ["PRODUCTS", "VIDEOS", "LIVES", "LIVE_MARKETING", "LIVE_AFFILIATE"]:
     path=url+kind
+    if kind.startswith("LIVE_"):
+        day=reports["LIVES"]["data"]["end"]
+        user.api("POST",path+"?start="+day+"&end="+day)
     snapshot = user.api("GET",path)
     assert len(snapshot["requests"])==3
     data = snapshot["data"]
     assert len(data["rows"])==3 and data["zone"]=="America/Los_Angeles"
     query = "?start="+data["start"]+"&end="+data["end"]
-    assert user.api("POST",path+query)["id"]==snapshot["id"]
+    receipt=user.api("POST",path+query)
+    assert receipt["id"]==snapshot["id"] and receipt["reused"]
+    assert len(receipt["requests"])==3 and set(snapshot["requests"]).isdisjoint(receipt["requests"])
+    assert user.api("GET",path+"?id="+snapshot["id"])["requests"]==snapshot["requests"]
     user.api("POST",path+"?start=2026-01-01&end=2026-03-01",status=400)
     other.api("GET",path,status=404)
     reader.api("GET",path,status=403)
@@ -35,6 +41,17 @@ sessions=reports["LIVES"]["data"]["rows"]
 assert sessions[0]["gmv"]==288 and sessions[0]["orders"]==12 and sessions[0]["comments"]==72
 assert sessions[0]["ctr"]==8.33 and sessions[0]["end"]-sessions[0]["start"]==3600
 assert not reports["LIVES"]["data"]["creators"] and "ctr" not in sessions[2]
+marketing=reports["LIVE_MARKETING"]
+affiliate=reports["LIVE_AFFILIATE"]
+for result in [marketing,affiliate]:
+    assert "demo-private" not in str(result) and "demo-host" not in str(result)
+    assert all(row["id"].startswith("local-") for row in result["data"]["rows"])
+    user.api("GET",url+"LIVES?id="+result["id"],status=404)
+user.api("GET",url+"LIVE_MARKETING?id="+affiliate["id"],status=404)
+user.api("POST",url+"LIVE_AFFILIATE?start=1970-01-01&end=1970-01-01",status=400)
+assert all("comments" in row and "likes" in row for row in marketing["data"]["rows"])
+assert all("comments" not in row and "likes" not in row for row in affiliate["data"]["rows"])
+assert any("views" not in row and "ctr" not in row for row in affiliate["data"]["rows"])
 top = reports["VIDEOS"]["data"]["creators"][0]
 assert top["id"]=="C1" and top["videos"]==2 and top["gmv"]==270 and top["orders"]==9
 with sync_playwright() as pwctx:
@@ -60,6 +77,22 @@ with sync_playwright() as pwctx:
     expect(live.locator("article")).to_have_count(1)
     expect(live).to_contain_text("直播归因 GMV 288 USD")
     expect(live).to_contain_text("观看 780 · 点赞 195 · 评论 72")
+    live.get_by_label("直播账号类型").select_option("LIVE_MARKETING")
+    marketing=page.get_by_role("region",name="营销账号直播表现")
+    expect(marketing.locator("article")).to_have_count(3)
+    expect(marketing).to_contain_text("营销账号 · 打包技巧直播")
+    marketing.get_by_label("直播账号类型").select_option("LIVE_AFFILIATE")
+    affiliate=page.get_by_role("region",name="联盟达人直播表现")
+    expect(affiliate).to_contain_text("联盟达人 · 打包技巧直播")
+    expect(affiliate).to_contain_text("观看 未提供 · 点赞 未提供 · 评论 未提供")
+    expect(affiliate).not_to_contain_text("营销账号 · 打包技巧直播")
+    with page.expect_response(lambda r: "/analytics/LIVE_AFFILIATE?" in r.url and r.request.method=="POST") as read:
+        affiliate.get_by_role("button",name="读取联盟达人直播表现").click()
+    assert read.value.ok
+    expect(affiliate.get_by_label("直播账号类型")).to_be_enabled()
+    expect(affiliate).to_contain_text("数据未变，沿用原版本")
+    affiliate.get_by_text("查看平台请求记录",exact=False).first.click()
+    expect(affiliate).to_contain_text("AFFILIATE_ACCOUNTS")
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
     browser.close()
 print("商品、直播和视频签名分页、跨企业隔离、指标计算、达人汇总、多商品防重复及手机筛选通过")

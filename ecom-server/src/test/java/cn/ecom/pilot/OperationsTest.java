@@ -26,6 +26,44 @@ class OperationsTest {
     @Autowired OperatingPlans plans;
     @Autowired AdExperiments ads;
 
+    @Autowired Research research;
+
+    @Test void saturatedModelQueuesWithoutAnAttemptAndResumesAfterRelease() {
+        String tenant=company();
+        product(tenant);
+        var budget=new ResearchBudget(s,new ProjectCosts(s,".","demo"),"","demo");
+        var dispatcher=new Tasks(s,materials,research,budget);
+        var one=BigDecimal.ONE;
+        budget.publish(tenant,"operator",new ResearchBudget.Change(0,"REPLAY",one,one,one,one,null));
+        String next=repeat(tenant,tenant);
+        for (int i=1;i<=2;i++) {
+            String slot="trial"+i;
+            assertThat(s.scoped(tenant,()->ModelCapacity.acquire(s,tenant,"TRIAL",slot))).isTrue();
+        }
+        assertThat(dispatcher.claim(tenant)).isNull();
+        var waiting=s.one("select * from task where tenant=? and id=?",tenant,next);
+        assertThat(waiting).containsEntry("attempts",0).containsEntry("status","QUEUED");
+        assertThat(waiting.get("model_wait_since")).isNotNull();
+        assertThat(s.db.queryForList("select * from research_run where tenant=? and task_id=?",tenant,next)).isEmpty();
+        var trials=new ModelTrials(s,budget,org.mockito.Mockito.mock(Dispatch.class));
+        var request=new ModelTrials.Input(1,UUID.randomUUID(),"REPLAY",false,null);
+        assertThatThrownBy(()->trials.run(tenant,request,()->tenant)).hasMessageContaining("并发名额");
+        assertThat(s.db.queryForList("select * from model_trial where tenant=?",tenant)).isEmpty();
+        ModelCapacity.release(s,tenant,"TRIAL","trial1");
+        s.db.update("update task set next_at=current_timestamp(6) where tenant=? and id=?",tenant,next);
+        var job=dispatcher.claim(tenant);
+        assertThat(job.task()).isEqualTo(next);
+        assertThat(s.one("select * from task where tenant=? and id=?",tenant,next))
+                .containsEntry("attempts",1).containsEntry("model_wait_since",null);
+        s.scoped(tenant,()->{
+            ModelCapacity.renew(s,tenant,job.run());
+            budget.authorize(tenant,next,job.run());
+            return budget.settle(tenant,next,job.run(),100,40);
+        });
+        ModelCapacity.release(s,tenant,"TRIAL","trial2");
+        assertThat(s.db.queryForList("select * from model_slot where tenant=?",tenant)).isEmpty();
+    }
+
     @Test void strategyIsFrozenBeforeClaimAndEnforcedAgainOnDelivery() {
         var t=company();
         String q=upload(t,"QUOTE","sku,name,spec,market,currency,purchase_currency,moq,valid_until,price,purchase,freight_low,freight_high,fees,after_sale,ad,target\nA,玻璃,M,US,USD,USD,1,2099-12-31,30,8,6,6,5,2,5,3");

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { taskResult } from './metering'
 import { ref, watch } from 'vue'
 import { actionStates, actionNames } from './actions'
 import { can } from './access'
@@ -119,17 +120,8 @@ async function open(row: Row) {
   }
   if (row.target) return emit('open', row.target, source.value)
   if (!row.task_id) return
-  if (p.tenant)
-    window.open(
-      '/?targetTenant=' +
-        p.tenantId +
-        '#/' +
-        encodeURIComponent(p.tenant) +
-        '/tasks/' +
-        encodeURIComponent(row.task_id),
-      '_blank',
-      'noopener',
-    )
+  if (p.tenant && p.tenantId != null)
+    window.open(taskResult(p.tenant, p.tenantId, row.task_id), '_blank', 'noopener')
   else emit('open', row.task_id, 'tasks')
 }
 </script>

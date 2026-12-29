@@ -92,6 +92,8 @@ class PeriodReviews {
         var report=s.decode(item.get("payload"),BODY);
         if (report.get("stock") instanceof Map<?,?> stock && !s.rbac.has(tenant,actor,"ecom:sync:query"))
             stock.remove("batches");
+        if (!s.rbac.has(tenant,actor,"ecom:sync:query") || !s.rbac.has(tenant,actor,"ecom:sync:reviews")
+                || !s.rbac.has(tenant,actor,"ecom:diagnosis:query")) report.remove("ratingArchives");
         data.put("report",report);
         return data;
     }
@@ -113,6 +115,7 @@ class PeriodReviews {
             body.put("returns",returns(shop,zone,until,asOf));
         } else {
             body.put("stock",closingStock(shop,zone,dates.to,asOf));
+            body.put("ratingArchives",ReviewTrends.archives(s,shop,dates,asOf));
             var rules=dictionary(shop);
             body.put("dictionary",rules);
             var topics=feedback(shop,dates.to,asOf,rules.terms);
@@ -323,6 +326,17 @@ class PeriodReviewApi {
     Object read(@PathVariable String tenant,@PathVariable String shop,@RequestParam String cadence,
                 @RequestParam(required=false) LocalDate end,@RequestParam(required=false) Integer revision,Principal actor) {
         return s.feature(tenant,actor.getName(),shop,false,"diagnosis",()->reviews.read(shop,actor.getName(),cadence,end,revision,false));
+    }
+    @GetMapping("/ratings")
+    @PreAuthorize("@ss.hasPermission('ecom:diagnosis:query') and @ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:reviews')")
+    Object ratings(@PathVariable String tenant,@PathVariable String shop,@RequestParam LocalDate end,
+                   @RequestParam int revision,@RequestParam String connection,
+                   @RequestParam(defaultValue="") String product,@RequestParam(defaultValue="") String topic,
+                   @RequestParam(defaultValue="1") int page,Principal actor) {
+        return s.feature(tenant,actor.getName(),shop,false,"diagnosis",()->{
+            s.checkShop(actor.getName(),shop);
+            return ReviewTrends.read(s,shop,end,revision,connection,product,topic,page);
+        });
     }
     @PutMapping("/topics")
     @PreAuthorize("@ss.hasPermission('ecom:diagnosis:period') and @ss.hasPermission('ecom:diagnosis:query')")

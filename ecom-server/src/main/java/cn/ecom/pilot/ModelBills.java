@@ -40,6 +40,7 @@ class ModelBills {
         var statement=costs.fetch(tenant,engine,month,rows);
         return s.scoped(tenant,()->{
             s.lockWorkspace(tenant);
+            costs.recheck(tenant,engine,statement.project(),month);
             if (!rows.equals(ledger(tenant,engine,month))) throw conflict("用量已变化，请重新比较");
             var past=s.db.queryForList("""
                 select id,payload from model_project_cost where tenant=? and engine=? and month_key=? order by checked_at desc limit 1""",
@@ -146,7 +147,7 @@ class ModelBills {
     @PostMapping("/requests") Object requests(@PathVariable String tenant,@RequestParam String engine,
                                                 @RequestParam String month,Principal actor) {
         var feed=costs.requests(tenant,engine,month,false);
-        return save(tenant,engine,month,actor.getName(),feed.entries(),feed.digest());
+        return save(tenant,engine,month,actor.getName(),feed.entries(),feed);
     }
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay=3600000,initialDelayString="${ecom.initial-delay-ms:1500}")
     void poll() {
@@ -154,15 +155,17 @@ class ModelBills {
         for (String tenant:costs.feeds()) for (var period:List.of(current.minusMonths(1),current)) {
             try {
                 var feed=costs.requests(tenant,"LIVE",period.toString(),true);
-                if (feed!=null) save(tenant,"LIVE",period.toString(),"billing-import",feed.entries(),feed.digest());
+                if (feed!=null) save(tenant,"LIVE",period.toString(),"billing-import",feed.entries(),feed);
             } catch (RuntimeException problem) {
                 log.warn("请求账单未导入，请核对企业 {} 的项目与 {} 明细文件",tenant,period);
             }
         }
     }
-    private Object save(String tenant,String engine,String month,String actor,List<Entry> entries,String digest) {
+    private Object save(String tenant,String engine,String month,String actor,List<Entry> entries,ProjectCosts.Feed feed) {
         return s.scoped(tenant,()->{
             s.lockWorkspace(tenant);
+            if (feed!=null) costs.recheck(tenant,engine,feed.project(),month);
+            String digest=feed==null?null:feed.digest();
             var runs=ledger(tenant,engine,month);
             if (runs.size()>5000) throw bad("该月超过 5000 笔，不生成部分核对结果");
             String result=s.encode(compare(runs,entries));

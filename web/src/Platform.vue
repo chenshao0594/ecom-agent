@@ -7,6 +7,7 @@ const props = defineProps<{ pages: Page[]; identity: { id: number; username: str
 const AdminPanel = defineAsyncComponent(() => import('./AdminPanel.vue'))
 import { Activity, Building2, Layers, LogOut, LockKeyhole, Plus, ScrollText } from 'lucide-vue-next'
 import { api, time } from './api'
+import ModelCapacity from './ModelCapacity.vue'
 import ResearchBudget from './ResearchBudget.vue'
 import AccountSecurity from './AccountSecurity.vue'
 import logo from './assets/logo.svg'
@@ -380,6 +381,7 @@ onMounted(() =>
         </div>
       </section>
       <section class="panel" v-else-if="tab === 'usage'">
+        <ModelCapacity />
         <div v-for="u in usage" :key="u.id">
           <div class="record">
             <div class="grow">
@@ -410,7 +412,12 @@ onMounted(() =>
             :tenant="u.id"
             :tenant-id="u.tenant_id"
           />
-          <ResearchBudget v-if="selectedUsage === u.id" :tenant="u.id" :name="u.name" />
+          <ResearchBudget
+            v-if="selectedUsage === u.id"
+            :tenant="u.id"
+            :tenant-id="u.tenant_id"
+            :name="u.name"
+          />
         </div>
         <p v-if="!usage.length" class="empty">暂无企业用量</p>
       </section>

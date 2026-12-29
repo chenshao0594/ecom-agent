@@ -2,11 +2,22 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 from uuid import NAMESPACE_URL, uuid5
 
-from infra.demo import demo_batch
+from infra.demo import demo_batch, token_demo
 
 
 @patch("infra.demo.time.sleep", return_value=None)
 class DemoBatches(TestCase):
+    def test_token_demo_skips_custom_or_paid_policies_and_non_demo_services(self, _):
+        for demo, revision, engine in [(True, 1, "LIVE"), (True, 2, "RULES"), (True, 1, "REPLAY"), (False, 0, "RULES")]:
+            merchant = Mock(tenant="voyage")
+            platform = Mock()
+            platform.request.return_value = {"demo": demo, "cards": [{"engine": engine, "revision": revision}]}
+            with patch("builtins.print"):
+                token_demo(merchant, platform)
+            platform.request.assert_called_once_with("/api/platform/usage/voyage/research")
+            merchant.api.assert_not_called()
+            merchant.upload.assert_not_called()
+
     def test_stopped_settlement_uses_stable_replacement_and_keeps_the_same_book(self, _):
         merchant = Mock()
         done = {"batch": {"state": "SUCCEEDED"}, "totals": []}

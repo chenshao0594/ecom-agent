@@ -53,6 +53,7 @@ class ModelTrials {
             if (amount.compareTo(policy.callLimit())>0 ||
                     budget.used(tenant,policy.engine(),month).add(amount).compareTo(policy.monthLimit())>0)
                 throw conflict("评测预算不足，未调用模型");
+            if (!ModelCapacity.acquire(s,tenant,"TRIAL",id)) throw conflict("模型并发名额已满，请稍后评测，尚未预留费用");
             // An interrupted call must still occupy its reservation.
             s.db.update("""
                 insert into model_trial(tenant,run_id,revision,engine,month_key,actor,cost,meter_state,sample_id)
@@ -69,6 +70,7 @@ class ModelTrials {
                 long elapsed=(System.nanoTime()-start)/1_000_000;
                 s.db.update("update model_trial set elapsed_ms=? where tenant=? and run_id=?",elapsed,tenant,id);
             }
+            ModelCapacity.release(s,tenant,"TRIAL",id);
             if (result.path("unavailable").asBoolean() || result.has("rejected")) {
                 s.db.update("update model_trial set cost=0,meter_state='RELEASED' where tenant=? and run_id=? and meter_state='UNKNOWN'",tenant,id);
                 if (result.has("rejected")) throw bad("企业样本格式异常或评测内容超过 48 KB，请拆分文件后重试，未调用模型");

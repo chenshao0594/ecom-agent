@@ -7,10 +7,11 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ecom-computer"))
-from desktop import Desk, allowed, callback_result, SELLER
+from desktop import Desk, allowed, callback_result, protect, SELLER
 from rfb import KioskInput
 from isolation import environment, sandbox_enabled
-from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 
 class DesktopTest(unittest.TestCase):
@@ -72,6 +73,11 @@ class DesktopTest(unittest.TestCase):
                       "state=one&state=two&code=x", "code=x&state=one#other"):
             self.assertEqual(("invalid", None), read(query))
         self.assertEqual(("denied", None), read("state=one&error=access_denied&error_description=private"))
+        for reason in ("temporarily_unavailable", "server_error"):
+            self.assertEqual(("unavailable", None), read(f"state=one&error={reason}&error_description=private"))
+            for invalid in (f"state=two&error={reason}", f"state=one&error={reason}&code=x",
+                            f"state=one&error={reason}&error={reason}"):
+                self.assertEqual(("invalid", None), read(invalid))
         self.assertEqual(("invalid", None), read("state=two&error=access_denied"))
         self.assertEqual(("invalid", None), read("state=one&error=access_denied&code=fake-code"))
         self.assertEqual(("invalid", None), callback_result(url + "?state=one&code=x", url, "one", "POST"))
@@ -79,6 +85,62 @@ class DesktopTest(unittest.TestCase):
         self.assertTrue(allowed("services.us.tiktokshop.com", SELLER))
         self.assertFalse(allowed("tiktokshop.com.example", SELLER))
         self.assertFalse(allowed("faketiktokshop.com", SELLER))
+
+
+class SellerNavigationTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.handlers = {}
+        self.job = {"url": "https://services.tiktokshop.com/open/authorize",
+                    "callback": "https://merchant.invalid/return", "nonce": "one", "demo": False}
+        self.result = asyncio.get_running_loop().create_future()
+        self.cdp = Mock()
+        self.cdp.send = AsyncMock(return_value={"frameTree": {"frame": {"id": "top"}}})
+        self.page = Mock()
+        self.page.context.new_cdp_session = AsyncMock(return_value=self.cdp)
+        self.page.goto = AsyncMock()
+        self.page.on = self.cdp.on = self.handlers.__setitem__
+
+    async def request(self, url, resource="Document", frame="top"):
+        await self.handlers["Fetch.requestPaused"]({
+            "request": {"url": url, "method": "GET"}, "requestId": "test",
+            "frameId": frame, "resourceType": resource})
+        return self.cdp.send.await_args.args[0]
+
+    async def test_unapproved_top_level_redirect_is_terminal_without_leaking_url(self):
+        await protect(self.page, self.job, self.result)
+        self.assertEqual("Fetch.continueRequest", await self.request(self.job["url"]))
+        url = "https://unapproved.invalid/login?code=private"
+        self.assertEqual("Fetch.failRequest", await self.request(url, "Image"))
+        self.assertEqual("Fetch.failRequest", await self.request(url, frame="child"))
+        self.assertFalse(self.result.done())
+        self.assertEqual("Fetch.failRequest", await self.request(url))
+        self.assertEqual(("unsupported", None), self.result.result())
+        self.assertEqual("Fetch.failRequest", await self.request(self.job["callback"] + "?state=one&code=late"))
+        self.assertEqual(("unsupported", None), self.result.result())
+
+    async def test_html_challenge_and_asset_errors_stay_manual(self):
+        await protect(self.page, self.job, self.result)
+        response = SimpleNamespace(status=403, request=SimpleNamespace(resource_type="document"),
+                                   frame=self.page.main_frame, headers={"content-type": "text/html"})
+        notify = self.handlers["response"]
+        notify(response)
+        response.headers = {"content-type": "application/json; charset=utf-8"}
+        response.request.resource_type = "fetch"
+        notify(response)
+        response.request.resource_type = "document"
+        response.frame = object()
+        notify(response)
+        self.assertFalse(self.result.done())
+        response.frame = self.page.main_frame
+        response.status = 503
+        notify(response)
+        self.assertEqual(("unavailable", None), self.result.result())
+
+    async def test_navigation_failure_is_reported_once_and_not_retried(self):
+        self.page.goto.side_effect = TimeoutError("private")
+        await protect(self.page, self.job, self.result)
+        self.page.goto.assert_awaited_once()
+        self.assertEqual(("unavailable", None), self.result.result())
 
 
 class DesktopRecoveryTest(unittest.IsolatedAsyncioTestCase):

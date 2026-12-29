@@ -4,7 +4,7 @@ import { api, time } from './api'
 import { consumption, duration, type Meter } from './metering'
 import ModelBills from './ModelBills.vue'
 import { can } from './access'
-const p = defineProps<{ tenant: string; name: string }>()
+const p = defineProps<{ tenant: string; tenantId: number; name: string }>()
 const path = '/api/platform/usage/' + p.tenant + '/research'
 type Card = {
   project?: string
@@ -278,6 +278,8 @@ onMounted(load)
       <ModelBills
         v-if="can('system:usage:configure')"
         :path="path"
+        :tenant="tenant"
+        :tenant-id="tenantId"
         :month="data.month"
         :demo="data.demo"
         @recovered="load"

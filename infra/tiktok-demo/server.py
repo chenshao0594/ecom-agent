@@ -131,7 +131,10 @@ class Partner(BaseHTTPRequestHandler):
                     return {"gmv":{"amount":str(v),"currency":unit},"sku_orders":n,"items_sold":n,
                             "product_impressions":k,"product_clicks":c,"add_cart_count":n*2}
                 if live:
-                    if q["account_type"]!="OFFICIAL_ACCOUNTS":
+                    account=q["account_type"]
+                    if account not in ("OFFICIAL_ACCOUNTS","MARKETING_ACCOUNTS","AFFILIATE_ACCOUNTS"):
+                        return self.reply(400,code=400)
+                    if not 1<=int(q["page_size"])<=100:
                         return self.reply(400,code=400)
                     start=int(until.replace(hour=15,tzinfo=timezone.utc).timestamp())
                     def session(i,title,value,n,views,k,c):
@@ -143,6 +146,16 @@ class Partner(BaseHTTPRequestHandler):
                                                     "live_attributed_sku_orders":n,"live_attributed_items_sold":n+int(n>0)}}
                     rows=[session(0,"打包技巧直播",288,12,780,1200,100),
                           session(1,"收纳袋答疑",80,4,400,800,40),session(2,"出行预告",0,0,90,0,0)]
+                    if account!="OFFICIAL_ACCOUNTS":
+                        affiliate=account=="AFFILIATE_ACCOUNTS"
+                        for i,row in enumerate(rows):
+                            row.pop("id")
+                            row["creator"]={"open_id":"demo-host-"+str(i),"user_name":"demo-private"}
+                            row["title"]=("联盟达人" if affiliate else "营销账号")+" · "+row["title"]
+                            if affiliate:
+                                row.pop("interaction_performance")
+                                if i==2:
+                                    row.pop("traffic")
                     part,token=page(rows,q)
                     return self.reply(200,{"live_stream_sessions":part,"next_page_token":token,"total_count":len(rows),
                                            "latest_available_date":until.date().isoformat()})

@@ -37,7 +37,9 @@ class AnalyticsSchedules {
     @PutMapping Object toggle(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                               @PathVariable Kind kind,Principal user,@RequestParam boolean enabled,
                               @RequestParam(defaultValue="") String source,@RequestParam(required=false) LocalDate from) {
-        if (from!=null && (!enabled || !kind.imported())) throw bad("仅投递任务支持指定补读起始日期");
+        if (from!=null && (!enabled || !(kind.imported() || kind.live())))
+            throw bad("仅投递和直播任务支持指定补读起始日期");
+        if (enabled && kind.live() && !source.isBlank()) throw bad("直播只支持平台只读接口");
         if (enabled && kind.imported() && !"EXPORT".equals(source))
             throw bad("评价和关键词只能开启商家导出文件读取");
         String actor=user.getName();
@@ -51,9 +53,14 @@ class AnalyticsSchedules {
                 LocalDate day=LocalDate.now(ZoneId.of(bound.zone())).minusDays(1);
                 if (from!=null) {
                     if (from.isAfter(day) || from.isBefore(day.minusDays(30)))
-                        throw bad("请选择最近 31 个已结束的店铺日期，较早的文件可单独读取");
+                        throw bad("请选择最近 31 个已结束的店铺日期，较早的报表可单独读取");
                     day=from;
-                } else if ("PAUSED".equals(state)) day=LocalDate.parse(prior.get("target_day").toString());
+                } else if ("PAUSED".equals(state)) {
+                    var target=LocalDate.parse(prior.get("target_day").toString());
+                    if (kind.live() && (target.isBefore(day.minusDays(179)) || target.isAfter(day)))
+                        throw bad("原直播日期已超出平台范围，请指定新的补读起始日期");
+                    day=target;
+                }
                 if ("OFF".equals(state)) s.db.update("""
                     insert into shop_analytics_schedule(tenant,connection_id,kind,actor,binding,generation,state,target_day,next_at,message)
                     values(?,?,?,?,?,?,'WAITING',?,current_timestamp(6),'等待首次读取')""",
@@ -131,7 +138,7 @@ class AnalyticsSchedules {
                         :analytics.fetch(tenant,shop,conn,kind,actor,day,day,guard);
                 // Explicit backfills run through yesterday, even when started before today's normal 10:00 poll.
                 var nextDay=day.plusDays(1);
-                var nextAt=kind.imported() && nextDay.isBefore(LocalDate.now(ZoneId.of(approved.zone())))
+                var nextAt=(kind.imported() || kind.live()) && nextDay.isBefore(LocalDate.now(ZoneId.of(approved.zone())))
                         ?Timestamp.from(Instant.now()):next(day,approved.zone());
                 s.db.update("""
                     update shop_analytics_schedule set state='WAITING',target_day=?,next_at=?,last_report=?,message=?
@@ -143,8 +150,10 @@ class AnalyticsSchedules {
                     where tenant=? and connection_id=? and kind=? and generation=?""",tenant,conn,key,token);
             } catch (Pending e) {
                 s.db.update("""
-                    update shop_analytics_schedule set state='WAITING',next_at=timestampadd(hour,1,current_timestamp(6)),message='平台数据未齐，一小时后重试'
-                    where tenant=? and connection_id=? and kind=? and generation=?""",tenant,conn,key,token);
+                    update shop_analytics_schedule set state='WAITING',next_at=?,message=?
+                    where tenant=? and connection_id=? and kind=? and generation=?""",
+                        Timestamp.from(Instant.now().plusSeconds(e.retrySeconds)),
+                        e.getReason()+"，"+(e.retrySeconds==3600?"一小时":e.retrySeconds+" 秒")+"后自动重试",tenant,conn,key,token);
             } catch (RuntimeException e) {
                 String message="已暂停，请核对店铺授权、网络和报表后恢复";
                 if (("REVIEWS".equals(key) || "KEYWORDS".equals(key)) && e instanceof org.springframework.web.server.ResponseStatusException failure)

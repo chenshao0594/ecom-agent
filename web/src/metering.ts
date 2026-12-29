@@ -27,3 +27,9 @@ export function duration(ms?: number | null) {
   if (ms < 60000) return `耗时 ${(ms / 1000).toFixed(2)} 秒`
   return `耗时 ${Math.floor(ms / 60000)} 分 ${Math.floor((ms % 60000) / 1000)} 秒`
 }
+
+export function taskResult(tenant: string, tenantId: number, task: string) {
+  return (
+    '/?targetTenant=' + tenantId + '#/' + encodeURIComponent(tenant) + '/tasks/' + encodeURIComponent(task)
+  )
+}

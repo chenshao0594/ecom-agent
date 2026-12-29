@@ -17,6 +17,11 @@ class SellerLogin {
     private final TikTokShop api;
     private final SellerOAuth oauth;
     private final PlatformSync sync;
+    private static final Map<String,String> LOGIN_FAILURES=Map.of(
+            "denied","卖家取消授权或人工验证未通过，请确认后重新登录",
+            "invalid","授权回调校验失败，请核对回调配置后重新登录",
+            "unsupported","已阻止跳转到未授权的登录地址，请核对站点和回调配置后使用 TikTok Shop 官方登录方式",
+            "unavailable","卖家授权服务暂时不可用，请检查站点和网络，稍后重新登录");
     private static final String CURRENT="""
         select l.*,sh.enabled,sh.market as current_market,sh.time_zone,m.role as owner_role from seller_login l
         join shop sh on sh.tenant=l.tenant and sh.id=l.shop_id
@@ -46,6 +51,7 @@ class SellerLogin {
         var modes=new ArrayList<String>();
         if (api.modes(s.tenant(),shop).contains("DEMO")) modes.add("DEMO");
         List<Map<String,Object>> grants=List.of();
+        String liveIssue="";
         if (oauth.configured(s.tenant(),shop)) {
             String market=(String)s.one("select market from shop where tenant=? and id=?",s.tenant(),shop).get("market");
             try {
@@ -55,7 +61,7 @@ class SellerLogin {
                     select remote_id,expires_at from seller_grant where tenant=? and shop_id=? and encrypted_token is not null
                     and remote_id=? and config_hash=? and expires_at>?""",s.tenant(),shop,live.remote(),live.fingerprint(),after(30));
             } catch (org.springframework.web.server.ResponseStatusException invalid) {
-                // A stale grant cannot establish a working connection for a new shop profile.
+                if (mayLogin(actor)) liveIssue="正式授权配置与当前店铺不匹配或无效，请核对站点、卖家账号、回调地址和密钥。";
             }
         }
         var rows=s.db.queryForList("""
@@ -65,7 +71,7 @@ class SellerLogin {
             case when session_hash=? and actor=? then 1 else 0 end as owned
             from seller_login where tenant=? and shop_id=? order by seq desc limit 5
             """,session,actor,s.tenant(),shop);
-        return Map.of("modes",modes,"jobs",rows,"grants",grants);
+        return Map.of("modes",modes,"jobs",rows,"grants",grants,"liveIssue",liveIssue);
     }
     Map<String,String> start(String shop,String actor,String session,String mode,String key) {
         String tenant=s.tenant();
@@ -206,10 +212,8 @@ class SellerLogin {
                 change(job,"WAITING","独立桌面已就绪，请管理员接管",false);
             else if (event.equals("ready") && Set.of("MANUAL","SUSPENDED").contains(state))
                 change(job,"READY","授权页已返回，请交还并核验",false);
-            else if (event.equals("denied") && Set.of("MANUAL","SUSPENDED").contains(state))
-                change(job,"PAUSED","卖家取消授权或人工验证未通过，请确认后重新登录",true);
-            else if (event.equals("invalid") && Set.of("MANUAL","SUSPENDED").contains(state))
-                change(job,"PAUSED","授权回调校验失败，请核对回调配置后重新登录",true);
+            else if (LOGIN_FAILURES.containsKey(event) && Set.of("MANUAL","SUSPENDED").contains(state))
+                change(job,"PAUSED",LOGIN_FAILURES.get(event),true);
             else if (event.equals("blocked"))
                 change(job,"PAUSED",state.equals("STARTING")?"独立桌面启动失败，请检查桌面服务后重新登录":"桌面连接或授权流程中断，请重新登录",true);
             else throw conflict("桌面事件不匹配");

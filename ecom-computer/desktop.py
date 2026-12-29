@@ -58,8 +58,11 @@ def callback_result(url, target, nonce, method="GET"):
     # Keep platform errors, descriptions and account information out of events and audit logs.
     if method != "GET" or parts.fragment or query.get("state") != [nonce]:
         return "invalid", None
-    if query.get("error") == ["access_denied"] and "code" not in query:
-        return "denied", None
+    if "code" not in query:
+        if query.get("error") == ["access_denied"]:
+            return "denied", None
+        if query.get("error") in (["temporarily_unavailable"], ["server_error"]):
+            return "unavailable", None
     codes = query.get("code", [])
     if "error" in query or len(codes) != 1 or not codes[0].strip() or len(codes[0]) > 4096:
         return "invalid", None
@@ -75,6 +78,16 @@ async def protect(page, job, callback):
         fixture = (Path(__file__).parent / "login.html").read_text()
         for name, field in (("MARKET", "market"), ("SHOP", "remote"), ("STATE", "nonce")):
             fixture = fixture.replace("{{" + name + "}}", html.escape(job[field]))
+
+    def response_received(response):
+        if callback.done() or response.status < 400 or response.request.resource_type != "document":
+            return
+        if response.frame != page.main_frame:
+            return
+        # HTML errors can contain interactive challenges. Leave these for the operator.
+        kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if kind in ("application/json", "text/plain", "application/problem+json"):
+            callback.set_result(("unavailable", None))
 
     async def request(event):
         req = event["request"]
@@ -93,10 +106,12 @@ async def protect(page, job, callback):
                                         {"name": "Cache-Control", "value": "no-store"}],
                     "body": base64.b64encode(fixture.encode()).decode()})
                 return
-            if (not demo and parts.scheme == "https" and parts.port in (None, 443) and not parts.username
+            if (not demo and parts.scheme == "https" and parts.port in (None, 443) and parts.username is None
                     and allowed(parts.hostname or "", SELLER if top else ASSETS)):
                 await cdp.send("Fetch.continueRequest", rid)
                 return
+            if top and not demo:
+                callback.set_result(("unsupported", None))
         await cdp.send("Fetch.failRequest", {**rid, "errorReason": "Aborted"})
 
     async def dispatch(event):
@@ -106,13 +121,17 @@ async def protect(page, job, callback):
             if not callback.done():
                 callback.set_result(("blocked", None))
 
+    if not demo:
+        page.on("response", response_received)
     cdp.on("Fetch.requestPaused", dispatch)
     await cdp.send("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})
     try:
         await page.goto(job["url"], wait_until="commit", timeout=25000)
     except Exception:
         if not callback.done():
-            raise
+            if demo:
+                raise
+            callback.set_result(("unavailable", None))
 
 
 class Desk:
