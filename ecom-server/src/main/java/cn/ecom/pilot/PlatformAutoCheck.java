@@ -35,8 +35,14 @@ class PlatformAutoCheck {
                 s.lockWorkspace(tenant);
                 var c=sync.connection(shop,id); String actor=(String)c.get("owner_login");
                 if (!Objects.equals(row.get("follow_report"),c.get("follow_report")) ||
-                    !Objects.equals(row.get("checked_run"),c.get("checked_run")) || !sync.allowed(c,actor)
-                    || !s.rbac.has(tenant,actor,"ecom:sync:review")) return null;
+                    !Objects.equals(row.get("checked_run"),c.get("checked_run"))) return null;
+                if (!sync.allowed(c,actor) || !s.rbac.has(tenant,actor,"ecom:sync:review")) {
+                    s.db.update("""
+                        update platform_connection set follow_report=null,checked_run=null,check_error=?
+                        where tenant=? and id=?""","负责人权限已变化，已停止自动复核，请重新选择台账",tenant,id);
+                    s.record(tenant,"系统",id,"负责人权限失效，停止自动复核");
+                    return null;
+                }
                 var source=recon.report(id,(String)c.get("follow_report"));
                 String report=recon.reconcile(c,run,((java.sql.Date)source.get("business_date")).toLocalDate(),(String)source.get("order_book"),(String)source.get("stock_book"),actor);
                 s.db.update("update platform_connection set checked_run=?,follow_report=?,check_error=null where tenant=? and id=?",run,report,tenant,id);

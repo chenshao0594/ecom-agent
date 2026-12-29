@@ -2,11 +2,11 @@
 import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ChevronLeft, CircleCheck, Monitor, Pause, Play, Square, ScrollText } from 'lucide-vue-next'
-import { api, states, time, type Detail, type Material } from './api'
+import { api, ApiError, states, time, type Detail, type Material } from './api'
 import { authenticated } from './auth'
 import Candidate from './Candidate.vue'
 const p = defineProps<{ base: string; id: string; canWrite: boolean; login: string; materials: Material[] }>()
-const emit = defineEmits<{ changed: []; go: [page: string, id?: string] }>()
+const emit = defineEmits<{ changed: []; go: [page: string, id?: string, shop?: string] }>()
 const task = ref<Detail>(),
   busy = ref(false),
   error = ref(''),
@@ -40,8 +40,10 @@ const terminal = computed(() => ['DELIVERED', 'FAILED', 'CANCELLED'].includes(ta
 const stream = new AbortController()
 let socket: WebSocket | undefined,
   alive = true,
-  version = 0
+  version = 0,
+  connection = 0
 function closeLive() {
+  connection++
   if (socket) {
     socket.onclose = null
     socket.onmessage = null
@@ -51,12 +53,22 @@ function closeLive() {
   frame.value = ''
   mode.value = ''
 }
+function lostAccess(message: string) {
+  version++
+  stream.abort()
+  closeLive()
+  task.value = undefined
+  error.value = message
+}
+const permanent = (status: number) => [401, 403, 404].includes(status)
 async function load() {
   const v = ++version
   try {
     const t = await api<Detail>(path)
     if (!alive || v !== version) return
+    error.value = ''
     if (!task.value) {
+      emit('go', 'tasks', p.id, t.shop_id)
       quote.value = t.quote_id || ''
       evidence.value = t.evidence_id || ''
       usePage.value = t.use_page
@@ -65,21 +77,28 @@ async function load() {
     task.value = t
     if (terminal.value) stream.abort()
   } catch (e) {
-    if (alive) error.value = (e as Error).message
+    if (!alive || v !== version) return
+    if (e instanceof ApiError && permanent(e.status)) lostAccess(e.message)
+    else error.value = (e as Error).message
   }
 }
 onMounted(async () => {
-  await load()
-  if (!alive || !task.value || terminal.value) return
   while (alive && !terminal.value && !stream.signal.aborted) {
+    await load()
+    if (stream.signal.aborted || !alive || terminal.value) break
+    if (!task.value) {
+      await new Promise((done) => setTimeout(done, 1200))
+      continue
+    }
     try {
       const response = await authenticated(path + '/events?after=' + (task.value.events.at(-1)?.seq || 0), {
         signal: stream.signal,
       })
-      if (!response.ok || !response.body) {
-        await load()
+      if (permanent(response.status)) {
+        lostAccess('任务不可见或当前权限已变化')
         break
       }
+      if (!response.ok || !response.body) throw new Error('事件流暂时不可用')
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
       let buffer = ''
       while (alive) {
@@ -127,10 +146,11 @@ async function action(name: string) {
 }
 async function live(control: boolean) {
   closeLive()
+  const pending = connection
   liveMessage.value = '正在连接现场…'
   try {
     const ticket = await api(path + '/browser-ticket?control=' + control, 'POST')
-    if (!alive) return
+    if (!alive || pending !== connection) return
     const channel = new WebSocket(
       (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/live',
     )
@@ -148,7 +168,7 @@ async function live(control: boolean) {
       liveMessage.value = '现场连接已关闭，可重新连接'
     }
   } catch (e) {
-    liveMessage.value = (e as Error).message
+    if (alive && pending === connection) liveMessage.value = (e as Error).message
   }
 }
 function scroll(direction: string) {
@@ -333,9 +353,14 @@ function scroll(direction: string) {
             {{ time(g.created_at) }} · {{ g.actor }} · {{ g.approved ? '认可' : '不认可' }} · {{ g.reason }}
           </p>
         </details>
-        <button v-if="can('ecom:product:query')" class="link" @click="emit('go', 'products', item.productId)">
+        <button
+          v-if="item.productId && can('ecom:product:query')"
+          class="link"
+          @click="emit('go', 'products', item.productId)"
+        >
           打开商品档案 →
         </button>
+        <small v-else-if="!item.productId">仅保留在本次报告中，未更新商品档案。</small>
       </div>
       <div v-if="task.report.gaps.length" class="inputs">
         <h3>证据缺口</h3>

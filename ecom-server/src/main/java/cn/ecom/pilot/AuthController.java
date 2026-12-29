@@ -56,10 +56,13 @@ class AuthController {
         String proof=OAuth2TokenService.generateToken();
         var result=auth.login(tenant,client(request),body.username,body.password,request.getRemoteAddr(),proof,body.captchaVerification);
         // WebSocket binding only. Never accepted as an API login credential.
-        if (result.code()==0 && tenant!=TenantService.PLATFORM)
+        if (result.code()==0 && tenant!=TenantService.PLATFORM && result.data() instanceof OAuth2TokenService.AuthLoginRespVO pair) {
+            response.addHeader(HttpHeaders.SET_COOKIE,ResponseCookie.from("ECOM_DESKTOP","")
+                    .httpOnly(true).path("/desktop").sameSite("Strict").maxAge(0).build().toString());
             response.addHeader(HttpHeaders.SET_COOKIE,ResponseCookie.from("ECOM_DESKTOP",proof).httpOnly(true)
                     .secure(request.isSecure() || request.getHeader("Origin")!=null && request.getHeader("Origin").startsWith("https://"))
-                    .path("/desktop").sameSite("Strict").build().toString());
+                    .path(LoginUser.desktopPath(tenant,pair.userId(),client(request))).sameSite("Strict").build().toString());
+        }
         return result;
     }
     @PostMapping("/auth/refresh-token")
@@ -71,7 +74,7 @@ class AuthController {
     @PostMapping("/auth/logout")
     AuthResult logout(@AuthenticationPrincipal LoginUser user,HttpServletRequest request,HttpServletResponse response) {
         if (!user.platform()) response.addHeader(HttpHeaders.SET_COOKIE,ResponseCookie.from("ECOM_DESKTOP","")
-                .httpOnly(true).path("/desktop").maxAge(0).sameSite("Strict").build().toString());
+                .httpOnly(true).path(user.desktopPath()).maxAge(0).sameSite("Strict").build().toString());
         return auth.logout(user,request.getRemoteAddr());
     }
     @PutMapping("/user/profile/update-password")

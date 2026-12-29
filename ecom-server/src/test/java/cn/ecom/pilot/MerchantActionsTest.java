@@ -65,6 +65,26 @@ class MerchantActionsTest {
         var history=s.json.valueToTree(actions.detail(admin,id).get("events"));
         assertThat(history.get(2).at("/evidence/values/amount").asText()).isEqualTo("200");
     }
+    @Test void losingExecutionPermissionDuringPlatformReadStopsSubmission() {
+        String id=apply(150);approve(id);
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
+                new org.springframework.web.context.request.ServletRequestAttributes(new org.springframework.mock.web.MockHttpServletRequest()));
+        try {
+            assertThat(s.rbac.has(tenant,operator,"ecom:action:execute")).isTrue();
+            when(gateway.read(campaign)).thenAnswer(i->{
+                s.db.update("""
+                    delete from system_role_menu where tenant_id=? and menu_id in
+                    (select id from system_menu where permission='ecom:action:execute')
+                    """,new TenantService(s).idFor(tenant));
+                return snapshot();
+            });
+            assertThatThrownBy(()->actions.execute(member,id)).hasMessageContaining("执行权限");
+            verify(gateway,never()).submit(any(),anyMap(),anyString());
+            assertThat(state(id)).isEqualTo("APPROVED");
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+        }
+    }
     @Test void resourceAndCommittedDispatchFenceTwoCallers() throws Exception {
         var a=apply(150);var b=apply(160);
         approve(a);

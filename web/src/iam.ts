@@ -1,4 +1,4 @@
-import { authenticated } from './auth'
+import { authenticated, downloadResource } from './auth'
 
 export type Entity = 'user' | 'role' | 'dept' | 'menu'
 export type RecordRow = {
@@ -45,13 +45,7 @@ export function depthFirst(list: RecordRow[], parentId = 0, depth = 0): (RecordR
     .flatMap((row) => [{ ...row, depth }, ...depthFirst(list, row.id, depth + 1)])
 }
 export async function downloadSheet(path: string, filename: string) {
-  const response = await authenticated('/admin-api/system/' + path)
-  if (!response.ok) throw new Error('下载失败，请核对权限')
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(await response.blob())
-  link.download = filename + '.xlsx'
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+  await downloadResource('/admin-api/system/' + path, filename + '.xlsx')
 }
 export async function importSheet(file: File) {
   const body = new FormData()

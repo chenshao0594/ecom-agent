@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { can } from './access'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Boxes, ChevronLeft } from 'lucide-vue-next'
 import Candidate from './Candidate.vue'
 import Investment from './Investment.vue'
@@ -11,7 +11,7 @@ import ListingSites from './ListingSites.vue'
 import ProductStage from './ProductStage.vue'
 import AdExperiments from './AdExperiments.vue'
 import { stages } from './api'
-import { api, money, shopDay, today, type Product, type Pricing, type Shop, type Workspace } from './api'
+import { api, money, shopDay, type Product, type Pricing, type Shop, type Workspace } from './api'
 const p = defineProps<{ base: string; id: string; shop: Shop; org: Workspace }>()
 const emit = defineEmits<{ go: [page: string, id?: string, shop?: string] }>()
 const items = ref<Product[]>([]),
@@ -21,7 +21,7 @@ const items = ref<Product[]>([]),
   title = ref(''),
   description = ref(''),
   checks = ref(''),
-  due = ref(today()),
+  due = ref(shopDay(p.shop.time_zone)),
   criteria = ref('')
 const trial = ref(false),
   start = ref(shopDay(p.shop.time_zone)),
@@ -31,7 +31,7 @@ function trialMode() {
   if (trial.value && !start.value) return
   due.value = trial.value
     ? new Date(new Date(start.value).getTime() + 13 * 86400000).toISOString().slice(0, 10)
-    : today()
+    : shopDay(p.shop.time_zone)
 }
 const item = computed(() => items.value.find((i) => i.id === p.id))
 const price = ref(''),
@@ -41,8 +41,19 @@ const price = ref(''),
   reserve = ref(''),
   capital = ref(''),
   projection = ref<Pricing>()
+let alive = true
+onUnmounted(() => {
+  alive = false
+})
 async function load() {
-  items.value = await api(p.base + '/products')
+  const rows = await api<Product[]>(p.base + '/products')
+  if (!alive) return
+  const selectedProduct = rows.find((i) => i.id === p.id)
+  if (selectedProduct && selectedProduct.shop_id !== p.shop.id) {
+    emit('go', 'products', selectedProduct.id, selectedProduct.shop_id)
+    return
+  }
+  items.value = rows
   if (item.value) {
     const i = item.value
     title.value = i.draft?.title ?? i.candidate.candidate.name
@@ -316,7 +327,7 @@ onMounted(() =>
         </template>
         <label>
           复查日期
-          <input v-model="due" type="date" :min="trial ? start : today()" required />
+          <input v-model="due" type="date" :min="trial ? start : shopDay(p.shop.time_zone)" required />
         </label>
         <label class="grow">
           复查标准

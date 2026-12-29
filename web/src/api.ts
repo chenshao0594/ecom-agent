@@ -309,6 +309,14 @@ export interface Product {
   }[]
 }
 
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
 export async function api<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {}
   let payload: BodyInit | undefined
@@ -320,7 +328,8 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, signa
   const response = await authenticated(path, { method, body: payload, headers, signal })
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
-    throw new Error(
+    throw new ApiError(
+      response.status,
       data.message ||
         data.msg ||
         { 401: '账号或密码不正确', 403: '当前身份无操作权限', 400: '请检查表单填写的内容' }[

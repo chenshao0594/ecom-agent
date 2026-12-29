@@ -380,6 +380,11 @@ class MerchantActions {
     private boolean sourceValid(Map<String,Object> r,Map<String,String> d) {
         if (d.containsKey("crossSource") && !validCross((String)r.get("requester"),(String)r.get("product_id"),d)) return false;
         if (r.get("product_id")==null) return true;
+        String requester=(String)r.get("requester");
+        if (s.db.queryForList("select id from product where tenant=? and id=? and "+s.productsFor(requester,"task_id"),
+                r.get("tenant"),r.get("product_id")).isEmpty()) return false;
+        if (d.containsKey("experimentId") && s.db.queryForList("select id from ad_experiment where tenant=? and id=? and "
+                +s.scope(requester,"experiment","actor"),r.get("tenant"),d.get("experimentId")).isEmpty()) return false;
         if (d.containsKey("experimentId") && AdExperiments.evidence(s,(String)r.get("shop_id"),d.get("experimentId"))==null)
             return false;
         var p=s.one("select p.task_id,p.sku,p.draft_version,sh.time_zone from product p join shop sh on sh.tenant=p.tenant and sh.id=p.shop_id where p.tenant=? and p.shop_id=? and p.id=?",
@@ -477,6 +482,8 @@ class MerchantActions {
         if (t.mode()!=Mode.DOCUMENT) verify(c,id);
     }
     private boolean ready(Context c,Map<String,Object> r) {
+        if (!s.rbac.has(c.tenant,c.actor,"ecom:action:execute"))
+            throw s.denied(c.tenant,c.actor,(String)r.get("id"),"本次执行权限已撤销");
         if (expired(r)) { change(c,r,"EXPIRED","审批有效期已过",Map.of()); return false; }
         if (!stillAuthorized(c,r) || !sourceValid(r,s.decode(r.get("proposed"),STRINGS))) {
             change(c,r,"STALE","人员授权、店铺或商品依据已变更",Map.of()); return false;

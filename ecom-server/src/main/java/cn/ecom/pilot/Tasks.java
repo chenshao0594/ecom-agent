@@ -91,6 +91,13 @@ class Tasks {
                 and m.login=? and m.active and m.role in ('ADMIN','OPERATOR') and sh.id=? and sh.enabled and sh.market=?)
             """,Boolean.class,tenant,t.get("use_page"),t.get("owner_login"),t.get("shop_id"),t.get("market")));
         if (!ok || !s.rbac.has(tenant,(String)t.get("owner_login"),"ecom:task:create") || !s.hasShop((String)t.get("owner_login"),(String)t.get("shop_id"))) return "发起人的成员权限、店铺授权或套餐能力已失效";
+        String owner=(String)t.get("owner_login");
+        int needed=(t.get("quote_id")==null?0:1)+(t.get("evidence_id")==null?0:1);
+        if (needed>0 && s.db.queryForObject("""
+                select count(*) from material where tenant=? and shop_id=? and id in (?,?) and
+                """+s.scope(owner,"material","created_by"),Integer.class,tenant,t.get("shop_id"),
+                t.get("quote_id"),t.get("evidence_id"))!=needed)
+            return "发起人已无法访问原始资料，请重新选择可见的报价和市场证据";
         if (Integer.valueOf(1).equals(t.get("reserved")) && Boolean.TRUE.equals(s.db.queryForObject("""
             select coalesce(sum(t.reserved+t.billed),0)>w.quota or coalesce(sum(t.reserved),0)>w.concurrency
             from workspace w left join task t on t.tenant=w.id where w.id=? group by w.id,w.quota,w.concurrency
@@ -260,15 +267,23 @@ class Tasks {
             String productId=ids.isEmpty()?id():ids.getFirst();
             if (ids.isEmpty()) s.db.update("insert into product(tenant,id,shop_id,sku,spec,task_id,candidate) values (?,?,?,?,?,?,?)",
                     tenant,productId,t.get("shop_id"),c.sku(),c.spec(),task,s.encode(item));
-            else s.db.update("update product set task_id=?,candidate=? where tenant=? and id=?",task,s.encode(item),tenant,productId);
-            item.put("productId",productId); selected.add(item);
+            else {
+                // A matching SKU is not permission to take ownership of another team's archive.
+                int changed=s.db.update("update product set task_id=?,candidate=? where tenant=? and id=? and "
+                        +s.productsFor((String)t.get("owner_login"),"task_id"),task,s.encode(item),tenant,productId);
+                if (changed==0) productId=null;
+            }
+            if (productId!=null) item.put("productId",productId);
+            selected.add(item);
         }
         var gaps=new ArrayList<>(dossier.gaps());
         if (selected.size()<wanted) gaps.add("计划筛选 "+wanted+" 款，本次可交付 "+selected.size()+" 款，请补充同规格报价和市场样本再评估");
         int revision=budget.delivery(tenant,task,run,selected.size());
         var report=Map.of("analysisRevision",revision,"items",selected,"gaps",gaps,"method",result.method,"version","选品预测 v2",
                 "generatedAt",Instant.now().toString());
-        String msg="选品报告已交付，"+selected.size()+" 款候选商品已归档";
+        long archived=selected.stream().filter(i->i.containsKey("productId")).count();
+        String msg="选品报告已交付，"+archived+" 款候选商品已归档"
+                +(archived<selected.size()?"，其余候选仅保留在报告中":"");
         s.db.update("""
             update task set status='DELIVERED',message=?,report=?,reserved=0,billed=1,
                 expires_at=null,updated_at=current_timestamp(6) where tenant=? and id=?

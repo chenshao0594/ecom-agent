@@ -20,7 +20,14 @@ type Job = {
   message: string
   connection_id: string | null
 }
-type Ticket = { tenant: string; id: string; run: string; ticket: string; permission: 'VIEW' | 'CONTROL' }
+type Ticket = {
+  path: string
+  tenant: string
+  id: string
+  run: string
+  ticket: string
+  permission: 'VIEW' | 'CONTROL'
+}
 const p = defineProps<{ endpoint: string; org: Workspace; shop: Shop }>()
 const emit = defineEmits<{ authorized: [id: string] }>()
 type Grant = { remote_id: string; expires_at: string }
@@ -111,13 +118,13 @@ async function connect() {
   try {
     const { default: Client } = await import('@novnc/novnc')
     if (!alive || current !== stream) return
-    const { tenant, id, run, ticket, permission } = await api<Ticket>(
+    const { tenant, id, run, ticket, permission, path } = await api<Ticket>(
       p.endpoint + '/' + job.value.id + '/ticket',
       'POST',
     )
     if (!alive || current !== stream) return
     if ((permission === 'CONTROL') !== control.value) throw new Error('接管状态已变更，请刷新')
-    const ws = new WebSocket((secure ? 'wss://' : 'ws://') + location.host + '/desktop')
+    const ws = new WebSocket((secure ? 'wss://' : 'ws://') + location.host + path)
     socket = ws
     const disconnected = () => {
       if (current === stream) {

@@ -8,7 +8,7 @@ import {
   kindNames,
   money,
   time,
-  today,
+  shopDay,
   type Metric,
   type Overview,
   type Shop,
@@ -84,8 +84,8 @@ const meters: Record<string, string> = {
   model_input: '模型输入 Token',
   model_output: '模型输出 Token',
 }
-const from = ref(new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10)),
-  to = ref(today()),
+const from = ref(shopDay(p.shop.time_zone, -29)),
+  to = ref(shopDay(p.shop.time_zone)),
   metrics = ref<Metric[]>([])
 const assets = computed(() => p.data.materials.filter((f) => f.shop_id === p.shop.id))
 const daily = ref<{ business_date: string; known_at: string; metrics: Metric[] }[]>([])

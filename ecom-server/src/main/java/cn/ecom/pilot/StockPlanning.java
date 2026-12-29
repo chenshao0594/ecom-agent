@@ -11,7 +11,16 @@ class StockPlanning {
     static final List<String> INBOUND=List.of("inbound_units","inbound_days");
     static final List<String> RUSH=List.of("rush_units","rush_days","rush_fee","unit_contribution","rush_currency");
 
+    static final Duration MAX_AGE=Duration.ofDays(1);
+    static final Duration CLOCK_SKEW=Duration.ofMinutes(1);
+
+    static boolean fresh(Instant observed,Instant now) {
+        return !observed.isBefore(now.minus(MAX_AGE)) && !observed.isAfter(now.plus(CLOCK_SKEW));
+    }
     static void resolve(Store s,String shop,String sku,LocalDate day,Map<String,String> data) {
+        resolve(s,shop,sku,day,data,Instant.now());
+    }
+    static void resolve(Store s,String shop,String sku,LocalDate day,Map<String,String> data,Instant now) {
         // CSV columns cannot supply internal evidence or cause a fallback to a different warehouse.
         for (var key:List.of("stockRun","stockRequest","stockSeq","stockTime","stockIssue")) data.remove(key);
         if (data.getOrDefault("stock_mode","").isBlank()) return;
@@ -39,7 +48,7 @@ class StockPlanning {
         data.put("stockRequest",(String)row.get("request_id"));
         var observed=time.atZone(zone).toLocalDate();
         // A morning patrol uses yesterday's sales rate and today's available balance.
-        if (observed.isBefore(day) || observed.isAfter(day.plusDays(1)) || observed.isBefore(LocalDate.now(zone).minusDays(1))) {
+        if (observed.isBefore(day) || observed.isAfter(day.plusDays(1)) || observed.isBefore(now.atZone(zone).toLocalDate().minusDays(1)) || !fresh(time,now)) {
             data.put("stockIssue","库存快照与观察日不匹配或已过期，请重新同步并补充经营观察");
             return;
         }

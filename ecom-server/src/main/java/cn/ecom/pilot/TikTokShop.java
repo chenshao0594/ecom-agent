@@ -27,8 +27,19 @@ class TikTokShop {
     }
     record Order(String id,long updated,LocalDate day,String state,String currency,BigDecimal amount,List<Map<String,String>> items) {}
     record Stock(String product,String sku,String warehouse,String sellerSku,long available,Long committed) {}
-    record Page(String next,List<Order> orders,List<Stock> stocks,String requests) {}
-    record Cursor(long from,long to,String token) {}
+    record Page(String next,List<Order> orders,List<Stock> stocks,String requests,long windowFrom,Set<String> productIds) {}
+    record Cursor(long from,long to,String token,long seen,Long expected) {
+        Cursor(long from,long to,String token) { this(from,to,token,0,null); }
+    }
+    // Progress counters must never make the same platform page look new.
+    static String cursorKey(ObjectMapper json,String raw) {
+        if (raw==null || !raw.startsWith("{")) return digest(Objects.toString(raw,""));
+        try {
+            var c=json.readValue(raw,Cursor.class);
+            var key=json.createObjectNode().put("from",c.from).put("to",c.to).put("token",c.token);
+            return digest(key.toString());
+        } catch (IOException e) { throw invalid("分页游标无法解析，请重新同步"); }
+    }
     record Reply(JsonNode data,String request) {}
     static class Failure extends RuntimeException {
         final boolean retry; final long waitSeconds;
@@ -114,17 +125,26 @@ class TikTokShop {
                 params.put("sort_field","update_time"); params.put("sort_order","ASC");
                 var reply=call(account,ORDERS,params,Map.of("update_time_ge",c.from,"update_time_lt",c.to));
                 var result=new ArrayList<Order>();
-                for (var o:array(reply.data,"orders")) result.add(order(o,zone));
-                String next=next(reply.data,c,until,true);
-                return new Page(next,result,List.of(),reply.request);
+                var unique=new HashSet<String>();
+                for (var o:array(reply.data,"orders")) {
+                    var row=order(o,zone);
+                    if (row.updated<c.from || row.updated>=c.to) throw invalid("平台订单更新时间超出查询范围");
+                    if (!unique.add(row.id)) throw invalid("订单分页中存在重复编号");
+                    result.add(row);
+                }
+                String next=next(reply.data,c,until,true,result.size());
+                return new Page(next,result,List.of(),reply.request,c.from,Set.of());
             }
             var products=call(account,PRODUCTS,params,Map.of("create_time_ge",c.from,"create_time_le",c.to,"include_live_quick_products",true));
-            if (products.data.path("total_count").asLong() > 10000) {
+            if (integer(products.data,"total_count") > 10000) {
+                if (!c.token.isEmpty()) throw invalid("商品分页总数已变化，请重新同步");
                 if (c.from>=c.to) throw invalid("单秒商品数超出平台可分页窗口，请拆分商品范围");
-                return new Page(encode(new Cursor(c.from,c.from+(c.to-c.from)/2,"")),List.of(),List.of(),products.request);
+                return new Page(encode(new Cursor(c.from,c.from+(c.to-c.from)/2,"")),List.of(),List.of(),products.request,c.from,Set.of());
             }
             var ids=new LinkedHashSet<String>();
-            for (var product:array(products.data,"products")) ids.add(required(product,"id",80));
+            for (var product:array(products.data,"products"))
+                if (!ids.add(required(product,"id",80))) throw invalid("商品分页中存在重复编号");
+            String next=next(products.data,c,until,false,ids.size());
             var items=new ArrayList<Stock>(); String requests=products.request;
             if (!ids.isEmpty()) {
                 var inventory=call(account,STOCK,Map.of("shop_cipher",cipher),Map.of("product_ids",ids));
@@ -141,12 +161,16 @@ class TikTokShop {
                 }
                 if (!received.equals(ids)) throw invalid("部分商品缺少库存响应，已保留上次完整库存");
             }
-            return new Page(next(products.data,c,until,false),List.of(),items,requests);
+            return new Page(next,List.of(),items,requests,c.from,ids);
         } catch (IOException e) { throw invalid("本地分页记录无法解析，请重新同步"); }
     }
-    private String next(JsonNode data,Cursor c,long until,boolean orders) {
+    private String next(JsonNode data,Cursor c,long until,boolean orders,int count) {
         String token=optional(data,"next_page_token",4000);
-        if (!token.isEmpty()) return encode(new Cursor(c.from,c.to,token));
+        long expected=integer(data,"total_count"),seen=c.seen+count;
+        if (!c.token.isEmpty() && !Objects.equals(c.expected,expected) || seen>expected
+                || token.isEmpty() && seen!=expected || !token.isEmpty() && (count==0 || seen==expected || token.isBlank()))
+            throw invalid("平台分页数量不完整或已变化，请重新同步");
+        if (!token.isEmpty()) return encode(new Cursor(c.from,c.to,token,seen,expected));
         if (c.to>=until) return null;
         long from=orders?c.to:c.to+1;
         return encode(new Cursor(from,orders?Math.min(until,from+7*86400):until,""));

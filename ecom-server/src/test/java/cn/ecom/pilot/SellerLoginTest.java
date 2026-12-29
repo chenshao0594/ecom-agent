@@ -50,6 +50,16 @@ class SellerLoginTest {
         return s.scoped(tenant,()->login.action("us",tenant,session,job,command));
     }
     String status() { return (String)s.one("select state from seller_login where tenant=? and id=?",tenant,job).get("state"); }
+    @Test void queuedDesktopHasNoWorkerHeartbeatUntilClaim() {
+        job=start(id());
+        s.db.update("update seller_login set heartbeat=timestampadd(second,-1,current_timestamp) where tenant=?",tenant);
+        login.reap();
+        assertThat(status()).isEqualTo("QUEUED");
+        assertThat(login.claim(java.util.List.of()).get("id")).isEqualTo(job);
+        s.db.update("update seller_login set heartbeat=timestampadd(second,-1,current_timestamp) where tenant=?",tenant);
+        login.reap();
+        assertThat(status()).isEqualTo("STOPPED");
+    }
     @Test void loginUsesShopLocaleAndRejectsChangedTimeZone() {
         assertThat(SellerLogin.locale("GB")).isEqualTo("en-GB");
         assertThat(SellerLogin.locale("JP")).isEqualTo("ja-JP");
@@ -186,6 +196,9 @@ class SellerLoginTest {
         var grant=auth.parse(profile,reply);
         auth.save(profile,grant);
         assertThat(auth.account(tenant,"us","US").token()).isEqualTo("private-token");
+        var service=new SellerLogin(s,api,auth,null);
+        java.util.function.Supplier<Integer> shown=()->s.scoped(tenant,()->s.json.valueToTree(service.status("us",tenant,session)).get("grants").size());
+        assertThat(shown.get()).isEqualTo(1);
         assertThat(s.one("select * from seller_grant where tenant=?",tenant).toString()).doesNotContain("private-token","secret");
         data.put("open_id","other");
         assertThatThrownBy(()->auth.parse(profile,reply)).hasMessageContaining("身份");
@@ -195,6 +208,7 @@ class SellerLoginTest {
         assertThatThrownBy(()->auth.account(tenant,"us","US")).hasMessageContaining("重新登录");
         auth.save(profile,grant);
         Files.writeString(file,s.encode(settings).replace("expected","other"));
+        assertThat(shown.get()).isZero();
         assertThatThrownBy(()->auth.account(tenant,"us","US")).hasMessageContaining("重新登录");
     }
 }

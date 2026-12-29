@@ -73,6 +73,12 @@ def main():
         expect(page.get_by_role("heading", name="账号安全")).to_be_visible()
         page.get_by_role("button", name="切换企业").click()
         expect(page.get_by_label("企业简称", exact=True)).to_have_value("")
+        sign_in(page,"admin",updated,login)
+        expect(home).to_be_visible()
+        page.route("**/auth/get-permission-info", lambda route:route.fulfill(status=403,json={"code":403,"msg":"企业已过期"}))
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(page.get_by_role("button",name="登录",exact=True)).to_be_visible()
+        assert page.evaluate("sessionStorage.getItem('ecom.workspace')") is None
         assert not errors, errors
         page.context.close()
         browser.close()

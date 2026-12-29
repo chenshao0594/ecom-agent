@@ -70,6 +70,12 @@ const roleLabels: Record<string, string> = {
 }
 const shopId = ref('')
 const shop = computed(() => data.value?.shops.find((s) => s.id === shopId.value) || data.value?.shops[0])
+function switchShop(event: Event) {
+  const next = (event.target as HTMLSelectElement).value
+  if (next === shopId.value) return
+  if (props.itemId) go(props.route)
+  shopId.value = next
+}
 function go(page: string, id = '', targetShop?: string) {
   if (targetShop) shopId.value = targetShop
   const target = props.menus.find((n) => n.path === page) ?? props.menus.find((n) => n.component === page)
@@ -181,7 +187,8 @@ const metrics = computed(() => [
         </span>
         <select
           v-if="data?.shops.length && !iamPages.includes(page) && page !== 'logins'"
-          v-model="shopId"
+          :value="shopId"
+          @change="switchShop"
           aria-label="当前店铺"
         >
           <option v-for="sh in data.shops" :key="sh.id" :value="sh.id">{{ sh.name }}</option>

@@ -33,19 +33,26 @@ class DailyBriefs {
         long count=s.db.queryForObject("select count(*) from material where tenant=? and shop_id=? and kind in ('OBSERVATION','SALES','PERFORMANCE')",
                 Long.class,tenant,shop);
         var last=latest.isEmpty()?null:latest.getFirst();
-        var runs=s.db.queryForList("""
-            select c.id,max(r.seq) as latest from platform_connection c
-            join platform_sync r on r.tenant=c.tenant and r.connection_id=c.id and r.state='SUCCEEDED'
-            where c.tenant=? and c.shop_id=? and c.enabled group by c.id order by c.id""",tenant,shop);
-        var stockRevision=TikTokShop.digest(s.encode(runs));
-        if (last!=null && ((Number)last.get("source_count")).longValue()==count && stockRevision.equals(last.get("stock_revision"))) return;
         var now=Instant.now();
+        // A batch can become stale without a new sync. Count both boundaries independently.
+        var runs=s.db.queryForList("""
+            select c.id,r.seq as latest,
+                sum(case when w.observed_at<? then 1 else 0 end) stale,
+                sum(case when w.observed_at>? then 1 else 0 end) future_rows
+            from platform_connection c join platform_sync r on r.tenant=c.tenant and r.connection_id=c.id
+            left join platform_stock w on w.tenant=r.tenant and w.run_id=r.id
+            where c.tenant=? and c.shop_id=? and c.enabled and r.seq=(
+                select max(x.seq) from platform_sync x where x.tenant=c.tenant and x.connection_id=c.id and x.state='SUCCEEDED')
+            group by c.id,r.seq order by c.id""",Timestamp.from(now.minus(StockPlanning.MAX_AGE)),
+                Timestamp.from(now.plus(StockPlanning.CLOCK_SKEW)),tenant,shop);
+        var stockRevision=TikTokShop.digest(s.encode(runs)+s.shopToday(shop));
+        if (last!=null && ((Number)last.get("source_count")).longValue()==count && stockRevision.equals(last.get("stock_revision"))) return;
         var previous=day.minusDays(1);
         var current=ledger.metrics(shop,"",now,day,day);
         var prior=ledger.metrics(shop,"",now,previous,previous);
         var actions=new ArrayList<Action>();
         var stockRefs=new TreeMap<String,String>();
-        observations(shop,day,owner,actions,stockRefs);
+        observations(shop,day,owner,actions,stockRefs,now);
         var sources=s.db.queryForList(SalesLedger.KNOWN_ORDERS+"""
             select currency,material_id,min(line) as first_line,count(*) as row_count from known
             where revision_rank=1 and business_date between ? and ? group by currency,material_id order by currency,material_id
@@ -113,7 +120,7 @@ class DailyBriefs {
         return result;
     }
 
-    private void observations(String shop,LocalDate day,String owner,List<Action> actions,Map<String,String> stockRefs) {
+    private void observations(String shop,LocalDate day,String owner,List<Action> actions,Map<String,String> stockRefs,Instant now) {
         // A new row replaces that SKU's full observation for the day, including cleared groups.
         var rows=s.db.queryForList("""
             select * from (select o.*,row_number() over(partition by sku order by seq desc) as rn
@@ -123,7 +130,7 @@ class DailyBriefs {
             Map<String,String> data=s.decode(r.get("data"),new TypeReference<>(){});
             String sku=(String)r.get("sku");
             var source=List.of(new Source((String)r.get("material_id"),((Number)r.get("line")).intValue(),1,"经营观察"));
-            StockPlanning.resolve(s,shop,sku,day,data);
+            StockPlanning.resolve(s,shop,sku,day,data,now);
             if (data.containsKey("stockRun")) stockRefs.put(sku,StockPlanning.reference(data));
             if (data.containsKey("stockIssue")) {
                 actions.add(new Action("STOCK",sku,sku+" 需核实库存来源",data.get("stockIssue"),

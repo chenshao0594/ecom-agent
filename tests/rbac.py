@@ -153,6 +153,23 @@ def main():
         app.api("GET", "/overview", status=403)
         user_page.evaluate("window.dispatchEvent(new Event('focus'))")
         expect(user_page.get_by_text("当前账号未获得该页面权限", exact=False)).to_be_visible()
+        # A disabled grant remains visible to its administrator and can be removed explicitly.
+        page.get_by_role("link", name="用户管理").click()
+        button(staff_row, "分配角色").click()
+        archived = dialog.get_by_role("checkbox", name="选品专员", exact=False)
+        expect(archived).to_be_checked()
+        expect(dialog).to_contain_text("已停用")
+        save(dialog, "确认")
+        button(staff_row, "分配角色").click()
+        archived.uncheck()
+        save(dialog, "确认")
+        expect(staff_row).not_to_contain_text("选品专员")
+        # An old dialog cannot overwrite a subsequent removal or reassign a disabled role.
+        target = {"userId": grants["user"]["id"], "roleIds": [rid]}
+        for expected, status in [([rid], 409), ([], 400)]:
+            admin.call("POST", SYSTEM + "/permission/assign-user-role", status=status,
+                       json={**target, "expectedRoleIds": expected})
+        assert admin.system("GET", "/permission/list-user-roles", params={"userId": target["userId"]}) == []
         platform_menu(page, admin)
         assert not errors, errors
         user_page.context.close()

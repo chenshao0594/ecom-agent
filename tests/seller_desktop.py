@@ -32,7 +32,7 @@ def wait(user, state):
 
 
 async def authorize_socket(actor, ticket, accepted):
-    uri = BASE.replace("http://", "ws://").replace("https://", "wss://") + "/desktop"
+    uri = BASE.replace("http://", "ws://").replace("https://", "wss://") + ticket["path"]
     headers = {"Cookie": "ECOM_DESKTOP=" + actor.client.cookies["ECOM_DESKTOP"]}
     ws = await websockets.connect(uri, origin=BASE, additional_headers=headers, proxy=None, open_timeout=8)
     await ws.send(json.dumps({k: ticket[k] for k in ("tenant", "id", "run", "ticket")}))
@@ -92,15 +92,26 @@ async def permissions(owner, tenant):
     print("通过会话绑定、只读权限、票据单次使用、强制断开、退出登录、撤权和主动清理")
 
 
-def exercise_ui(user, tenant):
+def exercise_ui(user, tenant, second):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None)
-        page = browser.new_page(viewport={"width": 1440, "height": 1000}, locale="zh-CN")
+        context = browser.new_context(viewport={"width": 1440, "height": 1000}, locale="zh-CN")
+        page = context.new_page()
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(BASE)
         sign_in(page, tenant, PASSWORD)
         expect(page.get_by_role("heading", name="运营工作台", exact=True)).to_be_visible()
+        another = page.context.new_page()
+        another.goto(BASE)
+        sign_in(another, second, PASSWORD)
+        expect(another.get_by_role("heading", name="运营工作台", exact=True)).to_be_visible()
+        paths = {c["path"] for c in page.context.cookies() if c["name"] == "ECOM_DESKTOP"}
+        assert len(paths) == 2 and all(path.startswith("/desktop/") for path in paths)
+        another.get_by_role("button", name="切换企业").click()
+        expect(another.get_by_label("企业简称", exact=True)).to_have_value("")
+        assert len([c for c in page.context.cookies() if c["name"] == "ECOM_DESKTOP"]) == 1
+        another.close()
         page.get_by_role("link", name="平台同步与对账", exact=True).click()
         area = page.get_by_role("region", name="店铺登录")
         def click(name):
@@ -157,5 +168,6 @@ def exercise_ui(user, tenant):
 if __name__ == "__main__":
     platform = User("platform", setting("PLATFORM_PASSWORD") or setting("DEMO_PASSWORD"))
     merchant, name = provision(platform, "desk")
-    exercise_ui(merchant, name)
+    _, second = provision(platform, "desk2")
+    exercise_ui(merchant, name, second)
     asyncio.run(permissions(merchant, name))

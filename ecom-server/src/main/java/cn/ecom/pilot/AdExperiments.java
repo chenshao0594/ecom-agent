@@ -54,7 +54,8 @@ class AdExperiments {
         return s.feature(tenant,user.getName(),shop,false,"diagnosis",()->{
             s.require(tenant,user.getName(),"research");
             s.checkShop(user.getName(),shop);
-            var row=s.one("select inputs,result from ad_experiment where tenant=? and shop_id=? and id=? and "+s.scope(user.getName(),"experiment","actor"),tenant,shop,id);
+            var row=s.one("select product_id,inputs,result from ad_experiment where tenant=? and shop_id=? and id=? and "+s.scope(user.getName(),"experiment","actor"),tenant,shop,id);
+            s.checkProduct(user.getName(),(String)row.remove("product_id"));
             row.put("inputs",s.decode(row.get("inputs"),MAP));
             row.put("result",s.decode(row.get("result"),MAP));
             return row;

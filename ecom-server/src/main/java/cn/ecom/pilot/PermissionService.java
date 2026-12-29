@@ -2,15 +2,16 @@ package cn.ecom.pilot;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.web.context.request.RequestAttributes;
-import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.*;
 import java.util.stream.Collectors;
 import static cn.ecom.pilot.DataScopeEnum.*;
 
 /** Port of mes-ai PermissionServiceImpl, AuthConvert and the resource data permission rule.
- * A resolved grant lives for one request only, never for the lifetime of the bearer token.
+ * A platform read or upload may span several transactions in one request.
+ * Resolve grants again after each external call.
  */
 @Service
 class PermissionService {
@@ -128,11 +129,21 @@ class PermissionService {
         left join membership m on m.tenant=t.workspace_id and m.login=u.username
         where u.status=0 and not u.deleted and (t.workspace_id is null or (m.active and w.available)) and
         """;
+    private static final class Grants implements TransactionSynchronization {
+        final Map<String,Access> values=new HashMap<>();
+    }
+    private static Grants grants() {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) return null;
+        for (var entry:TransactionSynchronizationManager.getSynchronizations()) if (entry instanceof Grants cache) return cache;
+        var cache=new Grants();
+        TransactionSynchronizationManager.registerSynchronization(cache);
+        return cache;
+    }
     Access access(LoginUser user) { return access(user.workspace(),user.username()); }
     Access access(String workspace,String login) {
-        var request=RequestContextHolder.getRequestAttributes();
-        String key=PermissionService.class.getName()+"/"+(workspace==null?"":workspace)+"/"+login;
-        if (request!=null && request.getAttribute(key,RequestAttributes.SCOPE_REQUEST) instanceof Access cached) return cached;
+        var cache=grants();
+        String key=(workspace==null?"":workspace)+"/"+login;
+        if (cache!=null && cache.values.containsKey(key)) return cache.values.get(key);
         var rows=db.query(SUBJECT+(workspace==null?" t.workspace_id is null and t.id=?":" t.workspace_id=?")+" and u.username=?",
             (r,i)->new Identity(r.getLong("id"),r.getLong("tenant_id"),r.getString("workspace_id"),r.getString("username"),
                 Objects.toString(r.getString("nickname"),login),r.getObject("dept_id",Long.class),r.getInt("scope_type"),
@@ -140,7 +151,7 @@ class PermissionService {
             workspace==null?TenantService.PLATFORM:workspace,login);
         if (rows.isEmpty()) return null;
         Access result=resolve(rows.getFirst());
-        if (request!=null) request.setAttribute(key,result,RequestAttributes.SCOPE_REQUEST);
+        if (cache!=null) cache.values.put(key,result);
         return result;
     }
     boolean has(String workspace,String login,String permission) {

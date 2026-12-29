@@ -37,6 +37,17 @@ class ResearchBudgetTest {
         s.db.update("insert into attempt values(?,?,?)",tenant,task,run);
         return budget.reserve(tenant,task,run,false);
     }
+    @Test void lastMonthReservationCannotAuthorizeANewMonthCall() {
+        String run=Store.id();
+        assertThat(reserve(run)).isNull();
+        s.db.update("update research_run set month_key='2000-01' where tenant=? and run_id=?",tenant,run);
+        assertThatThrownBy(()->budget.authorize(tenant,task,run)).hasMessageContaining("账期");
+        assertThat(s.one("select meter_state from research_run where tenant=? and run_id=?",tenant,run))
+                .containsEntry("meter_state","RESERVED");
+        budget.end(tenant,task,"RETRY",null);
+        assertThat(s.db.queryForObject("select cost from research_run where tenant=?",BigDecimal.class,tenant)).isZero();
+        assertThat(reserve(Store.id())).isNull();
+    }
     @Test void unknownKeepsReserveAndLateUsageChargesOriginalPriceOnlyOnce() {
         String run=Store.id();
         assertThat(reserve(run)).isNull();

@@ -103,7 +103,7 @@ class Research {
             limit=strategy.capital();
             budget=strategy.currency();
         }
-        var today=LocalDate.now(ZoneOffset.UTC);
+        var today=s.shopToday(shop);
         var quotes=materials.rows(quote,"QUOTE",shop);
         var evidenceRows=materials.rows(evidence,"EVIDENCE",shop);
         var groups=new LinkedHashMap<List<String>,List<Citation>>();

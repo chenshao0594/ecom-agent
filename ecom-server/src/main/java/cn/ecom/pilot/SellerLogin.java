@@ -42,16 +42,25 @@ class SellerLogin {
     Map<String,Object> status(String shop,String actor,String session) {
         var modes=new ArrayList<String>();
         if (api.modes(s.tenant(),shop).contains("DEMO")) modes.add("DEMO");
-        if (oauth.configured(s.tenant(),shop)) modes.add("LIVE");
+        List<Map<String,Object>> grants=List.of();
+        if (oauth.configured(s.tenant(),shop)) {
+            String market=(String)s.one("select market from shop where tenant=? and id=?",s.tenant(),shop).get("market");
+            try {
+                var live=oauth.live(s.tenant(),shop,market);
+                modes.add("LIVE");
+                grants=s.db.queryForList("""
+                    select remote_id,expires_at from seller_grant where tenant=? and shop_id=? and encrypted_token is not null
+                    and remote_id=? and config_hash=? and expires_at>?""",s.tenant(),shop,live.remote(),live.fingerprint(),after(30));
+            } catch (org.springframework.web.server.ResponseStatusException invalid) {
+                // A stale grant cannot establish a working connection for a new shop profile.
+            }
+        }
         var rows=s.db.queryForList("""
             select id,actor,source_mode,market,login_zone,login_locale,remote_id,state,message,created_at,deadline,finished_at,connection_id,
             timestampdiff(second,created_at,coalesce(finished_at,current_timestamp(6))) as elapsed,
             case when session_hash=? and actor=? then 1 else 0 end as owned
             from seller_login where tenant=? and shop_id=? order by seq desc limit 5
             """,session,actor,s.tenant(),shop);
-        var grants=s.db.queryForList("""
-            select remote_id,expires_at from seller_grant where tenant=? and shop_id=? and encrypted_token is not null
-            and expires_at>?""",s.tenant(),shop,after(30));
         return Map.of("modes",modes,"jobs",rows,"grants",grants);
     }
     Map<String,String> start(String shop,String actor,String session,String mode,String key) {
@@ -86,7 +95,7 @@ class SellerLogin {
         return Boolean.TRUE.equals(job.get("active")) && Boolean.TRUE.equals(job.get("enabled"))
                 && job.get("market").equals(job.get("current_market"))
                 && job.get("time_zone").equals(job.get("login_zone"))
-                && ((Timestamp)job.get("deadline")).after(after(0)) && ((Timestamp)job.get("heartbeat")).after(after(0))
+                && ((Timestamp)job.get("deadline")).after(after(0)) && ("QUEUED".equals(job.get("state")) || ((Timestamp)job.get("heartbeat")).after(after(0)))
                 && s.sessionAlive(s.tenant(),(String)job.get("actor"),(String)job.get("session_hash"))
                 && s.hasShop((String)job.get("actor"),(String)job.get("shop_id"))
                 && mayLogin((String)job.get("actor")) && s.entitled(s.tenant(),"diagnosis") && s.entitled(s.tenant(),"browser");

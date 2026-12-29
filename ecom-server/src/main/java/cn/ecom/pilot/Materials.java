@@ -55,7 +55,7 @@ class Materials {
         if ((!excel && !filename.toLowerCase(Locale.ROOT).endsWith(".csv")) || filename.length()>180 || raw.length==0 || raw.length>1048576)
             throw bad("请上传不超过 1 MB 的 CSV 或 XLSX 文件");
         try {
-            String csv=excel?WorkbookInput.csv(raw):StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
+            String csv=excel?WorkbookInput.csv(raw,rowLimit(kind)):StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
             String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw));
             List<Map<String,String>> rows=parse(kind,csv,store.get("market").toString());
             String id=Store.id();
@@ -80,6 +80,9 @@ class Materials {
         catch (IOException e) { throw bad("无法读取资料文件"); }
         catch (NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
     }
+    private static int rowLimit(String kind) {
+        return "PAYOUT_BOOK".equals(kind) || "BANK_BOOK".equals(kind)?1000:500;
+    }
     static List<Map<String,String>> parse(String kind, String csv, String market) throws IOException {
         var result=new ArrayList<Map<String,String>>();
         var identities=new HashSet<List<String>>();
@@ -88,7 +91,7 @@ class Materials {
                 .parse(new StringReader(csv.startsWith("\uFEFF") ? csv.substring(1) : csv))) {
             if (!p.getHeaderNames().containsAll(HEADERS.get(kind))) throw bad("缺少必需列，格式请参照该类型的 CSV 样例");
             for (CSVRecord rec:p) {
-                if (result.size()>=500 || !rec.isConsistent()) throw bad("最多支持 500 条记录，各行列数须与表头一致");
+                if (result.size()>=rowLimit(kind) || !rec.isConsistent()) throw bad("最多支持 "+rowLimit(kind)+" 条记录，各行列数须与表头一致");
                 var row=rec.toMap();
                 try {
                     if (row.size()>35 || row.values().stream().anyMatch(v -> v.length()>1200)) throw new IllegalArgumentException();

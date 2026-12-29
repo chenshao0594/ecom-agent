@@ -13,11 +13,14 @@ import static cn.ecom.pilot.Store.bad;
 /** Normalize workbook cells into the same validated rows as CSV, preserving the uploaded original. */
 final class WorkbookInput {
     static String csv(byte[] bytes) throws IOException {
+        return csv(bytes,500);
+    }
+    static String csv(byte[] bytes,int maxRows) throws IOException {
         checkArchive(bytes);
         try (var book=new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
             if (book.getNumberOfSheets()!=1) throw bad("请将需要导入的数据保存在单个工作表中");
             var sheet=book.getSheetAt(0);
-            if (sheet.getLastRowNum()>500 || sheet.getRow(0)==null) throw bad("工作表需要表头，且最多包含 500 行数据");
+            if (sheet.getLastRowNum()>maxRows || sheet.getRow(0)==null) throw bad("工作表需要表头，且最多包含 "+maxRows+" 行数据");
             int width=sheet.getRow(0).getLastCellNum();
             if (width<1 || width>35) throw bad("工作表列数无效");
             var text=new StringWriter();

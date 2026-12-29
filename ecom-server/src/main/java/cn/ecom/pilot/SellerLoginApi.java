@@ -46,7 +46,11 @@ class SellerLoginApi {
                   Principal user,@AuthenticationPrincipal LoginUser session) {
         return scoped(tenant,shop,user,!command.equals("ticket"),()->{
             if (command.equals("ticket")) s.lockWorkspace(tenant);
-            return login.action(shop,user.getName(),session.sessionHash(),id,command);
+            var result=login.action(shop,user.getName(),session.sessionHash(),id,command);
+            if (!command.equals("ticket")) return result;
+            var ticket=new java.util.LinkedHashMap<String,Object>(result);
+            ticket.put("path",session.desktopPath());
+            return ticket;
         });
     }
     @PostMapping(INTERNAL+"/claim")

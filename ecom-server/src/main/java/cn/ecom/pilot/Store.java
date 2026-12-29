@@ -42,6 +42,10 @@ class Store {
             finally { if (previous==null) workspace.remove(); else workspace.set(previous); }
         });
     }
+    java.time.LocalDate shopToday(String shop) {
+        var zone=(String)one("select time_zone from shop where tenant=? and id=?",tenant(),shop).get("time_zone");
+        return java.time.LocalDate.now(java.time.ZoneId.of(zone));
+    }
     String tenant() {
         String tenant=workspace.get();
         if (tenant==null || tenant.isBlank()) throw new IllegalStateException("缺少企业上下文");

@@ -91,9 +91,10 @@ class Iam {
     }
     void assign(long user,Set<Long> roles) {
         checkTarget(user);
+        var existing=userRoles(user);
         for (long id:roles) {
             checkAssignable(id);
-            if (((Number)role(id).get("status")).intValue()!=0) throw bad("角色已停用");
+            if (!existing.contains(id) && ((Number)role(id).get("status")).intValue()!=0) throw bad("角色已停用");
         }
         s.db.update("delete from system_user_role where tenant_id=? and user_id=?",tenant(),user);
         for (long id:roles)

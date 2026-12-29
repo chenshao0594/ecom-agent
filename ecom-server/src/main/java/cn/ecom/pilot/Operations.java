@@ -104,8 +104,7 @@ class Operations {
         if (!input.sourceTask().equals(p.get("task_id"))) throw conflict("商品依据已更新，请刷新后重新预览");
         checkVersion(p,input.expectedVersion());
         Basis basis=s.decode(p.get("candidate"),new TypeReference<>(){});
-        var shop=s.one("select time_zone from shop where tenant=? and id=?",s.tenant(),p.get("shop_id"));
-        var date=LocalDate.now(ZoneId.of((String)shop.get("time_zone")));
+        var date=s.shopToday((String)p.get("shop_id"));
         var pricing=s.json.valueToTree(p.get("pricing")==null?Map.of():s.decode(p.get("pricing"),OBJECT));
         if (!input.sourceTask().equals(pricing.path("inputs").path("sourceTask").asText())) pricing=s.json.createObjectNode();
         var trials=s.entitled(s.tenant(),"diagnosis")?s.db.queryForList("""
@@ -127,7 +126,7 @@ class Operations {
         Basis basis=s.decode(product.get("candidate"),new TypeReference<>(){});
         var quote=new LinkedHashMap<>(basis.candidate.quote());
         quote.put("price",input.price.toPlainString()); quote.put("ad",input.ad.toPlainString()); quote.put("target",input.target.toPlainString());
-        var day=LocalDate.now(ZoneOffset.UTC);
+        var day=s.shopToday((String)product.get("shop_id"));
         if (LocalDate.parse(quote.get("valid_until")).isBefore(day)) throw conflict("基准报价已过期，请用新报价重新评估");
         var proposal=Map.of("inputs",input,"forecast",Research.forecast(quote,day),
                 "investment",Research.investment(quote,day,input.quantity,input.adReserve,input.capitalLimit,quote.get("currency")),"quoteBatch",basis.quoteBatch,"asOf",Instant.now().toString());
@@ -152,7 +151,7 @@ class Operations {
                     review.startOn.plusDays(365).isBefore(review.dueOn)) throw bad("试卖需填写有效观察期、广告预算及每件目标利润");
             if (!s.db.queryForList("select id from review where tenant=? and product_id=? and start_on<=? and due_on>=?",
                     tenant,id,review.dueOn,review.startOn).isEmpty()) throw conflict("该商品在所选期间已有试卖计划");
-        } else if (review.adBudget!=null || review.targetProfit!=null || review.dueOn.isBefore(LocalDate.now(ZoneOffset.UTC))) {
+        } else if (review.adBudget!=null || review.targetProfit!=null || review.dueOn.isBefore(s.shopToday((String)p.get("shop_id")))) {
             throw bad("请核对复查日期及试卖起始日期");
         }
         s.db.update("""
@@ -220,7 +219,7 @@ class Operations {
                 LocalDate today=LocalDate.now(ZoneId.of((String)r.get("time_zone")));
                 LocalDate from=trial?day(r,"start_on"):end.minusDays(13);
                 if (trial && from.isAfter(today)) continue;
-                if (!trial && end.isAfter(LocalDate.now(ZoneOffset.UTC))) continue;
+                if (!trial && end.isAfter(today)) continue;
                 boolean monitoring=trial && !end.isBefore(today);
                 if (monitoring && java.sql.Date.valueOf(today).equals(r.get("checked_on")) && s.db.queryForList(
                         "select 1 from order_revision where tenant=? and shop_id=? and imported_at>? limit 1",

@@ -280,14 +280,17 @@ class PeriodReviews {
               row_number() over(partition by c.id order by r.seq desc) rn
               from platform_connection c join platform_sync r on r.tenant=c.tenant and r.connection_id=c.id
               where c.tenant=? and c.shop_id=? and c.enabled and r.state='SUCCEEDED' and r.finished_at>=?
-              and r.finished_at<? and r.finished_at<=?) ranked where rn=1 order by connection_id
-            """,s.tenant(),shop,start,end,Timestamp.from(asOf));
+              and r.finished_at<? and r.finished_at<=?
+              and not exists(select 1 from platform_stock w where w.tenant=r.tenant and w.run_id=r.id
+                             and (w.observed_at<? or w.observed_at>=?))
+            ) ranked where rn=1 order by connection_id
+            """,s.tenant(),shop,start,end,Timestamp.from(asOf),start,end);
         for (var batch:batches) {
             var rows=s.db.queryForList("""
                 select seller_sku,sku_id,warehouse_id,available_qty,committed_qty,observed_at,request_id
-                from platform_stock where tenant=? and run_id=? and observed_at>=? and observed_at<?
+                from platform_stock where tenant=? and run_id=?
                 order by warehouse_id,sku_id
-                """,s.tenant(),batch.get("id"),start,end);
+                """,s.tenant(),batch.get("id"));
             batch.put("balances",rows);
         }
         var manual=new ArrayList<Map<String,Object>>();

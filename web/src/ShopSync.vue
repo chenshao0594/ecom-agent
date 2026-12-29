@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { api, time, type Material, type Shop, type Workspace } from './api'
+import { api, shopDay, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
 import ShopSignals from './ShopSignals.vue'
 import ShopAnalytics from './ShopAnalytics.vue'
@@ -64,13 +64,7 @@ const p = defineProps<{
 }>()
 const emit = defineEmits<{ materials: [] }>()
 const url = p.base + '/shops/' + p.shop.id + '/tiktok'
-const regionDay = (days: number) =>
-  new Intl.DateTimeFormat('en-CA', {
-    timeZone: p.shop.time_zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date(Date.now() - days * 86400000))
+const regionDay = (days: number) => shopDay(p.shop.time_zone, -days)
 const states: Record<string, string> = {
   QUEUED: '排队中',
   RUNNING: '同步中',
@@ -349,6 +343,7 @@ onUnmounted(() => {
       </div>
       <button v-if="writable" @click="unfollow">停止自动复核</button>
     </div>
+    <p v-else-if="connection?.check_error" class="alert">{{ connection.check_error }}</p>
     <form
       v-if="showConfig && can('ecom:sync:connect') && shop.enabled && modes.length"
       class="fields"

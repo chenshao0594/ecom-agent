@@ -56,6 +56,9 @@ const titles: Record<Mode, string> = {
   delete: '删除' + label,
   status: '变更状态',
 }
+const opening = ref(false)
+const saving = ref(false)
+const roleOptions = ref<(Pick<RecordRow, 'id' | 'name' | 'code' | 'status'> & { assigned: number })[]>([])
 const choices = ref<(number | string)[]>([]),
   password = ref(''),
   file = ref<File>()
@@ -97,24 +100,34 @@ async function load() {
   }
 }
 async function open(action: Mode, row?: RecordRow) {
-  if (busy.value) return
+  if (busy.value || opening.value || saving.value || mode.value) return
+  opening.value = true
   modalError.value = error.value = message.value = ''
-  choices.value = []
-  password.value = ''
-  file.value = undefined
-  current.value = row
   try {
-    if (action === 'roles')
-      choices.value = await system<number[]>('/permission/list-user-roles?userId=' + row!.id)
-    if (action === 'shops')
-      choices.value = await api<string[]>(p.base + '/members/' + row!.username + '/shops')
+    let selected: (number | string)[] = []
+    if (action === 'roles') {
+      const options = await system<typeof roleOptions.value>(
+        '/permission/list-user-roles?includeOptions=true&userId=' + row!.id,
+      )
+      roleOptions.value = options
+      selected = options.filter((role) => role.assigned).map((role) => role.id)
+    }
+    if (action === 'shops') selected = await api<string[]>(p.base + '/members/' + row!.username + '/shops')
+    if (!dialog.value?.isConnected) return
+    current.value = row
+    choices.value = selected
+    password.value = ''
+    file.value = undefined
     mode.value = action
-    dialog.value?.showModal()
+    dialog.value.showModal()
   } catch (e) {
     error.value = (e as Error).message
+  } finally {
+    opening.value = false
   }
 }
 function close() {
+  if (saving.value) return
   dialog.value?.close()
   mode.value = undefined
   password.value = ''
@@ -122,37 +135,45 @@ function close() {
 }
 function saved(note = '已保存') {
   if (mode.value === 'delete' && rows.value.length === 1 && pageNo.value > 1) pageNo.value--
+  saving.value = false
   close()
   message.value = note
   void load()
   refreshAccess()
 }
 async function save() {
-  busy.value = true
+  if (saving.value) return
+  saving.value = true
+  const action = mode.value
+  const selected = [...choices.value]
   modalError.value = ''
   try {
     const row = current.value
-    if (mode.value === 'import') {
+    if (action === 'import') {
       if (!file.value) throw new Error('请选择工作簿')
       const count = await importSheet(file.value)
       saved('已导入 ' + count + ' 个用户，请分配角色与店铺范围')
       return
     }
     if (!row) return
-    if (mode.value === 'roles')
-      await system('/permission/assign-user-role', 'POST', { userId: row.id, roleIds: choices.value })
-    if (mode.value === 'shops')
-      await api(p.base + '/members/' + row.username + '/shops', 'PUT', { shops: choices.value })
-    if (mode.value === 'password')
+    if (action === 'roles')
+      await system('/permission/assign-user-role', 'POST', {
+        userId: row.id,
+        roleIds: selected,
+        expectedRoleIds: roleOptions.value.filter((role) => role.assigned).map((role) => role.id),
+      })
+    if (action === 'shops')
+      await api(p.base + '/members/' + row.username + '/shops', 'PUT', { shops: selected })
+    if (action === 'password')
       await system('/user/update-password', 'PUT', { id: row.id, password: password.value })
-    if (mode.value === 'status')
+    if (action === 'status')
       await system('/user/update-status', 'PUT', { id: row.id, status: row.status === 0 ? 1 : 0 })
-    if (mode.value === 'delete') await system('/' + kind + '/delete?id=' + row.id, 'DELETE')
+    if (action === 'delete') await system('/' + kind + '/delete?id=' + row.id, 'DELETE')
     saved()
   } catch (e) {
     modalError.value = (e as Error).message
   } finally {
-    busy.value = false
+    saving.value = false
   }
 }
 async function download(template = false) {
@@ -341,7 +362,7 @@ onMounted(load)
           <h2 id="panel-title">
             {{ titles[mode] }}{{ current ? ' · ' + (current.name || current.username) : '' }}
           </h2>
-          <button class="icon" aria-label="关闭" @click="close"><X :size="19" /></button>
+          <button class="icon" aria-label="关闭" :disabled="saving" @click="close"><X :size="19" /></button>
         </header>
         <EntityForm
           v-if="mode === 'create' || mode === 'edit'"
@@ -366,10 +387,10 @@ onMounted(load)
           <p class="alert" v-if="modalError" role="alert">{{ modalError }}</p>
           <template v-if="mode === 'roles'">
             <p>多个角色的授权合并生效。取消所有角色后，该用户将失去所有菜单与按钮权限。</p>
-            <label v-for="r in roles" :key="r.id" class="choice">
+            <label v-for="r in roleOptions" :key="r.id" class="choice">
               <input type="checkbox" :value="r.id" v-model="choices" />
               {{ r.name }}
-              <small>{{ r.code }}</small>
+              <small>{{ r.code }}{{ r.status === 1 ? ' · 已停用，取消后不可重新分配' : '' }}</small>
             </label>
           </template>
           <template v-if="mode === 'shops'">
@@ -410,8 +431,8 @@ onMounted(load)
             {{ current?.status ? '确定重新启用账号？' : '停用后将立即退出该用户所有终端，确定继续？' }}
           </p>
           <div class="actions">
-            <button type="button" @click="close">取消</button>
-            <button :disabled="busy" class="primary">确认</button>
+            <button type="button" :disabled="saving" @click="close">取消</button>
+            <button :disabled="busy || saving" class="primary">确认</button>
           </div>
         </form>
       </template>

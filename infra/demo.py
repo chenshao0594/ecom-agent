@@ -165,6 +165,31 @@ def period_samples(merchant):
                     f"{closing},TR-REVIEW,US,90,10,12\n")
 
 
+def demo_batch(merchant, path, payload, kind, key, label, *, start=None):
+    """Reuse a completed demo request, following prior failures without replaying successful work."""
+    deadline = time.monotonic() + 75
+    token = f"{kind}-v1/{key}"
+    while time.monotonic() < deadline:
+        request = {**payload, "requestId": str(uuid5(NAMESPACE_URL, token))}
+        batch_id = merchant.api(path, "POST", request)["id"]
+        endpoint = f"{path}/{batch_id}"
+        result = merchant.api(endpoint)
+        row = result.get("batch", result)
+        if row["state"] not in {"FAILED", "STOPPED"}:
+            if row["state"] != "SUCCEEDED":
+                result = wait_for(lambda: merchant.api(endpoint),
+                                  lambda r: r.get("batch", r)["state"] in {"SUCCEEDED", "FAILED", "STOPPED"}, label)
+                row = result.get("batch", result)
+                if row["state"] != "SUCCEEDED":
+                    raise RuntimeError(f"{label}失败，{row['message']}")
+            if start is None or row["since_sec"] <= start:
+                return batch_id, result
+        # A failed request or a pre-upgrade window that missed yesterday needs a new key.
+        token = f"{kind}-retry/{batch_id}"
+        time.sleep(0.1)
+    raise RuntimeError(f"{label}重试超时，请检查演示批次记录")
+
+
 def platform_demo(merchant):
     endpoint = "/shops/us/tiktok"
     day = datetime.now(ZoneInfo("America/Los_Angeles")).date() - timedelta(days=1)
@@ -177,16 +202,9 @@ def platform_demo(merchant):
         print(f"{merchant.tenant} · 演示连接已由管理员停用")
         return
     path = endpoint + "/" + connection["id"]
-    request_id = str(uuid5(NAMESPACE_URL, f"tiktok-sync-v1/{merchant.tenant}/{day}"))
-    # The receiver creates yesterday's synthetic orders at rollover, with their business-day timestamps.
-    window = str(day) if str(day) >= connection["start_date"] else None
-    run = merchant.api(path + "/runs", "POST", {"requestId": request_id, "from": window})["id"]
-    def read():
-        row = merchant.api(path + "/runs/" + run)
-        if row["state"] in {"FAILED","STOPPED"}:
-            raise RuntimeError(row["message"])
-        return row
-    completed = wait_for(read, lambda r: r["state"] == "SUCCEEDED", "TikTok 订单及库存同步")
+    start = int(datetime.combine(day, datetime.min.time(), ZoneInfo("America/Los_Angeles")).timestamp())
+    run, completed = demo_batch(merchant, path + "/runs", {"from": str(day)}, "tiktok-sync",
+                                f"{merchant.tenant}/{day}", "TikTok 订单及库存同步", start=start)
     refs = {}
     for kind, key, file in [("ORDER_BOOK","orderBook","tiktok-order-book.csv"), ("STOCK_BOOK","stockBook","tiktok-stock-book.csv")]:
         template = (ROOT / "examples" / file).read_text()
@@ -209,16 +227,7 @@ def platform_demo(merchant):
     data = template.replace("STORE_ID", connection["remote_id"]).replace("2026-01-01", str(day)).replace("20260101", day.strftime("%Y%m%d"))
     book = merchant.upload("SETTLEMENT_BOOK", f"demo-{day}-settlement.csv", data)
     finance = path + "/runs/" + run + "/settlements"
-    batch = merchant.api(finance, "POST", {"day": str(day), "bookId": book,
-                        "requestId": str(uuid5(NAMESPACE_URL, "settlement-v1/" + run))})["id"]
-
-    def settlement():
-        data = merchant.api(finance + "/" + batch)
-        if data["batch"]["state"] in {"FAILED", "STOPPED"}:
-            raise RuntimeError(data["batch"]["message"])
-        return data
-
-    result = wait_for(settlement, lambda row: row["batch"]["state"] == "SUCCEEDED", "卖家结算核对")
+    _, result = demo_batch(merchant, finance, {"day": str(day), "bookId": book}, "settlement", run, "卖家结算核对")
     for total in result["totals"]:
         print(f"{merchant.tenant} · 已结算 {total['settled']} 单 · 净额 {total['net']} {total['currency']} · 成本齐全 {total['costed']} 单")
     payout = {}

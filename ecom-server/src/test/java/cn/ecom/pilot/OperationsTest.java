@@ -154,6 +154,61 @@ class OperationsTest {
         s.scoped(tenant,()->{ tasks.finish(tenant,job.task(),job.run(),new Tasks.Result("规则",List.of(new Tasks.Pick(2,"确定规格")))); return null; });
         return (String)s.scoped(tenant,()->ops.products(tenant)).getFirst().get("id");
     }
+    private String restrictedOperator(String tenant) {
+        String name=Store.id();
+        var identity=TestIdentity.create(s,tenant,name,"OPERATOR");
+        TestIdentity.authenticate(identity);
+        s.db.update("insert into membership(tenant,login,role) values (?,?,'OPERATOR')",tenant,name);
+        s.db.update("insert into member_shop values(?,?,'us')",tenant,name);
+        narrow(tenant,"product");
+        return name;
+    }
+    private void narrow(String tenant,String resource) {
+        assertThat(s.db.update("""
+            update system_role_doc_permission set data_scope=5 where resource_code=? and role_id in
+            (select id from system_role where tenant_id=? and code='operator')
+            """,resource,new TenantService(s).idFor(tenant))).isOne();
+    }
+    private String repeat(String tenant,String actor) {
+        var original=s.one("select quote_id,evidence_id from task where tenant=? and owner_login=?",tenant,tenant);
+        var req=new Tasks.Request(UUID.randomUUID(),"复选","us",1,(String)original.get("quote_id"),
+                (String)original.get("evidence_id"),false,false);
+        return (String)s.scoped(tenant,()->tasks.create(tenant,actor,req)).get("id");
+    }
+    @Test void ownScopeCannotTakeOverExistingProductsOrReadRelatedExperiments() {
+        String t=company(),p=product(t),actor=restrictedOperator(t),experiment=Store.id();
+        var original=s.one("select task_id from product where tenant=? and id=?",t,p).get("task_id");
+        s.db.update("""
+            insert into ad_experiment (tenant,shop_id,id,product_id,campaign_id,request_key,source_task,stage_revision,actor,inputs,result)
+            values (?,'us',?,?,'9001',?,?,1,?,'{}','{}')
+            """,t,experiment,p,Store.id(),original,t);
+        String task=repeat(t,actor);
+        var job=tasks.claim(t);
+        s.scoped(t,()->{
+            tasks.finish(t,job.task(),job.run(),new Tasks.Result("规则",List.of(new Tasks.Pick(2,"确定规格"))));
+            assertThat(ops.products(actor)).isEmpty();
+            var report=s.json.valueToTree(tasks.snapshot(task)).at("/report/items/0");
+            assertThat(report.at("/candidate/sku").asText()).isEqualTo("A");
+            assertThat(report.has("productId")).isFalse();
+            return null;
+        });
+        assertThat(s.one("select task_id from product where tenant=? and id=?",t,p).get("task_id")).isEqualTo(original);
+        assertThatThrownBy(()->ads.detail(t,"us",experiment,()->actor))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class).hasMessageContaining("404");
+    }
+    @Test void narrowingMaterialScopeStopsPendingTasksUntilInputsAreVisible() {
+        String t=company();
+        product(t);
+        String actor=restrictedOperator(t),task=repeat(t,actor);
+        narrow(t,"material");
+        assertThat(tasks.claim(t)).isNull();
+        var held=s.scoped(t,()->tasks.action(t,task,"resume",actor,null));
+        assertThat(held).containsEntry("status","PAUSED");
+        assertThat(held.get("message").toString()).contains("资料");
+        s.db.update("update material set created_by=? where tenant=?",actor,t);
+        assertThat(s.scoped(t,()->tasks.action(t,task,"resume",actor,null))).containsEntry("status","QUEUED");
+        assertThat(tasks.claim(t).task()).isEqualTo(task);
+    }
     static final String HEADER="order_id,sku,market,currency,order_date,revision_at,net_sales,product_cost,logistics,fees,ads,after_sale,quantity\n";
 
     @Test void snapshotsKeepOriginalPredictionAndKnownOrdersAcrossLateRefundsAndTenants() {

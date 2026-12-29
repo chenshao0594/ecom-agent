@@ -18,7 +18,7 @@ class PermissionController {
     private final Store s;
     PermissionController(Iam iam) { this.iam=iam; this.s=iam.s; }
     record RoleMenu(long roleId,@NotNull Set<@Positive @NotNull Long> menuIds) {}
-    record UserRole(long userId,@NotNull Set<@Positive @NotNull Long> roleIds) {}
+    record UserRole(long userId,@NotNull Set<@Positive @NotNull Long> roleIds,Set<@Positive @NotNull Long> expectedRoleIds) {}
     record SaveScopes(long roleId,@NotNull List<@NotNull DocScope> scopes) {}
 
     @GetMapping("/list-role-menus")
@@ -42,14 +42,22 @@ class PermissionController {
     }
     @GetMapping("/list-user-roles")
     @PreAuthorize("@ss.hasPermission('system:permission:assign-user-role')")
-    AuthResult userRoles(@RequestParam long userId) {
+    AuthResult userRoles(@RequestParam long userId,@RequestParam(defaultValue="false") boolean includeOptions) {
         s.one("select id from system_users where tenant_id=? and id=? and not deleted",iam.tenant(),userId);
+        if (includeOptions) return success(s.db.queryForList("""
+            select r.id,r.name,r.code,r.status,case when u.user_id is null then 0 else 1 end assigned
+            from system_role r left join system_user_role u
+              on u.tenant_id=r.tenant_id and u.role_id=r.id and u.user_id=?
+            where r.tenant_id=? and (r.status=0 or u.user_id is not null)
+            order by r.sort,r.id""",userId,iam.tenant()));
         return success(iam.userRoles(userId));
     }
     @PostMapping("/assign-user-role")
     @PreAuthorize("@ss.hasPermission('system:permission:assign-user-role')")
     AuthResult userRoles(@Valid @RequestBody UserRole req) {
         return iam.change("users/"+req.userId,"分配角色 "+req.roleIds,()->{
+            if (req.expectedRoleIds!=null && !req.expectedRoleIds.equals(iam.userRoles(req.userId)))
+                throw Store.conflict("用户角色已被其他管理员修改，请关闭窗口重新加载");
             iam.assign(req.userId,req.roleIds);
             return true;
         });

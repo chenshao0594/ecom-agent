@@ -1,6 +1,7 @@
 package cn.ecom.pilot;
 
 import org.slf4j.*;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import java.sql.Timestamp;
@@ -70,7 +71,7 @@ class PlatformSync {
         s.db.update("""
             update finance_job set state='STOPPED',lease_id=null,slot_key=null,next_at=null,message='连接已停用'
             where tenant=? and connection_id=? and slot_key is not null""",s.tenant(),id);
-        s.db.update("update platform_connection set ads_owner=null,ads_generation=null,ads_next=null,ads_advertiser=null,ads_error=null where tenant=? and id=?",s.tenant(),id);
+        s.db.update("update platform_connection set follow_report=null,checked_run=null,check_error=null,ads_owner=null,ads_generation=null,ads_next=null,ads_advertiser=null,ads_error=null where tenant=? and id=?",s.tenant(),id);
         var source=s.one("select shop_id,remote_id,source_mode from platform_connection where tenant=? and id=?",s.tenant(),id);
         s.db.update("""
             update seller_login set state='STOPPED',message='只读连接已停用',active=null,finished_at=current_timestamp(6)
@@ -175,6 +176,25 @@ class PlatformSync {
         var r=rows.getFirst(); String shop=(String)r.get("shop_id"),conn=(String)r.get("connection_id"),actor=(String)r.get("actor");
         var c=connection(shop,conn);
         if (!allowed(c,actor)) { end(run,"STOPPED","店铺、成员或套餐授权已失效"); return null; }
+        // Pre-upgrade cursors did not record a total. Re-read the original window in a
+        // fresh batch so staged rows are never mixed with the new counted pages.
+        String token=(String)r.get("page_token");
+        if (token!=null && token.startsWith("{")) {
+            try {
+                if (!s.json.readTree(token).has("seen")) {
+                    String replacement=id();
+                    end(run,"STOPPED","旧版游标无分页计数，按原时间范围重新同步 "+replacement);
+                    s.db.update("""
+                        insert into platform_sync(tenant,id,connection_id,request_key,actor,state,phase,since_sec,until_sec)
+                        values(?,?,?,?,?,'QUEUED','ORDERS',?,?)""",s.tenant(),replacement,conn,"upgrade-"+run,actor,
+                        r.get("since_sec"),r.get("until_sec"));
+                    return null;
+                }
+            } catch (java.io.IOException e) {
+                end(run,"FAILED","本地分页记录无法解析，请重新同步");
+                return null;
+            }
+        }
         String lease=id();
         s.db.update("update platform_sync set state='RUNNING',lease_id=?,lease_until=timestampadd(second,90,current_timestamp(6)) where tenant=? and id=?",lease,s.tenant(),run);
         return new Job(s.tenant(),shop,conn,run,lease,actor,(String)c.get("remote_id"),(String)c.get("source_mode"),(String)c.get("market"),
@@ -192,11 +212,18 @@ class PlatformSync {
         s.db.update("update platform_sync set state=?,finished_at=current_timestamp(6),lease_id=null,lease_until=null,message=? where tenant=? and id=?",state,message,s.tenant(),run);
     }
     private void apply(Job j,TikTokShop.Page page) {
-        String cursorHash=TikTokShop.digest(Objects.toString(j.cursor,""));
+        String cursorHash=TikTokShop.cursorKey(s.json,j.cursor);
         s.db.update("insert into platform_page(tenant,run_id,phase,cursor_key,request_ids) values(?,?,?,?,?)",j.tenant,j.run,j.phase,cursorHash,page.requests());
         if (page.next()!=null && !s.db.queryForList("select 1 from platform_page where tenant=? and run_id=? and phase=? and cursor_key=?",
-                j.tenant,j.run,j.phase,TikTokShop.digest(page.next())).isEmpty()) throw new TikTokShop.Failure("平台重复返回同一分页游标",false,0);
-        for (var o:page.orders()) saveOrder(j,o,page.requests());
+                j.tenant,j.run,j.phase,TikTokShop.cursorKey(s.json,page.next())).isEmpty()) throw new TikTokShop.Failure("平台重复返回同一分页游标",false,0);
+        // A repeated product can mask an omitted one even when total_count matches.
+        if (!page.productIds().isEmpty()) try {
+            s.db.batchUpdate("insert into platform_sync_product(tenant,run_id,product_id) values(?,?,?)",
+                    page.productIds().stream().map(id->new Object[]{j.tenant,j.run,id}).toList());
+        } catch (DuplicateKeyException e) {
+            throw new TikTokShop.Failure("商品编号跨页重复，请重新同步",false,0);
+        }
+        for (var o:page.orders()) saveOrder(j,o,page.requests(),page.windowFrom());
         for (var w:page.stocks()) {
             var old=s.db.queryForList("select product_id,seller_sku,available_qty,committed_qty from platform_stock where tenant=? and run_id=? and sku_id=? and warehouse_id=?",
                     j.tenant,j.run,w.sku(),w.warehouse());
@@ -221,22 +248,16 @@ class PlatformSync {
         m.put("product_id",row.product()); m.put("seller_sku",row.sellerSku()); m.put("available_qty",row.available()); m.put("committed_qty",row.committed());
         return m;
     }
-    private void saveOrder(Job j,TikTokShop.Order o,String request) {
-        var old=s.db.queryForList("select updated_sec,state,currency,total_amount,items,business_date from platform_order where tenant=? and run_id=? and order_id=?",j.tenant,j.run,o.id());
+    private void saveOrder(Job j,TikTokShop.Order o,String request,long windowFrom) {
+        var old=s.db.queryForList("select updated_sec from platform_order where tenant=? and run_id=? and order_id=?",j.tenant,j.run,o.id());
         String items=s.encode(o.items());
         if (old.isEmpty()) s.db.update("""
             insert into platform_order(tenant,run_id,order_id,updated_sec,business_date,state,currency,total_amount,items,request_id)
             values(?,?,?,?,?,?,?,?,?,?)""",j.tenant,j.run,o.id(),o.updated(),o.day(),o.state(),o.currency(),o.amount(),items,request);
         else {
-            var prev=old.getFirst(); long updated=((Number)prev.get("updated_sec")).longValue();
-            if (updated>o.updated()) return;
-            if (updated==o.updated()) {
-                var amount=(java.math.BigDecimal)prev.get("total_amount");
-                if (Objects.equals(prev.get("state"),o.state()) && Objects.equals(prev.get("currency"),o.currency()) &&
-                    (amount==null?o.amount()==null:o.amount()!=null && amount.compareTo(o.amount())==0) && items.equals(prev.get("items"))
-                    && java.sql.Date.valueOf(o.day()).equals(prev.get("business_date"))) return;
-                throw new TikTokShop.Failure("同一平台订单修订出现冲突，请重新核对",false,0);
-            }
+            // The same order can be revised in a later, non-overlapping time window.
+            if (((Number)old.getFirst().get("updated_sec")).longValue()>=windowFrom)
+                throw new TikTokShop.Failure("同一时间段订单编号跨页重复，请重新同步",false,0);
             s.db.update("update platform_order set updated_sec=?,business_date=?,state=?,currency=?,total_amount=?,items=?,request_id=? where tenant=? and run_id=? and order_id=?",
                     o.updated(),o.day(),o.state(),o.currency(),o.amount(),items,request,j.tenant,j.run,o.id());
         }

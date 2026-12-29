@@ -100,7 +100,7 @@ class ListingInventory {
         void include(String pool,long quantity,String source,Instant observed,Instant now) {
             if (mode!=null && !mode.equals(source)) issues.add("合成演示与正式店铺不能混算");
             mode=source;
-            if (observed.isBefore(now.minus(Duration.ofDays(1))) || observed.isAfter(now.plusSeconds(60)))
+            if (!StockPlanning.fresh(observed,now))
                 issues.add("库存快照已过期或时间异常，请重新同步");
             var old=pools.putIfAbsent(pool,quantity);
             if (old!=null && old!=quantity) issues.add("库存池 "+pool+" 的可售量不一致");
@@ -238,6 +238,7 @@ class ListingInventory {
         return s.feature(tenant,actor,product,false,"research",()->sites(tenant,actor,product,product(actor,product),new Inventory()));
     }
     private Map<String,Object> sites(String tenant,String actor,String product,Map<String,Object> p,Inventory summary) {
+        p=new LinkedHashMap<>(p);
         p.put("allocation",units(p.get("allocation")));
         var available=balances((String)p.get("shop_id"),(String)p.get("sku"));
         var related=s.db.queryForList("""

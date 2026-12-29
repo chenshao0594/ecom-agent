@@ -242,13 +242,13 @@ async def worker(app, research):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-@router.websocket("/desktop")
-async def connect(ws: WebSocket):
+@router.websocket("/desktop/{channel}")
+async def connect(ws: WebSocket, channel: str):
     host = ws.headers.get("host", "")
     origin = ws.headers.get("origin", "")
     sid = ws.cookies.get("ECOM_DESKTOP")
     secure = origin == "https://" + host
-    if not sid or not (secure or (origin == "http://" + host and urlsplit(origin).hostname in ("localhost", "127.0.0.1", "::1"))):
+    if len(channel) != 24 or not sid or not (secure or (origin == "http://" + host and urlsplit(origin).hostname in ("localhost", "127.0.0.1", "::1"))):
         await ws.close(code=1008)
         return
     await ws.accept()

@@ -8,7 +8,10 @@ import java.util.*;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import static org.assertj.core.api.Assertions.*;
@@ -74,7 +77,83 @@ class PlatformSyncTest {
     @Autowired SellerSettlements finance;
     @Autowired SettlementWatches watches;
     @Autowired DailyBriefs briefs;
+    @Autowired PeriodReviews reviews;
 
+    @Test void monthlyStockUsesTheWholeLastInDaySnapshotOrShowsUnknown() {
+        var end=LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1).minusDays(1);
+        var midnight=end.atStartOfDay(ZoneOffset.UTC).toInstant();
+        orderPage(null,null,List.of());
+        stockPage(List.of(stock("A","W1",2),stock("A","W2",3)));
+        var first=enqueue("complete"); finish(first);
+        var second=enqueue("split"); finish(second);
+        s.db.update("update platform_sync set finished_at=? where tenant=?",java.sql.Timestamp.from(midnight.plusSeconds(120)),tenant);
+        s.db.update("update platform_stock set observed_at=? where tenant=?",java.sql.Timestamp.from(midnight),tenant);
+        s.db.update("update platform_stock set observed_at=? where tenant=? and run_id=? and warehouse_id='W1'",
+                java.sql.Timestamp.from(midnight.minusSeconds(1)),tenant,second);
+        var data=s.json.valueToTree(s.scoped(tenant,()->reviews.read("us",tenant,"MONTH",end,null,true))).at("/report/stock/batches");
+        assertThat(data.size()).isOne();
+        assertThat(data.get(0).get("id").asText()).isEqualTo(first);
+        assertThat(data.get(0).get("balances").size()).isEqualTo(2);
+        s.db.update("update platform_stock set observed_at=? where tenant=? and run_id=? and warehouse_id='W2'",
+                java.sql.Timestamp.from(midnight.plusSeconds(86400)),tenant,first);
+        var unknown=s.json.valueToTree(s.scoped(tenant,()->reviews.read("us",tenant,"MONTH",end,null,true))).at("/report/stock/batches");
+        assertThat(unknown.isArray()).isTrue();
+        assertThat(unknown.size()).isZero();
+    }
+
+    @Test void autoCheckStopsFollowingAnOwnersReportWhenRoleIsRevoked() {
+        orderPage(null,null,List.of()); stockPage(List.of());
+        finish(enqueue("awaiting-review"));
+        s.db.update("update platform_connection set follow_report=? where tenant=? and id=?",Store.id(),tenant,conn);
+        s.db.update("delete from system_user_role where tenant_id=(select id from system_tenant where workspace_id=?)",tenant);
+        automatic.tick();
+        var after=s.one("select follow_report,checked_run,check_error from platform_connection where tenant=? and id=?",tenant,conn);
+        assertThat(after).containsEntry("follow_report",null).containsEntry("checked_run",null);
+        assertThat((String)after.get("check_error")).contains("权限已变化");
+    }
+
+    @Test void patrolExpiresSameBatchOnceAndDoesNotTrustFutureObservations() {
+        LocalDate yesterday=LocalDate.now(ZoneOffset.UTC).minusDays(1);
+        book("OBSERVATION","business_date,sku,market,stock_mode,platform_shop_id,sku_id,warehouse_id,avg_daily_units,replenishment_days\n"
+                +yesterday+",S-A,US,DEMO,seller-1,A,W1,20,16");
+        orderPage(null,null,List.of());
+        stockPage(List.of(stock("A","W1",240)));
+        finish(enqueue("fresh"));
+        java.util.function.Supplier<com.fasterxml.jackson.databind.JsonNode> read=()->s.scoped(tenant,()->{
+            briefs.generate("us",yesterday,tenant);
+            return s.json.valueToTree(briefs.read("us",yesterday));
+        });
+        assertThat(read.get().at("/0/payload/actions/0/finding").asText()).contains("80 件");
+        s.db.update("update platform_stock set observed_at=timestampadd(second,-86500,current_timestamp) where tenant=?",tenant);
+        assertThat(read.get().at("/0/payload/actions/0/finding").asText()).contains("已过期");
+        assertThat(read.get().size()).isEqualTo(2);
+        s.db.update("update platform_stock set observed_at=current_timestamp where tenant=?",tenant);
+        assertThat(read.get().size()).isEqualTo(3);
+        s.db.update("update platform_stock set observed_at=timestampadd(second,120,current_timestamp) where tenant=?",tenant);
+        assertThat(read.get().at("/0/payload/actions/0/finding").asText()).contains("已过期");
+    }
+    @Test void warehouseLockCanBeApprovedByADifferentAuthorizedMember() {
+        String manager=Store.id(),p=Store.id(),task=Store.id();
+        TestIdentity.create(s,tenant,manager,"ADMIN");
+        s.db.update("insert into membership(tenant,login,role) values(?,?,'ADMIN')",tenant,manager);
+        s.db.update("""
+            insert into task(tenant,id,owner_login,request_id,goal,shop_id,market,wanted,use_page,manual_review,status,message,reserved)
+            values(?,?,?,?,'test','us','US',1,false,false,'DELIVERED','',0)""",tenant,task,tenant,Store.id());
+        s.db.update("insert into product(tenant,id,shop_id,sku,spec,task_id,candidate) values(?,?,'us','S-A','M',?,'{}')",tenant,p,task);
+        orderPage(null,null,List.of());
+        stockPage(List.of(stock("A","W1",240)));
+        finish(enqueue("for-lock"));
+        var warehouse=mock(WarehouseLocks.class);
+        when(warehouse.profile(tenant,"us","DEMO")).thenReturn(new ErpOrders.Profile("warehouse","mock","token","bound"));
+        when(warehouse.reconcile(any(),eq(false))).thenReturn(new WarehouseLocks.Receipt("LOCKED","trace"));
+        var inventory=new ListingInventory(s,warehouse);
+        inventory.save(tenant,p,()->tenant,new ListingInventory.Link(0,"GROUP",conn,"A",Map.of("W1","POOL")));
+        inventory.allocate(tenant,p,()->tenant,new ListingInventory.Allocation(1,"POOL",10L));
+        String id=s.json.valueToTree(inventory.requestLock(tenant,p,()->tenant,new ListingInventory.Allocation(2,"POOL",10L))).get("id").asText();
+        inventory.decideLock(tenant,p,id,"approve",()->manager);
+        assertThat(s.one("select * from warehouse_lock where tenant=? and id=?",tenant,id))
+                .containsEntry("requester",tenant).containsEntry("approver",manager).containsEntry("state","LOCKED");
+    }
     @Test void aPatrolReadsOnlyTheChosenWarehouseAndRefreshesWhenFactsChange() {
         LocalDate yesterday=LocalDate.now(ZoneOffset.UTC).minusDays(1);
         var contents="business_date,sku,market,stock_mode,platform_shop_id,sku_id,warehouse_id,avg_daily_units,replenishment_days,rush_units,rush_days,rush_fee,unit_contribution,rush_currency\n"
@@ -282,11 +361,12 @@ class PlatformSyncTest {
         return new TikTokShop.Order(id,revision,day,"COMPLETED","USD",amount==null?null:new BigDecimal(amount),List.of(Map.of("id","L")));
     }
     TikTokShop.Stock stock(String sku,String wh,long qty) { return new TikTokShop.Stock("p",sku,wh,"S-"+sku,qty,null); }
-    void orderPage(String token,String next,List<TikTokShop.Order> rows) {
-        when(client.fetch(eq(demo),eq("cipher"),eq("ORDERS"),eq(token),anyLong(),anyLong(),any())).thenReturn(new TikTokShop.Page(next,rows,List.of(),"REQ-O"));
+    void orderPage(String token,String next,List<TikTokShop.Order> rows) { orderPage(token,next,rows,0); }
+    void orderPage(String token,String next,List<TikTokShop.Order> rows,long from) {
+        when(client.fetch(eq(demo),eq("cipher"),eq("ORDERS"),eq(token),anyLong(),anyLong(),any())).thenReturn(new TikTokShop.Page(next,rows,List.of(),"REQ-O",from,Set.of()));
     }
     void stockPage(List<TikTokShop.Stock> rows) {
-        when(client.fetch(eq(demo),eq("cipher"),eq("STOCK"),isNull(),anyLong(),anyLong(),any())).thenReturn(new TikTokShop.Page(null,List.of(),rows,"REQ-P / REQ-S"));
+        when(client.fetch(eq(demo),eq("cipher"),eq("STOCK"),isNull(),anyLong(),anyLong(),any())).thenReturn(new TikTokShop.Page(null,List.of(),rows,"REQ-P / REQ-S",0,Set.of("p")));
     }
     void finish(String id) { sync.advance(tenant,id); sync.advance(tenant,id); assertThat(run(id).get("state")).isEqualTo("SUCCEEDED"); }
     String book(String kind,String contents) {
@@ -296,9 +376,9 @@ class PlatformSyncTest {
     @Test void partialPagesNeverPublishAndRetriesResumeWithoutDoubleCounting() {
         var r=enqueue("same"); assertThat(enqueue("same")).isEqualTo(r);
         assertThatThrownBy(()->enqueue("other")).hasMessageContaining("同步进行中");
-        orderPage(null,"next",List.of(order("O",10,"20"))); orderPage("next",null,List.of(order("O",11,"23")));
+        orderPage(null,"next",List.of(order("O",10,"20"))); orderPage("next",null,List.of(order("O",11,"23")),11);
         when(client.fetch(eq(demo),eq("cipher"),eq("STOCK"),isNull(),anyLong(),anyLong(),any()))
-                .thenThrow(new TikTokShop.Failure("限流",true,5)).thenReturn(new TikTokShop.Page(null,List.of(),List.of(stock("S","A",3),stock("S","B",0)),"P / S"));
+                .thenThrow(new TikTokShop.Failure("限流",true,5)).thenReturn(new TikTokShop.Page(null,List.of(),List.of(stock("S","A",3),stock("S","B",0)),"P / S",0,Set.of("p")));
         sync.advance(tenant,r);
         assertThatThrownBy(()->s.scoped(tenant,()->recon.facts(conn,r,"orders",0,20))).hasMessageContaining("已经完成");
         sync.advance(tenant,r); sync.advance(tenant,r);
@@ -316,6 +396,23 @@ class PlatformSyncTest {
         assertThat(s.json.valueToTree(s.scoped(tenant,()->recon.facts(conn,newer,"stock",0,5))).at("/total").asInt()).isOne();
         assertThat(s.json.valueToTree(s.scoped(tenant,()->recon.facts(conn,r,"stock",0,5))).at("/total").asInt()).isEqualTo(2);
     }
+    @Test void duplicateAcrossPagesCannotHideAMissingOrderOrAnEmptyWarehouseProduct() {
+        String a=enqueue("order-repetition");
+        orderPage(null,"more",List.of(order("O",10,"20")));
+        orderPage("more",null,List.of(order("O",11,"23")));
+        sync.advance(tenant,a); sync.advance(tenant,a);
+        assertThat(run(a)).containsEntry("state","FAILED").containsEntry("pages",1);
+        assertThat((String)run(a).get("message")).contains("订单");
+        String b=enqueue("product-repetition");
+        orderPage(null,null,List.of());
+        when(client.fetch(eq(demo),eq("cipher"),eq("STOCK"),nullable(String.class),anyLong(),anyLong(),any()))
+                .thenReturn(new TikTokShop.Page("more",List.of(),List.of(),"first",0,Set.of("empty")))
+                .thenReturn(new TikTokShop.Page(null,List.of(),List.of(),"last",0,Set.of("empty")));
+        sync.advance(tenant,b); sync.advance(tenant,b); sync.advance(tenant,b);
+        assertThat(run(b)).containsEntry("state","FAILED").containsEntry("pages",2);
+        assertThat((String)run(b).get("message")).contains("商品");
+        assertThat(s.scoped(tenant,()->sync.connection("us",conn)).get("watermark")).isNull();
+    }
     @Test void stalePagesAndRevokedGrantsCannotCommit() {
         var r=enqueue("one"); orderPage(null,"loop",List.of()); orderPage("loop","loop",List.of());
         sync.advance(tenant,r); sync.advance(tenant,r);
@@ -323,7 +420,7 @@ class PlatformSyncTest {
         var second=enqueue("two");
         when(client.fetch(eq(demo),eq("cipher"),eq("ORDERS"),isNull(),anyLong(),anyLong(),any())).thenAnswer(inv->{
             s.db.update("update shop set enabled=false where tenant=? and id='us'",tenant);
-            return new TikTokShop.Page(null,List.of(order("O",1,"10")),List.of(),"R");
+            return new TikTokShop.Page(null,List.of(order("O",1,"10")),List.of(),"R",0,Set.of());
         });
         sync.advance(tenant,second);
         assertThat(run(second)).containsEntry("state","STOPPED");
@@ -334,8 +431,8 @@ class PlatformSyncTest {
         when(client.fetch(eq(demo),eq("cipher"),eq("ORDERS"),isNull(),anyLong(),anyLong(),any()))
                 .thenAnswer(call->{
                     s.db.update("update platform_sync set lease_until=timestampadd(second,-1,current_timestamp(6)) where tenant=? and id=?",tenant,runId);
-                    return new TikTokShop.Page(null,List.of(order("discarded",1,"1")),List.of(),"expired");
-                }).thenReturn(new TikTokShop.Page(null,List.of(order("current",2,"2")),List.of(),"retried"));
+                    return new TikTokShop.Page(null,List.of(order("discarded",1,"1")),List.of(),"expired",0,Set.of());
+                }).thenReturn(new TikTokShop.Page(null,List.of(order("current",2,"2")),List.of(),"retried",0,Set.of()));
         stockPage(List.of());
         sync.advance(tenant,runId);
         assertThat(run(runId)).containsEntry("pages",0);
@@ -353,6 +450,86 @@ class PlatformSyncTest {
         s.db.update("update platform_connection set next_at=current_timestamp(6) where tenant=? and id=?",tenant,conn);
         sync.tick();
         assertThat(s.db.queryForList("select actor from platform_sync where tenant=?",String.class,tenant)).containsExactly(tenant);
+    }
+    @Test void reconcileNeverPublishesExtraColumnsEvenOnHistoricalRows() {
+        String r=enqueue("private");
+        orderPage(null,null,List.of(order("O1",1,"32")));
+        stockPage(List.of());finish(r);
+        String orders=book("ORDER_BOOK","platform_shop_id,market,business_date,order_id,currency,total_amount,internal_note\n"
+                +"seller-1,US,"+day+",O1,USD,32,internal-only");
+        s.scoped(tenant,()->{
+            String report=recon.reconcile(sync.connection("us",conn),r,day,orders,null,tenant);
+            var row=s.one("select detail from platform_difference where tenant=? and report_id=?",tenant,report);
+            assertThat(row.get("detail").toString()).doesNotContain("internal-only");
+            var detail=s.decode(row.get("detail"),new com.fasterxml.jackson.core.type.TypeReference<com.fasterxml.jackson.databind.node.ObjectNode>(){});
+            ((com.fasterxml.jackson.databind.node.ObjectNode)detail.at("/book/data")).put("remark","historic-only");
+            s.db.update("update platform_difference set detail=? where tenant=? and report_id=?",s.encode(detail),tenant,report);
+            String visible=s.encode(recon.details(conn,report,"ALL",0,10));
+            assertThat(visible).doesNotContain("historic-only").contains("total_amount");
+            return null;
+        });
+    }
+
+    @Test @Transactional void upgradeReplaysOldOrdersEvenBetweenPhasesWithoutACursor() {
+        String old=enqueue("between-phases");
+        orderPage(null,null,List.of(order("partial",1,"1")));
+        stockPage(List.of());
+        sync.advance(tenant,old);
+        assertThat(run(old)).containsEntry("phase","STOCK").containsEntry("state","RUNNING");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V84__replay_legacy_stock_boundary.sql"))
+                .execute(Objects.requireNonNull(s.db.getDataSource()));
+        sync.advance(tenant,old);
+        assertThat(run(old)).containsEntry("state","STOPPED");
+        assertThat(s.scoped(tenant,()->sync.connection("us",conn)).get("watermark")).isNull();
+        var fresh=s.db.queryForObject("select id from platform_sync where tenant=? and state='QUEUED'",String.class,tenant);
+        finish(fresh);
+    }
+
+    @Test void oldUncountedCursorIsReplayedSeparatelyWithOriginalBounds() {
+        String original=enqueue("legacy");
+        String cursor="{\"from\":1,\"to\":100,\"token\":\"more\"}";
+        orderPage(null,cursor,List.of(order("partial",1,"1")));
+        sync.advance(tenant,original);
+        sync.advance(tenant,original);
+        sync.advance(tenant,original);
+        assertThat(run(original)).containsEntry("state","STOPPED");
+        String replacement=s.db.queryForObject("select id from platform_sync where tenant=? and state='QUEUED'",String.class,tenant);
+        assertThat(run(replacement)).containsEntry("since_sec",run(original).get("since_sec")).containsEntry("until_sec",run(original).get("until_sec"));
+        orderPage(null,null,List.of(order("complete",2,"3")));
+        stockPage(List.of());finish(replacement);
+        assertThat(s.encode(s.scoped(tenant,()->recon.facts(conn,replacement,"orders",0,5)))).contains("complete").doesNotContain("partial");
+    }
+
+    @Test void platformPagesRequireAllRowsAndInWindowTimestamps() throws Exception {
+        var live=spy(new TikTokShop(s.json,null,".","","http://localhost"));
+        var data=s.json.readTree("""
+                {"total_count":2,"orders":[{"id":"A","status":"PAID","create_time":1,"update_time":10,"line_items":[]}]}
+                """);
+        doReturn(new TikTokShop.Reply(data,"trace")).when(live).call(eq(demo),anyString(),anyMap(),any());
+        assertThatThrownBy(()->live.fetch(demo,"cipher","ORDERS",null,1,100,ZoneOffset.UTC)).hasMessageContaining("分页");
+        ((com.fasterxml.jackson.databind.node.ObjectNode)data).put("next_page_token","more");
+        String next=live.fetch(demo,"cipher","ORDERS",null,1,100,ZoneOffset.UTC).next();
+        ((com.fasterxml.jackson.databind.node.ObjectNode)data).remove("next_page_token");
+        ((com.fasterxml.jackson.databind.node.ObjectNode)data.at("/orders/0")).put("id","B").put("update_time",100);
+        assertThatThrownBy(()->live.fetch(demo,"cipher","ORDERS",next,1,100,ZoneOffset.UTC)).hasMessageContaining("时间");
+        ((com.fasterxml.jackson.databind.node.ObjectNode)data.at("/orders/0")).put("update_time",99);
+        assertThat(live.fetch(demo,"cipher","ORDERS",next,1,100,ZoneOffset.UTC).next()).isNull();
+        ((com.fasterxml.jackson.databind.node.ObjectNode)data).put("total_count",3);
+        assertThatThrownBy(()->live.fetch(demo,"cipher","ORDERS",next,1,100,ZoneOffset.UTC)).hasMessageContaining("分页");
+        ((com.fasterxml.jackson.databind.node.ObjectNode)data).putArray("products");
+        assertThatThrownBy(()->live.fetch(demo,"cipher","STOCK",null,1,100,ZoneOffset.UTC)).hasMessageContaining("分页");
+    }
+    @Test void bankAndPayoutBooksSupportFullCycleCapacity() throws Exception {
+        for (String kind:List.of("BANK_BOOK","PAYOUT_BOOK")) {
+            boolean bank=kind.equals("BANK_BOOK");
+            StringBuilder csv=new StringBuilder("platform_shop_id,market,cycle_start,cycle_end,posted_on,payout_id,")
+                    .append(bank?"receipt_id":"statement_id,transaction_id").append(",currency,amount\n");
+            for (int i=1;i<=1001;i++) {
+                csv.append("seller-1,US,2026-01-01,2026-01-02,2026-01-01,p-").append(i).append(bank?",":",s,").append(i).append(",USD,1\n");
+                if (i==501 || i==1000) assertThat(Materials.parse(kind,csv.toString(),"US")).hasSize(i);
+            }
+            assertThatThrownBy(()->Materials.parse(kind,csv.toString(),"US")).hasMessageContaining("1000");
+        }
     }
     @Test void reportPreservesBothSidesUnknownCurrencyZeroAndIndependentWarehouseKeys() {
         String r=enqueue("first");
@@ -386,6 +563,9 @@ class PlatformSyncTest {
         assertThat(s.db.queryForList("select run_id from platform_recon where tenant=?",String.class,tenant))
                 .containsExactlyInAnyOrder(r,next,last);
         assertThat(s.scoped(tenant,()->recon.history(conn,report,2))).hasSize(1);
+        s.scoped(tenant,()->{sync.disable("us",conn,tenant);return null;});
+        assertThat(s.one("select follow_report,checked_run from platform_connection where tenant=? and id=?",tenant,conn))
+                .containsEntry("follow_report",null).containsEntry("checked_run",null);
         String wrong=book("ORDER_BOOK",oh+"other,US,"+day+",O1,USD,32");
         assertThatThrownBy(()->s.scoped(tenant,()->recon.reconcile(sync.connection("us",conn),r,day,wrong,null,tenant))).hasMessageContaining("店铺编号");
         assertThatThrownBy(()->s.scoped(tenant,()->recon.reconcile(sync.connection("us",conn),r,day.minusDays(5),orders,null,tenant))).hasMessageContaining("未覆盖");

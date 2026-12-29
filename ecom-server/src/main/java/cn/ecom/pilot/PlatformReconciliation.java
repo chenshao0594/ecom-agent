@@ -95,6 +95,9 @@ class PlatformReconciliation {
         s.db.update("update platform_recon set summary=? where tenant=? and id=?",s.encode(summary),tenant,id);
         return id;
     }
+    private static final Set<String> ORDER_FIELDS=Set.of("platform_shop_id","market","business_date","order_id","currency","total_amount","status");
+    private static final Set<String> STOCK_FIELDS=Set.of("platform_shop_id","market","observed_at","sku_id","warehouse_id","available_quantity","committed_quantity");
+
     private Map<Key,BookRow> book(Map<String,Object> c,String id,String kind,LocalDate day) {
         var result=new TreeMap<Key,BookRow>();
         if (id==null) return result;
@@ -110,7 +113,9 @@ class PlatformReconciliation {
                 if (observed!=null && !observed.equals(instant)) throw bad("仓库核对表须采用同一快照时点");
                 observed=instant;
             }
-            result.put(new Key(row.get(order?"order_id":"sku_id"),order?"":row.get("warehouse_id")),new BookRow(i+2,row));
+            var visible=new LinkedHashMap<>(row);
+            visible.keySet().retainAll(order?ORDER_FIELDS:STOCK_FIELDS);
+            result.put(new Key(row.get(order?"order_id":"sku_id"),order?"":row.get("warehouse_id")),new BookRow(i+2,visible));
         }
         return result;
     }
@@ -179,7 +184,13 @@ class PlatformReconciliation {
         int total=s.db.queryForObject("select count(*)"+from+where,Integer.class,s.tenant(),id);
         var rows=s.db.queryForList("select d.line_no,d.kind,d.identity_label,d.result,d.detail,v.revision,v.state,v.note,v.actor,v.created_at"+from+where+
                 " order by d.line_no limit ? offset ?",s.tenant(),id,size,offset);
-        for (var row:rows) row.put("detail",s.decode(row.get("detail"),OBJECT));
+        for (var row:rows) {
+            var detail=s.decode(row.get("detail"),OBJECT);
+            // Old reports may contain extra columns from the private uploaded file.
+            if (detail.get("book") instanceof Map<?,?> book && book.get("data") instanceof Map<?,?> data)
+                data.keySet().retainAll("ORDER".equals(row.get("kind"))?ORDER_FIELDS:STOCK_FIELDS);
+            row.put("detail",detail);
+        }
         return Map.of("report",report,"total",total,"rows",rows);
     }
     List<Map<String,Object>> history(String conn,String id,int line) {

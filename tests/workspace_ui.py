@@ -34,8 +34,14 @@ def main():
         page.get_by_role("button", name="使用调研样例").click()
         expect(page.get_by_role("combobox", name="供应商报价",exact=True)).not_to_have_value("")
         page.get_by_label("单款首批资金上限").fill("2000")
+        failures=[]
+        def interrupt(route):
+            failures.append(route.request.url)
+            route.fulfill(status=503,json={"message":"验收临时故障"})
+        page.route("**/tasks/*/events?after=*",interrupt,times=1)
         page.get_by_role("button", name="创建任务").click()
         expect(page.get_by_role("heading", name="选品报告")).to_be_visible(timeout=30000)
+        assert failures, "未触发事件流临时故障"
         page.reload()
         expect(page.get_by_role("heading",name="选品报告")).to_be_visible()
         assert page.get_by_role("button",name="打开商品档案").count()==2

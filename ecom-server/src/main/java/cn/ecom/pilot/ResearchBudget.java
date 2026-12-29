@@ -153,10 +153,11 @@ class ResearchBudget {
         return null;
     }
     Plan authorize(String tenant,String task,String run) {
-        var state=s.one("select revision,meter_state from research_run where tenant=? and task_id=? and run_id=? for update",tenant,task,run);
+        var state=s.one("select revision,meter_state,month_key from research_run where tenant=? and task_id=? and run_id=? for update",tenant,task,run);
         var card=cards(tenant).getFirst();
         if (card.revision!=((Number)state.get("revision")).intValue()) throw conflict("版本已切换，重新分配批次");
         if ("FREE".equals(state.get("meter_state"))) return new Plan(card.revision,"RULES",DEFAULT.model,INPUT,OUTPUT,null);
+        if (!month().equals(state.get("month_key"))) throw conflict("模型预算已跨 UTC 账期，请重新预留");
         verifyBinding(tenant,card);
         if (s.db.update("""
             update research_run set meter_state='STARTED' where tenant=? and task_id=? and run_id=? and meter_state='RESERVED'
