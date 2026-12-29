@@ -106,6 +106,16 @@ def main():
     product = next(p for p in admin.api("GET", "/products") if p["sku"] == "TR-080")["id"]
     admin.api("PUT", "/products/" + product + "/draft", json={"title": "Packing cubes set",
               "description": "Six fabric bags", "checks": "类目和主图已核对", "expectedVersion": 0})
+    preview = "/shops/us/actions/listing-preview"
+    query = {"mode": "DEMO", "objectId": "7997", "skuId": "8997", "productId": product}
+    viewer.api("POST", preview, json=query, status=403)
+    other.api("POST", preview, json=query, status=404)
+    failed = operator.api("POST", preview, json=query)
+    assert not failed["passed"] and "面料" in failed["checks"] and "质检单" in failed["checks"]
+    operator.api("POST", "/shops/us/actions", json=proposal("PUBLISH","7997",skuId="8997",productId=product,
+                 listingChecks="手填说明不能绕过缺失项"), status=409)
+    good = operator.api("POST", preview, json={**query, "objectId": "7901", "skuId": "8901"})
+    assert good["passed"] and good["category"] == "5001" and len(good["request"].split(" / ")) == 3
     price = proposal("PRICE", "7001", skuId="8101", productId=product, amount="32", currency="USD")
     path = create(operator, price)
     assert create(operator, price) == path
@@ -127,16 +137,24 @@ def main():
     operator.api("POST", later + "/execute")
     assert admin.api("GET", later)["state"] == "STALE"
     listing = create(operator, proposal("PUBLISH", "7901", skuId="8901", productId=product, listingChecks="核实类目图片、资质"))
+    assert "total" not in admin.api("GET", listing)["timing"]
     approve(admin, listing)
     operator.api("POST", listing + "/execute")
     published = viewer.api("GET", listing)
     assert published["state"] == "CONFIRMED" and published["events"][-1]["evidence"]["values"]["title"] == "Packing cubes set"
     assert published["before_data"]["values"]["status"] == "DRAFT"
+    report = admin.api("GET", listing)
+    assert report["proposed"]["sourceTask"] == job["id"]
+    assert report["proposed"]["manualChanges"] == "0" and report["proposed"]["trackedFrom"] == "1"
+    clocks = report["timing"]
+    segments = ("research", "preparation", "approval", "executionWait", "verification")
+    assert 0 <= clocks["total"] - sum(clocks[k] for k in segments) <= 4
     for target, expected in (("7998", "SUBMITTED"), ("7999", "NO_EFFECT")):
         attempt = create(operator, proposal("PUBLISH", target, skuId="8" + target[1:], productId=product, listingChecks="核对审核样例"))
         approve(admin, attempt)
         operator.api("POST", attempt + "/execute")
-        assert admin.api("GET", attempt)["state"] == expected
+        partial = admin.api("GET", attempt)
+        assert partial["state"] == expected and "total" not in partial["timing"]
         operator.api("POST", attempt + "/verify")
         assert admin.api("GET", attempt)["state"] == ("CONFIRMED" if target == "7998" else "NO_EFFECT")
     admin.api("POST", ENDPOINT, json={**price, "requestId": str(uuid4()), "mode": "LIVE"}, status=409)

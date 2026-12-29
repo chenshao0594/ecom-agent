@@ -16,11 +16,13 @@ import static cn.ecom.pilot.Store.bad;
 @Service
 class Materials {
     static final Set<String> BOOKS=Set.of("ORDER_BOOK","STOCK_BOOK","SETTLEMENT_BOOK");
-    static final Set<String> BUSINESS=Set.of("SALES","OBSERVATION","ORDER_BOOK","STOCK_BOOK","SETTLEMENT_BOOK","PERFORMANCE");
+    static final Set<String> BUSINESS=Set.of("SALES","OBSERVATION","ORDER_BOOK","STOCK_BOOK","SETTLEMENT_BOOK","PERFORMANCE","PAYOUT_BOOK","BANK_BOOK");
     static final List<String> EXTERNAL_COSTS=List.of("goods_cost","external_logistics","external_ads","external_after_sale");
     static final List<String> COST = List.of("price","purchase","freight_low","freight_high","fees","after_sale","ad","target","fx_rate");
     static final List<String> ACTUAL = List.of("net_sales","product_cost","logistics","fees","ads","after_sale");
     private static final Map<String,List<String>> HEADERS = Map.of(
+            "PAYOUT_BOOK",List.of("platform_shop_id","market","cycle_start","cycle_end","posted_on","payout_id","statement_id","transaction_id","currency","amount"),
+            "BANK_BOOK",List.of("platform_shop_id","market","cycle_start","cycle_end","posted_on","payout_id","receipt_id","currency","amount"),
             "PERFORMANCE",List.of("market","business_date","currency","revision_at"),
             "ORDER_BOOK",List.of("platform_shop_id","market","business_date","order_id","currency","total_amount"),
             "SETTLEMENT_BOOK",List.of("platform_shop_id","market","business_date","order_id","currency","settlement_amount"),
@@ -94,6 +96,20 @@ class Materials {
                         if (row.get(key).isBlank() && !(kind.equals("EVIDENCE") && List.of("demand","complaint","competitor").contains(key)))
                             throw new IllegalArgumentException();
                     switch (kind) {
+                        case "PAYOUT_BOOK","BANK_BOOK" -> {
+                            boolean seller=kind.equals("PAYOUT_BOOK");
+                            if (row.get("payout_id").length()>160) throw bad("打款编号不可超过 160 个字符");
+                            var from=LocalDate.parse(row.get("cycle_start"));
+                            var to=LocalDate.parse(row.get("cycle_end"));
+                            var date=LocalDate.parse(row.get("posted_on"));
+                            if (to.isBefore(from) || (seller && (date.isBefore(from)||date.isAfter(to))))
+                                throw bad("平台结算日期需位于有效账期内");
+                            if (!identities.add(List.of(row.get(seller?"transaction_id":"receipt_id")))) throw bad("交易或流水编号重复");
+                            if (!result.isEmpty()) for (String key:List.of("platform_shop_id","cycle_start","cycle_end"))
+                                if (!row.get(key).equals(result.getFirst().get(key))) throw bad("同一文件只能包含同一店铺及账期");
+                            Currency.getInstance(row.get("currency"));
+                            decimal(row.get("amount"),true);
+                        }
                         case "PERFORMANCE" -> ShopPerformance.validate(row);
                         case "SETTLEMENT_BOOK" -> {
                             if (row.get("order_id").length()>80 || row.get("platform_shop_id").length()>80)

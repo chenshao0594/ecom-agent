@@ -22,6 +22,10 @@ class MerchantActionApi {
         return actions.overview(ctx(tenant,shop,user),offset);
     }
     @PreAuthorize("@ss.hasPermission('ecom:action:create')")
+    @PostMapping("/listing-preview") Object preview(@PathVariable String tenant,@PathVariable String shop,Principal user,@Valid @RequestBody Preview body) {
+        return actions.preview(ctx(tenant,shop,user),body);
+    }
+    @PreAuthorize("@ss.hasPermission('ecom:action:create')")
     @PostMapping Object create(@PathVariable String tenant,@PathVariable String shop,Principal user,@Valid @RequestBody Proposal proposal) {
         return Map.of("id",actions.propose(ctx(tenant,shop,user),proposal));
     }

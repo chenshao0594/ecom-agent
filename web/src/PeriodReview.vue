@@ -72,6 +72,15 @@ type Report = {
   previous: Period
   cohortEnd?: string
   returns?: Returns[]
+  feedback?: {
+    sku: string
+    reason: string
+    issues: number
+    sample: number
+    days: number
+    rate: number
+    sources: { day: string; material: string; line: number }[]
+  }[]
   stock?: {
     manual: {
       sku: string
@@ -302,6 +311,21 @@ onMounted(() => load())
           </div>
           <b>{{ r.rate == null ? '待补' : r.rate + '%' }}</b>
         </div>
+      </template>
+      <template v-if="report.feedback">
+        <h3>月末回看 90 天买家反馈</h3>
+        <small>同日同款取最后一份经营观察，按相同原因汇总样本。未上报的日期不参与计算。</small>
+        <p v-if="!report.feedback.length">暂无反馈样本。</p>
+        <details v-for="g in report.feedback" :key="g.sku + '-' + g.reason">
+          <summary>
+            {{ g.sku }} · {{ g.reason }} · {{ g.issues }} / {{ g.sample }} 条 · {{ g.rate }}% ·
+            {{ g.days }} 天
+          </summary>
+          <p v-for="r in g.sources" :key="r.day">
+            {{ r.day }}
+            <a v-if="can('ecom:material:download')" :href="file(r.material)">原件第 {{ r.line }} 行</a>
+          </p>
+        </details>
       </template>
       <template v-if="report.stock">
         <template v-if="report.stock.batches">

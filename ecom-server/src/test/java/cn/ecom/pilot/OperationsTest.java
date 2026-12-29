@@ -223,6 +223,13 @@ class OperationsTest {
             var noTranslation=s.json.valueToTree(ops.listing(tenant,id,new Listing.Request(task,"en",null,null,2,null),false));
             assertThat(noTranslation.at("/pack/title").asText()).isEqualTo("A – M");
             assertThat(noTranslation.at("/pack/checks").toString()).contains("目标语言品名");
+            assertThat(saved.at("/draft/manualChanges").asInt(-1)).isOne();
+            ops.draft(tenant,id,new Operations.Draft("Final title","Final description","已复核",2));
+            assertThat(s.json.valueToTree(ops.products(tenant).getFirst()).at("/draft/manualChanges").asInt(-1)).isOne();
+            ops.draft(tenant,id,new Operations.Draft("Final title","改写描述","已复核",3));
+            var revised=s.json.valueToTree(ops.products(tenant).getFirst());
+            assertThat(revised.at("/draft/manualChanges").asInt(-1)).isEqualTo(2);
+            assertThat(revised.at("/draft/trackedFrom").asInt(-1)).isOne();
             return null;
         });
     }

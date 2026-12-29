@@ -98,6 +98,7 @@ class ActionGateway {
         var reply=shops.call(a,productPath,Map.of("shop_cipher",cipher),null);
         if (t.kind==Kind.PUBLISH && "DRAFT".equals(reply.data().path("status").asText()))
             reply=shops.call(a,productPath,Map.of("shop_cipher",cipher,"return_draft_version","true"),null);
+        String references=reply.request();
         var product=reply.data();
         if (!t.object.equals(field(product,"id"))) throw conflict("平台返回了其他商品");
         var values=new TreeMap<String,String>();
@@ -118,10 +119,24 @@ class ActionGateway {
             for (String k:List.of("category_chains","skus","product_attributes","package_weight","package_dimensions","certifications"))
                 terms.set(k,stableTerms(product.path(k)));
             var media=terms.putArray("images");
-            product.path("main_images").forEach(img->media.add(img.path("uri").asText()));
+            product.path("main_images").forEach(img->media.add(img.path("uri").asText(img.path("id").asText())));
+            if ("DRAFT".equals(values.get("status"))) {
+                var leaf=ListingRules.leaf(product);
+                var base="/product/202309/categories/"+leaf+"/";
+                var params=Map.of("shop_cipher",cipher,"category_version",ListingRules.tree(t.market));
+                var rules=shops.call(a,base+"rules",params,null);
+                var attrs=shops.call(a,base+"attributes",params,null);
+                references+=" / "+rules.request()+" / "+attrs.request();
+                var issues=ListingRules.check(product,attrs.data(),rules.data());
+                values.put("leafCategory",leaf);
+                values.put("requiredChecks",issues.isEmpty()?"通过":String.join("、",issues));
+                terms.set("rules",stableTerms(rules.data()));
+                terms.set("attributes",stableTerms(attrs.data()));
+                terms.set("size_chart",stableTerms(product.path("size_chart")));
+            }
             values.put("terms",TikTokShop.digest(terms.toString()));
         }
-        return new Observation(values,reply.request());
+        return new Observation(values,references);
     }
 
     String submit(Target t,Map<String,String> desired,String operationId) {
@@ -162,6 +177,22 @@ class ActionGateway {
             if (!t.account.equals(field(cfg,"advertiserId")) || !permitted(cfg,Kind.AD_BUDGET)) throw conflict("广告授权已变更");
             token=field(cfg,"adsAccessToken"); origin="https://business-api.tiktok.com";
         }
+        return requestAds(token,origin,path,params,body);
+    }
+    TikTokShop.Reply report(String tenant,String shop,String market,boolean demo,String remote,String advertiser,boolean info,Map<String,String> params) {
+        String token,origin;
+        if (demo) {
+            var account=shops.account(tenant,shop,market,"DEMO");
+            if (!remote.equals(account.remoteId()) || !advertiser.equals("A"+remote)) throw conflict("演示账号已变更");
+            token=account.token(); origin=account.origin().toString();
+        } else {
+            var cfg=shops.adsConfig(tenant,shop);
+            if (!remote.equals(field(cfg,"shopId")) || !advertiser.equals(field(cfg,"advertiserId"))) throw conflict("广告日报授权已变更");
+            token=field(cfg,"adsAccessToken");origin="https://business-api.tiktok.com";
+        }
+        return requestAds(token,origin,info?"advertiser/info/":"report/integrated/get/",params,null);
+    }
+    private TikTokShop.Reply requestAds(String token,String origin,String path,Map<String,String> params,Object body) {
         var query=new StringJoiner("&");
         params.forEach((k,v)->query.add(k+"="+URLEncoder.encode(v,StandardCharsets.UTF_8)));
         var req=HttpRequest.newBuilder(URI.create(origin+"/open_api/v1.3/"+path+(params.isEmpty()?"":"?"+query)))

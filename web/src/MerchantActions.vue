@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { can } from './access'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ClipboardCheck, Plus } from 'lucide-vue-next'
 import { api, time, type Shop, type Workspace } from './api'
 import {
@@ -86,6 +86,33 @@ async function changePage(n: number) {
     await load()
   } catch (e) {
     error.value = (e as Error).message
+  }
+}
+type Preview = { category: string; version: string; checks: string; passed: boolean; request: string }
+const preview = ref<Preview>()
+const target = computed(() =>
+  JSON.stringify([mode.value, kind.value, object.value, sku.value, product.value]),
+)
+watch(target, () => {
+  preview.value = undefined
+})
+async function inspectDraft() {
+  const active = target.value
+  preview.value = undefined
+  busy.value = true
+  error.value = ''
+  try {
+    const result = await api<Preview>(endpoint + '/listing-preview', 'POST', {
+      mode: mode.value,
+      objectId: object.value,
+      skuId: sku.value,
+      productId: product.value,
+    })
+    if (active === target.value) preview.value = result
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
   }
 }
 async function propose() {
@@ -226,6 +253,21 @@ onMounted(async () => {
                 <input type="number" min="1" max="1000000" v-model.number="quantity" required />
               </label>
             </template>
+          </div>
+          <div class="inset" v-if="kind === 'PUBLISH'">
+            <button type="button" :disabled="busy || !object || !sku || !product" @click="inspectDraft">
+              只读预检平台草稿
+            </button>
+            <p v-if="mode === 'DEMO'">示例草稿 7902 / 8902，缺资料示例 7997 / 8997。</p>
+            <template v-if="preview">
+              <p :class="{ alert: !preview.passed }">
+                草案 v{{ preview.version }} · 类目 {{ preview.category }} · {{ preview.checks }}
+              </p>
+              <small style="overflow-wrap: anywhere">平台请求 {{ preview.request }}</small>
+            </template>
+            <small>
+              检查属性、资质附件和尺码等必填项。证件真实性、有效期和适用地区仍需人工核实。提交和执行时会再次检查。
+            </small>
           </div>
           <label v-if="kind === 'PUBLISH'">
             类目、主图和资质核查依据

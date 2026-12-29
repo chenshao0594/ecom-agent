@@ -30,6 +30,26 @@ const downloadable = computed(
     record.value &&
     ['SUBMITTED', 'UNCERTAIN', 'CONFIRMED', 'REVIEWED', 'NO_EFFECT'].includes(record.value.state),
 )
+const steps = {
+  research: '选品至交付',
+  preparation: '交付至申请',
+  approval: '申请至批准',
+  executionWait: '批准至执行',
+  verification: '执行至查回确认',
+}
+function duration(ms?: number) {
+  if (ms == null) return '—'
+  if (ms < 1000) return ms + ' 毫秒'
+  const seconds = Math.floor(ms / 1000)
+  return [
+    Math.floor(seconds / 86400) + ' 天',
+    (Math.floor(seconds / 3600) % 24) + ' 小时',
+    (Math.floor(seconds / 60) % 60) + ' 分钟',
+    (seconds % 60) + ' 秒',
+  ]
+    .filter((x) => !x.startsWith('0 '))
+    .join(' ')
+}
 async function load() {
   record.value = await api<ActionDetail>(path)
 }
@@ -193,6 +213,19 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
       </form>
     </section>
     <section class="panel decision">
+      <template v-if="record.timing">
+        <h2>选品至发布确认 · {{ duration(record.timing.total) }}</h2>
+        <div class="fields">
+          <div v-for="(title, key) in steps" :key="key">
+            <small>{{ title }}</small>
+            <p>{{ duration(record.timing[key]) }}</p>
+          </div>
+        </div>
+        <p>
+          按本次申请关联的原始选品任务和首次查回成功的时间计算，含人工等待及平台审核。缺少节点或无权查看时显示
+          —。
+        </p>
+      </template>
       <h2>操作轨迹</h2>
       <div v-for="e in record.events" :key="e.revision" class="record">
         <div class="grow">

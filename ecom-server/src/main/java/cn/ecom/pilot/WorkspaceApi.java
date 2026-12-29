@@ -59,6 +59,13 @@ class WorkspaceApi {
 
                     order by case when state='UNCERTAIN' then 0 else 1 end,seq desc limit 100
                     """,tenant,tenant,actor,s.entitled(tenant,"research"),s.entitled(tenant,"procurement"),s.entitled(tenant,"diagnosis"),actor,actor,grant.has("ecom:action:approve")):List.of(),
+                "syncAlerts",Map.of(
+                    "payouts",sync && grant.has("ecom:sync:payout") && grant.has("ecom:material:query") && s.entitled(tenant,"diagnosis")
+                        ?PayoutChecks.pending(s,tenant,actor):List.of(),
+                    "ads",sync && grant.has("ecom:sync:ads") && s.entitled(tenant,"diagnosis")?s.db.queryForList("""
+                        select id,shop_id,source_mode,ads_error from platform_connection
+                        where tenant=? and enabled and ads_error is not null and shop_id in (
+                        """+Store.VISIBLE_SHOPS+")",tenant,tenant,actor):List.of()),
                 "settlementChecks",sync?s.db.queryForList("""
                     with latest as (
                       select c.shop_id,c.source_mode,c.id as connection_id,b.tenant,b.run_id,b.id,b.business_date,
@@ -97,8 +104,9 @@ class WorkspaceApi {
                             return row;
                         }).toList():List.of(),
                 "materials",grant.has("ecom:material:query")?s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count from material where tenant=? and "+s.scope(actor,"material","created_by")+" and shop_id in ("
-                        +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE') and ?) or (kind not in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE') and ?)) order by created_at desc",
-                        tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research")):List.of(),
+                        +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE','PAYOUT_BOOK','BANK_BOOK') and ?) or (kind not in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE','PAYOUT_BOOK','BANK_BOOK') and ?)) "
+                        +"and (kind not in ('PAYOUT_BOOK','BANK_BOOK') or ?) order by created_at desc",
+                        tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research"),grant.has("ecom:sync:payout")):List.of(),
                 "tasks",task?s.db.queryForList("select "+Tasks.SUMMARY+" from task where tenant=? and "+s.scope(actor,"task","owner_login")+" and shop_id in ("
                         +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of());
         });
@@ -106,10 +114,18 @@ class WorkspaceApi {
     private void checkTask(String tenant,String actor,String id) {
         s.checkTask(actor,id);
     }
+    private void checkBookAccess(String tenant,String actor,String kind) {
+        if (("BANK_BOOK".equals(kind) || "PAYOUT_BOOK".equals(kind)) && !s.rbac.has(tenant,actor,"ecom:sync:payout"))
+            throw s.denied(tenant,actor,"materials","缺少打款与到账核对权限");
+    }
     @PreAuthorize("@ss.hasPermission('ecom:material:create')")
     @PostMapping("/materials") Object upload(@PathVariable String tenant,Principal user,@RequestParam String kind,
                                              @RequestParam String shop,@RequestParam MultipartFile file) {
-        return s.feature(tenant,user.getName(),"materials",true,Materials.BUSINESS.contains(kind)?"diagnosis":"research",() -> { s.checkShop(user.getName(),shop); return materials.upload(tenant,shop,kind,file,user.getName()); });
+        return s.feature(tenant,user.getName(),"materials",true,Materials.BUSINESS.contains(kind)?"diagnosis":"research",() -> {
+            s.checkShop(user.getName(),shop);
+            checkBookAccess(tenant,user.getName(),kind);
+            return materials.upload(tenant,shop,kind,file,user.getName());
+        });
     }
     @PreAuthorize("@ss.hasPermission('ecom:material:download')")
     @GetMapping("/materials/{id}/file") ResponseEntity<byte[]> download(@PathVariable String tenant,Principal user,@PathVariable String id) {
@@ -117,6 +133,7 @@ class WorkspaceApi {
             s.checkMaterial(user.getName(),id);
             var row=s.one("select filename,kind,raw_file,shop_id from material where tenant=? and id=?",tenant,id);
             s.checkShop(user.getName(),(String)row.get("shop_id"));
+            checkBookAccess(tenant,user.getName(),(String)row.get("kind"));
             s.require(tenant,user.getName(),Materials.BUSINESS.contains(row.get("kind"))?"diagnosis":"research");
             return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).cacheControl(CacheControl.noStore())
                     .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename((String)row.get("filename"),StandardCharsets.UTF_8).build().toString())
@@ -133,6 +150,15 @@ class WorkspaceApi {
     @PreAuthorize("@ss.hasPermission('ecom:task:query')")
     @GetMapping("/tasks/{id}") Object snapshot(@PathVariable String tenant,Principal user,@PathVariable String id) {
         return s.feature(tenant,user.getName(),id,false,"research",() -> { checkTask(tenant,user.getName(),id); return tasks.snapshot(id); });
+    }
+    @PutMapping("/tasks/{id}/grades/{line}")
+    @PreAuthorize("@ss.hasPermission('ecom:task:grade') and @ss.hasPermission('ecom:task:query')")
+    void grade(@PathVariable String tenant,Principal user,@PathVariable String id,@PathVariable int line,@Valid @RequestBody Tasks.Grade grade) {
+        s.feature(tenant,user.getName(),id,true,"research",()->{
+            checkTask(tenant,user.getName(),id);
+            tasks.grade(id,line,user.getName(),grade);
+            return null;
+        });
     }
     @PreAuthorize("@ss.hasPermission('ecom:task:update')")
     @PostMapping("/tasks/{id}/{action}") Object action(@PathVariable String tenant,Principal user,@PathVariable String id,

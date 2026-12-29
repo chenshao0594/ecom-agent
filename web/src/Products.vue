@@ -4,6 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import { Boxes, ChevronLeft } from 'lucide-vue-next'
 import Candidate from './Candidate.vue'
 import Investment from './Investment.vue'
+import CreativeStudio from './CreativeStudio.vue'
 import ListingPanel from './ListingPanel.vue'
 import TrialSummary from './TrialSummary.vue'
 import ListingSites from './ListingSites.vue'
@@ -251,9 +252,21 @@ onMounted(() =>
       :product="item.id"
       @open="(store, id) => emit('go', 'products', id, store)"
     />
+    <CreativeStudio
+      v-if="item.draft && can('ecom:product:update')"
+      :key="item.id + '-' + item.draft_version"
+      :draft="item.draft"
+      :sku="item.candidate.candidate.sku"
+      :version="item.draft_version"
+    />
     <ListingPanel :base="base" :item="item" :writable="can('ecom:product:update')" @adopted="load" />
     <section class="panel">
       <h2>内部刊登草案</h2>
+      <p v-if="item.draft?.editTask === item.task_id">
+        本次选品自草案 v{{ item.draft.trackedFrom }} 起，人工改稿
+        {{ item.draft.manualChanges }} 次。首次建稿、采用自动生成稿和原样保存不计入。
+      </p>
+      <p v-else-if="item.draft">本次选品尚无改稿统计。历史版本未区分手工与自动保存。</p>
       <form class="form-stack" @submit.prevent="act('draft')">
         <label>
           目标市场标题

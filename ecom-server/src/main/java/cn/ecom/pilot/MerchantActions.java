@@ -85,12 +85,42 @@ class MerchantActions {
         return access(c,false,()->{
             var r=checked(c,id);
             r.put("before_data",s.decode(r.get("before_data"),SNAPSHOT));
-            r.put("proposed",s.decode(r.get("proposed"),STRINGS));
+            var proposed=s.decode(r.get("proposed"),STRINGS);
+            r.put("proposed",proposed);
             var events=s.db.queryForList("select revision,state,actor,note,evidence,created_at from merchant_action_event where tenant=? and action_id=? order by revision",c.tenant,id);
             events.forEach(e->e.put("evidence",s.decode(e.get("evidence"),OBJECT)));
             r.put("events",events);
+            if ("PUBLISH".equals(r.get("kind"))) {
+                var times=new LinkedHashMap<String,Instant>();
+                if (s.rbac.has(c.tenant,c.actor,"ecom:task:query")) {
+                    var source=s.db.queryForList("""
+                            select t.created_at, (select min(e.created_at) from task_event e
+                            where e.tenant=t.tenant and e.task_id=t.id and e.code='DELIVERED') as delivered
+                            from task t where t.tenant=? and t.shop_id=? and t.id=? and
+                            """+s.scope(c.actor,"task","t.owner_login"),c.tenant,c.shop,proposed.get("sourceTask"));
+                    if (!source.isEmpty()) {
+                        times.put("START",((Timestamp)source.getFirst().get("created_at")).toInstant());
+                        if (source.getFirst().get("delivered") instanceof Timestamp delivered) times.put("DELIVERED",delivered.toInstant());
+                    }
+                }
+                if (!times.containsKey("START")) proposed.remove("sourceTask");
+                for (var event:events) times.putIfAbsent((String)event.get("state"),((Timestamp)event.get("created_at")).toInstant());
+                r.put("timing",timing(times));
+            }
             return r;
         });
+    }
+    // Use the source task fixed at application time. Later edits and reviews must not move the endpoints.
+    static Map<String,Long> timing(Map<String,Instant> times) {
+        var result=new LinkedHashMap<String,Long>();
+        var nodes=List.of("START","DELIVERED","PENDING","APPROVED","SENDING","CONFIRMED");
+        var names=List.of("research","preparation","approval","executionWait","verification");
+        for (int i=0;i<names.size();i++) elapsed(result,names.get(i),times.get(nodes.get(i)),times.get(nodes.get(i+1)));
+        elapsed(result,"total",times.get("START"),times.get("CONFIRMED"));
+        return result;
+    }
+    private static void elapsed(Map<String,Long> result,String label,Instant start,Instant end) {
+        if (start!=null && end!=null && !end.isBefore(start)) result.put(label,Duration.between(start,end).toMillis());
     }
     private String replay(Context c,Proposal in,String hash) {
         var found=s.db.queryForList("select id,request_hash from merchant_action where tenant=? and shop_id=? and request_key=? and "
@@ -103,6 +133,23 @@ class MerchantActions {
     private void checkExperiment(Context c) {
         s.require(c.tenant,c.actor,"research");
         s.require(c.tenant,c.actor,"diagnosis");
+    }
+    record Preview(@NotNull Mode mode,@NotBlank @Pattern(regexp="[0-9]{1,40}") String objectId,
+                   @NotBlank @Pattern(regexp="[0-9]{1,40}") String skuId,@NotBlank @Size(max=64) String productId) {}
+    Object preview(Context c,Preview in) {
+        var input=new Proposal(UUID.randomUUID(),Kind.PUBLISH,in.mode,in.objectId,in.skuId,in.productId,
+                null,null,null,null,"只读检查",1,"只读检查",null);
+        var plan=access(c,false,()->plan(c,input));
+        var observation=read(plan.target);
+        return access(c,false,()->{
+            if (!plan.equals(plan(c,input))) throw conflict("商品或账号已变化，请重新检查");
+            var old=observation.values();
+            if (!plan.desired.get("sellerSku").equals(old.get("sellerSku"))) throw conflict("平台 SKU 与商家商品不匹配");
+            if (!"DRAFT".equals(old.get("status"))) throw conflict("平台商品不是草稿状态");
+            var status=old.get("requiredChecks");
+            return Map.of("category",old.get("leafCategory"),"version",plan.desired.get("draftVersion"),
+                    "passed","通过".equals(status),"checks",status,"request",observation.reference());
+        });
     }
     String propose(Context c,Proposal in) {
         String hash=TikTokShop.digest(s.encode(in));
@@ -170,6 +217,10 @@ class MerchantActions {
                 String title=Objects.toString(draft.get("title"),"").strip(), description=Objects.toString(draft.get("description"),"").strip();
                 if (title.isBlank() || title.length()>255 || description.isBlank() || description.length()>10000) throw bad("草案标题或描述未满足发布要求");
                 desired.put("title",title); desired.put("description",description); desired.put("draftVersion",p.get("draft_version").toString());
+                if (Objects.equals(p.get("task_id"),draft.get("editTask"))) {
+                    desired.put("manualChanges",draft.get("manualChanges").toString());
+                    desired.put("trackedFrom",draft.get("trackedFrom").toString());
+                }
                 desired.put("checks",in.listingChecks.strip());
             } else if (in.kind==Kind.PURCHASE) {
                 if (in.quantity==null || in.supplier==null || in.supplier.isBlank()) throw bad("请填写供应商和采购数量");
@@ -204,6 +255,8 @@ class MerchantActions {
         if (kind==Kind.PRICE && !"ACTIVATE".equals(old.get("status"))) throw conflict("仅可调整在售商品的 SKU 价格");
         if (kind==Kind.PUBLISH && (!"DRAFT".equals(old.get("status")) || "0".equals(old.get("images")) || "0".equals(old.get("categories"))))
             throw conflict("请选择已经备妥类目和主图的平台草稿");
+        if (kind==Kind.PUBLISH && !"通过".equals(old.get("requiredChecks")))
+            throw conflict("上架预检未通过，请处理 "+old.get("requiredChecks"));
         if (kind==Kind.AD_BUDGET && !"BUDGET_MODE_DAY".equals(old.get("budgetMode"))) throw conflict("当前活动未采用日预算");
         if (kind==Kind.PURCHASE && !Set.of("UNISSUED","NOT_PLACED").contains(old.get("status"))) throw conflict("该采购单在接收方已存在");
         if (d.containsKey("amount") && (!d.get("currency").equals(old.get("currency")) || d.get("amount").equals(old.get("amount"))))

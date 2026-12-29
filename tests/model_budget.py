@@ -39,7 +39,18 @@ def main():
         assert 0 < state["used"] < state["reserve"] and state["stats"][0]["held"] == 0
         usage = next(r for r in platform.call("GET", "/api/platform/usage") if r["id"] == tenant)
         assert usage["model_input"] == usage["model_output"] == 0
+        line = report["items"][0]["candidate"]["line"]
+        grade = f"/tasks/{task}/grades/{line}"
+        body = {"revision":0, "approved":False, "reason":"初评证据不足"}
+        member.api("PUT", f"/tasks/{task}/grades/9999", json=body, status=400)
+        member.api("PUT", grade, json=body)
+        member.api("PUT", grade, json=body, status=409)
+        member.api("PUT", grade, json={**body, "revision":1, "approved":True,"reason":"复核报价后认可"})
+        assert len(member.api("GET","/tasks/"+task)["grades"]) == 2
+        score = platform.call("GET", path)["stats"][0]
+        assert score["graded"] == score["accepted"] == 1 and "reason" not in score
         area.get_by_role("button", name="刷新用量").click()
+        expect(area).to_contain_text("人工认可 1 / 1")
         expect(area).to_contain_text("交付率 100.0%")
         area.get_by_role("button", name="回退至 v0").click()
         expect(area).to_contain_text("当前 v3")

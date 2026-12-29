@@ -70,6 +70,18 @@ export interface Overview {
     state: string
     reason: string
   }[]
+  syncAlerts: {
+    payouts: {
+      shop_id: string
+      source_mode: string
+      connection_id: string
+      id: string
+      cycle_start: string
+      cycle_end: string
+      pending: number
+    }[]
+    ads: { shop_id: string; source_mode: string; id: string; ads_error: string }[]
+  }
   settlementChecks: {
     shop_id: string
     connection_id: string
@@ -186,6 +198,14 @@ export interface Strategy {
   currency: string | null
 }
 export interface Detail extends Task {
+  grades?: {
+    quote_line: number
+    revision: number
+    approved: boolean
+    reason: string
+    actor: string
+    created_at: string
+  }[]
   strategy_snapshot?: Strategy | null
   plan: string[]
   quote_id: string | null
@@ -216,6 +236,9 @@ export interface Metric {
   perUnitProfit?: number
 }
 export interface Draft {
+  editTask?: string
+  manualChanges?: number
+  trackedFrom?: number
   pack?: ListingPack
   adoptedBy?: string
   adoptedAt?: string
@@ -326,6 +349,8 @@ export const kindNames: Record<string, string> = {
   QUOTE: '供应商报价',
   EVIDENCE: '市场证据',
   SALES: '经营报表',
+  PAYOUT_BOOK: '平台打款明细',
+  BANK_BOOK: '银行到账明细',
   PERFORMANCE: '转化与库存周转报表',
   ORDER_BOOK: 'TikTok 订单核对表',
   SETTLEMENT_BOOK: 'TikTok 卖家结算核对表',

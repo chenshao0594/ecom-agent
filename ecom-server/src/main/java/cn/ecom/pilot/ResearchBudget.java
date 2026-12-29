@@ -107,6 +107,15 @@ class ResearchBudget {
             from research_run r join task t on t.tenant=r.tenant and t.id=r.task_id
             where r.tenant=? group by r.revision
             """,tenant);
+        var grades=s.db.queryForList("""
+            select r.revision,count(*) as graded,sum(case when g.approved then 1 else 0 end) as accepted
+            from research_run r join candidate_grade g on g.tenant=r.tenant and g.task_id=r.task_id
+            where r.tenant=? and r.outcome='DELIVERED' and not exists (
+                select 1 from candidate_grade x where x.tenant=g.tenant and x.task_id=g.task_id
+                and x.quote_line=g.quote_line and x.revision>g.revision)
+            group by r.revision""",tenant);
+        for (var score:stats) for (var grade:grades)
+            if (Objects.equals(score.get("revision"),grade.get("revision"))) score.putAll(grade);
         String month=month();
         return Map.of("cards",list,"stats",stats,"month",month,"used",used(tenant,current.engine,month),
                 "reserve",current.reserve(),"demo",demo,"model",model,"maxInput",INPUT,"maxOutput",OUTPUT);

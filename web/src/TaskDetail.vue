@@ -16,6 +16,25 @@ const task = ref<Detail>(),
   mode = ref(''),
   liveMessage = ref('')
 const path = p.base + '/tasks/' + p.id
+const reasons = ref<Record<number, string>>({})
+const grades = (line: number) => task.value?.grades?.filter((g) => g.quote_line === line) ?? []
+async function grade(line: number, approved: boolean) {
+  busy.value = true
+  error.value = ''
+  try {
+    await api(path + '/grades/' + line, 'PUT', {
+      revision: grades(line)[0]?.revision ?? 0,
+      approved,
+      reason: reasons.value[line],
+    })
+    reasons.value[line] = ''
+    await load()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 const usePage = ref(false)
 const terminal = computed(() => ['DELIVERED', 'FAILED', 'CANCELLED'].includes(task.value?.status || ''))
 const stream = new AbortController()
@@ -281,6 +300,39 @@ function scroll(direction: string) {
       </div>
       <div v-for="item in task.report.items" :key="item.candidate.line" class="report-item">
         <Candidate :item="item" :base="base" />
+        <details v-if="can('ecom:task:grade') || grades(item.candidate.line).length">
+          <summary>
+            选品评价 ·
+            {{
+              grades(item.candidate.line).length
+                ? grades(item.candidate.line)[0].approved
+                  ? '认可'
+                  : '不认可'
+                : '未评'
+            }}
+          </summary>
+          <div class="fields" v-if="can('ecom:task:grade')">
+            <label>
+              评价依据
+              <input
+                v-model.trim="reasons[item.candidate.line]"
+                maxlength="500"
+                placeholder="说明证据与适用条件"
+              />
+            </label>
+            <button
+              v-for="ok in [true, false]"
+              :key="String(ok)"
+              :disabled="busy || !reasons[item.candidate.line]"
+              @click="grade(item.candidate.line, ok)"
+            >
+              {{ ok ? '认可' : '不认可' }}
+            </button>
+          </div>
+          <p v-for="g in grades(item.candidate.line)" :key="g.revision">
+            {{ time(g.created_at) }} · {{ g.actor }} · {{ g.approved ? '认可' : '不认可' }} · {{ g.reason }}
+          </p>
+        </details>
         <button v-if="can('ecom:product:query')" class="link" @click="emit('go', 'products', item.productId)">
           打开商品档案 →
         </button>

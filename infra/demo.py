@@ -152,6 +152,10 @@ def period_samples(merchant):
                          20 if yesterday else 15, 80,
                          45, 20, int(day.weekday() == 0), 3, 2, int(day.weekday() == 4), 10, *evidence])
     merchant.upload("PERFORMANCE", "demo-period-expenses.csv", output.getvalue())
+    merchant.upload("OBSERVATION", "demo-feedback-history.csv",
+                    "business_date,sku,market,feedback_sample,issue_count,issue_reason\n"
+                    f"{closing-timedelta(days=12)},TR-HISTORY,US,40,6,尺寸偏小\n"
+                    f"{closing-timedelta(days=5)},TR-HISTORY,US,60,4,尺寸偏小\n")
     merchant.upload("OBSERVATION", "demo-month-end.csv",
                     "business_date,sku,market,available_units,avg_daily_units,replenishment_days\n"
                     f"{closing},TR-REVIEW,US,90,10,12\n")
@@ -213,6 +217,13 @@ def platform_demo(merchant):
     result = wait_for(settlement, lambda row: row["batch"]["state"] == "SUCCEEDED", "卖家结算核对")
     for total in result["totals"]:
         print(f"{merchant.tenant} · 已结算 {total['settled']} 单 · 净额 {total['net']} {total['currency']} · 成本齐全 {total['costed']} 单")
+    payout = {}
+    for key, kind, file in [("statementBook","PAYOUT_BOOK","tiktok-payouts.csv"),("bankBook","BANK_BOOK","bank-receipts.csv")]:
+        payload = (ROOT/"examples"/file).read_text().replace("STORE_ID",connection["remote_id"])
+        payout[key] = merchant.upload(kind, "demo-"+file, payload)
+    merchant.api(path+"/payouts", "POST", payout)
+    ad = merchant.api(path + "/ads", "POST", {})
+    print(f"{merchant.tenant} · 广告活动日报 {ad['id']} · {merchant.url}/#/{merchant.tenant}/sync")
     return connection["remote_id"]
 
 

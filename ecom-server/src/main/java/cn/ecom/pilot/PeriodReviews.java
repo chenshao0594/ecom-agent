@@ -112,6 +112,7 @@ class PeriodReviews {
             body.put("returns",returns(shop,zone,until,asOf));
         } else {
             body.put("stock",closingStock(shop,zone,dates.to,asOf));
+            body.put("feedback",feedback(shop,dates.to,asOf));
         }
         var json=s.encode(body);
         if (!prev.isEmpty() && s.decode(json,BODY).equals(s.decode(prev.getFirst().get("payload"),BODY))) return;
@@ -193,6 +194,38 @@ class PeriodReviews {
         return result;
     }
 
+    record Feedback(String sku,String reason,long issues,long sample,int days,BigDecimal rate,
+                    List<Map<String,Object>> sources) {}
+    List<Feedback> feedback(String shop,LocalDate day,Instant known) {
+        var rows=s.db.queryForList("""
+            select * from (select o.*,row_number() over(partition by o.sku,o.business_date order by o.seq desc) rn
+            from daily_observation o join material m on m.tenant=o.tenant and m.id=o.material_id
+            where o.tenant=? and o.shop_id=? and o.business_date between ? and ? and m.created_at<=?) ranked
+            where rn=1 order by business_date desc,sku
+            """,s.tenant(),shop,day.minusDays(89),day,Timestamp.from(known));
+        record Topic(String sku,String reason) {}
+        class Counts {
+            long sample,issues;
+            final List<Map<String,Object>> sources=new ArrayList<>();
+        }
+        var groups=new LinkedHashMap<Topic,Counts>();
+        for (var row:rows) {
+            var values=s.decode(row.get("data"),DATA);
+            if (values.getOrDefault("feedback_sample","").isBlank()) continue;
+            String reason=values.get("issue_reason").strip().replaceAll("\\s+"," ");
+            var topic=new Topic((String)row.get("sku"),reason);
+            var counts=groups.computeIfAbsent(topic,k->new Counts());
+            counts.issues+=Long.parseLong(values.get("issue_count"));
+            counts.sample+=Long.parseLong(values.get("feedback_sample"));
+            counts.sources.add(Map.of("day",row.get("business_date"),"material",row.get("material_id"),"line",row.get("line")));
+        }
+        var result=new ArrayList<Feedback>();
+        groups.forEach((k,c)->result.add(new Feedback(k.sku,k.reason,c.issues,c.sample,c.sources.size(),
+                BigDecimal.valueOf(c.issues).movePointRight(2).divide(BigDecimal.valueOf(c.sample),2,RoundingMode.HALF_UP),c.sources)));
+        result.sort(Comparator.comparingLong(Feedback::issues).reversed().thenComparing(Feedback::sku).thenComparing(Feedback::reason));
+        return result;
+    }
+
     // A warehouse observation is a balance. Never sum across snapshots or substitute today's balance.
     private Object closingStock(String shop,ZoneId zone,LocalDate day,Instant asOf) {
         var end=Timestamp.from(day.plusDays(1).atStartOfDay(zone).toInstant());
@@ -215,8 +248,9 @@ class PeriodReviews {
         var manual=new ArrayList<Map<String,Object>>();
         var observations=s.db.queryForList("""
             select * from (select o.*,row_number() over(partition by sku order by seq desc) rn
-            from daily_observation o where tenant=? and shop_id=? and business_date=?) ranked where rn=1 order by sku
-            """,s.tenant(),shop,day);
+            from daily_observation o join material m on m.tenant=o.tenant and m.id=o.material_id
+            where o.tenant=? and o.shop_id=? and o.business_date=? and m.created_at<=?) ranked where rn=1 order by sku
+            """,s.tenant(),shop,day,Timestamp.from(asOf));
         for (var row:observations) {
             var data=s.decode(row.get("data"),DATA);
             if (data.getOrDefault("available_units","").isBlank() || !data.getOrDefault("stock_mode","").isBlank()) continue;

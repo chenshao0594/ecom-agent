@@ -142,6 +142,20 @@ class Tasks {
             """,status,reason,tenant,task);
         event(tenant,task,status,reason);
     }
+    record Grade(@Min(0) int revision,@NotNull Boolean approved,@NotBlank @Size(max=500) String reason) {}
+    void grade(String task,int line,String actor,Grade input) {
+        var row=s.one("select report from task where tenant=? and id=? and status='DELIVERED'",s.tenant(),task);
+        var report=s.decode(row.get("report"),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+        boolean listed=false;
+        for (var candidate:report.path("items"))
+            if (candidate.at("/candidate/line").asInt(-1)==line && line>0) listed=true;
+        if (!listed) throw bad("该报价行未入选此任务");
+        int current=s.db.queryForObject("select coalesce(max(revision),0) from candidate_grade where tenant=? and task_id=? and quote_line=?",
+                Integer.class,s.tenant(),task,line);
+        if (input.revision!=current) throw conflict("评价已更新，请刷新后重试");
+        s.db.update("insert into candidate_grade(tenant,task_id,quote_line,revision,approved,reason,actor) values(?,?,?,?,?,?,?)",
+                s.tenant(),task,line,current+1,input.approved,input.reason.strip(),actor);
+    }
     Map<String,Object> snapshot(String task) {
         var t=s.one("select "+SUMMARY+",capital_limit,budget_currency,quote_id,evidence_id,use_page,manual_review,controller,report,strategy_snapshot from task where tenant=? and id=?",s.tenant(),task);
         if (t.get("strategy_snapshot")!=null) t.put("strategy_snapshot",s.decode(t.get("strategy_snapshot"),OperatingPlans.STRATEGY));
@@ -155,6 +169,9 @@ class Tasks {
                 }
             }
             t.put("report",report);
+            t.put("grades",s.db.queryForList("""
+                select quote_line,revision,approved,actor,reason,created_at from candidate_grade
+                where tenant=? and task_id=? order by quote_line,revision desc""",s.tenant(),task));
         }
         var plan=new ArrayList<String>();
         plan.add("核对 "+t.get("shop_id")+" 店铺、"+t.get("market")+" 站点的资料和可用额度");

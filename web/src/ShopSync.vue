@@ -3,6 +3,8 @@ import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
+import CampaignPanel from './CampaignPanel.vue'
+import PayoutPanel from './PayoutPanel.vue'
 import SettlementPanel from './SettlementPanel.vue'
 import SellerDesktop from './SellerDesktop.vue'
 type Connection = {
@@ -480,6 +482,22 @@ onUnmounted(() => {
       :yesterday="regionDay(1)"
       @refresh="reportRefresh().catch(fail)"
       @materials="emit('materials')"
+    />
+    <CampaignPanel
+      :focus="connection.id === connectionId && linkedRun === 'ads'"
+      v-if="can('ecom:sync:ads')"
+      :key="'ads-' + connection.id"
+      :path="url + '/' + connection.id + '/ads'"
+      :enabled="shop.enabled && connection.enabled"
+    />
+    <PayoutPanel
+      :initial="connection.id === connectionId && linkedRun === 'payout' ? linkedBatch : ''"
+      v-if="can('ecom:sync:payout') && can('ecom:material:query')"
+      :key="'payout-' + connection.id"
+      :path="url + '/' + connection.id + '/payouts'"
+      :enabled="shop.enabled"
+      :base="base"
+      :materials="materials.filter((m) => m.shop_id === shop.id)"
     />
     <SettlementPanel
       v-if="chosen"

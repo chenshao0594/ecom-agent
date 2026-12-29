@@ -76,15 +76,27 @@ class Operations {
     void draft(String actor,String id,Draft draft) {
         var p=product(actor,id,true);
         checkVersion(p,draft.expectedVersion);
-        Map<String,Object> data=p.get("draft")==null?new LinkedHashMap<>():s.decode(p.get("draft"),OBJECT);
+        var data=new LinkedHashMap<String,Object>();
         data.put("title",draft.title); data.put("description",draft.description); data.put("checks",draft.checks);
-        saveDraft(id,data);
+        saveDraft(id,p,data,true);
     }
     private void checkVersion(Map<String,Object> product,Integer expected) {
         if (expected!=null && expected.intValue()!=((Number)product.get("draft_version")).intValue())
             throw conflict("草案已被修改，请刷新并重新预览");
     }
-    private void saveDraft(String id,Map<String,Object> data) {
+    private void saveDraft(String id,Map<String,Object> product,Map<String,Object> fields,boolean manual) {
+        var previous=product.get("draft")==null?Map.<String,Object>of():s.decode(product.get("draft"),OBJECT);
+        boolean sameTask=Objects.equals(product.get("task_id"),previous.get("editTask"));
+        int changes=sameTask?((Number)previous.get("manualChanges")).intValue():0;
+        int first=sameTask?((Number)previous.get("trackedFrom")).intValue():((Number)product.get("draft_version")).intValue()+1;
+        if (manual && !previous.isEmpty() && fields.entrySet().stream().anyMatch(e->
+                !Objects.toString(e.getValue(),"").strip().equals(Objects.toString(previous.get(e.getKey()),"").strip()))) changes++;
+        var data=new LinkedHashMap<String,Object>();
+        if (manual) data.putAll(previous);
+        data.putAll(fields);
+        data.put("editTask",product.get("task_id"));
+        data.put("manualChanges",changes);
+        data.put("trackedFrom",first);
         s.db.update("update product set draft=?,draft_version=draft_version+1 where tenant=? and id=?",s.encode(data),s.tenant(),id);
     }
     Object listing(String actor,String id,Listing.Request input,boolean save) {
@@ -104,8 +116,8 @@ class Operations {
         var key=UUID.nameUUIDFromBytes(s.encode(pack).getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
         if (save) {
             if (!key.equals(input.previewKey())) throw conflict("生成依据已变化，请重新预览后采用");
-            saveDraft(id,Map.of("title",pack.title(),"description",pack.description(),"checks",String.join("；",pack.checks()),
-                    "pack",pack,"adoptedBy",actor,"adoptedAt",Instant.now().toString()));
+            saveDraft(id,p,Map.of("title",pack.title(),"description",pack.description(),"checks",String.join("；",pack.checks()),
+                    "pack",pack,"adoptedBy",actor,"adoptedAt",Instant.now().toString()),false);
         }
         return Map.of("pack",pack,"previewKey",key);
     }

@@ -36,12 +36,23 @@ const p = defineProps<{
 }>()
 const emit = defineEmits<{ changed: []; go: [page: string, id?: string, shop?: string] }>()
 const caps = p.org.capabilities.split(','),
-  kinds = Object.keys(kindNames).filter((k) =>
-    caps.includes(
-      ['SALES', 'OBSERVATION', 'ORDER_BOOK', 'STOCK_BOOK', 'SETTLEMENT_BOOK', 'PERFORMANCE'].includes(k)
-        ? 'diagnosis'
-        : 'research',
-    ),
+  kinds = Object.keys(kindNames).filter(
+    (k) =>
+      (!['PAYOUT_BOOK', 'BANK_BOOK'].includes(k) || can('ecom:sync:payout')) &&
+      caps.includes(
+        [
+          'SALES',
+          'OBSERVATION',
+          'ORDER_BOOK',
+          'STOCK_BOOK',
+          'SETTLEMENT_BOOK',
+          'PAYOUT_BOOK',
+          'BANK_BOOK',
+          'PERFORMANCE',
+        ].includes(k)
+          ? 'diagnosis'
+          : 'research',
+      ),
   )
 const kind = ref(kinds[0]),
   file = ref<File>(),
@@ -204,6 +215,9 @@ onMounted(() => {
           下载 TikTok 单仓补货样例
         </a>
         · 填写实际平台店铺、模式、SKU 与仓库，销量和补货周期须与该仓口径一致。可另填在途和加急方案。
+      </p>
+      <p v-if="kind === 'PAYOUT_BOOK' || kind === 'BANK_BOOK'">
+        同一店铺、同一完整账期一份文件。仅导入对账所需字段，请勿填写银行卡号和个人信息。到账日可晚于账期。
       </p>
       <p v-if="kind === 'SETTLEMENT_BOOK'">
         按下单经营日合并每个订单。成本仅填平台净额外的货品、物流、广告和售后费用，四项留空时不估算贡献。

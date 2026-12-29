@@ -60,7 +60,8 @@ class Partner(BaseHTTPRequestHandler):
         is_ads = url.path.startswith(actions.ADS)
         is_action = actions.supports(self.command, url.path)
         finance = self.command == "GET" and re.fullmatch(r"/finance/202501/orders/(T[0-9]{8}([123]))/statement_transactions", url.path)
-        if not (is_ads or is_action or finance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
+        category = self.command == "GET" and re.fullmatch(r"/product/202309/categories/5001/(rules|attributes)", url.path)
+        if not (is_ads or is_action or finance or category) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
             return self.reply(404, code=404)
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -86,6 +87,13 @@ class Partner(BaseHTTPRequestHandler):
                 return self.reply(200, {"shops": [{"cipher": cipher, "id": remote, "region": market, "name": "TikTok Shop 合成店铺"}]})
             if q.get("shop_cipher") != cipher:
                 return self.reply(403, code=403)
+            if category:
+                if market == "US" and q.get("category_version") != "v2":
+                    return self.reply(400, code=400)
+                if category.group(1) == "attributes":
+                    return self.reply(200, {"attributes": [{"id": "1", "type": "PRODUCT_PROPERTY", "is_required": True, "name": "面料"}]})
+                return self.reply(200, {"package_dimension": {"is_required": True},
+                                        "product_certifications": [{"id": "2", "name": "演示质检单", "is_required": True}]})
             if finance:
                 order = finance.group(1)
                 index = int(finance.group(2))

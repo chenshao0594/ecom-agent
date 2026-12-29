@@ -25,6 +25,8 @@ type Score = {
   spent: number
   held: number
   wanted: number
+  graded?: number
+  accepted?: number
   picked: number
 }
 type Dashboard = {
@@ -176,6 +178,10 @@ onMounted(load)
               交付 {{ score.delivered }} / {{ score.runs - score.running }} · 交付率
               {{ pct(score.delivered, score.runs - score.running) }} · 候选完成度
               {{ pct(score.picked, score.wanted) }} · 平均 {{ ((score.avg_ms || 0) / 1000).toFixed(2) }} 秒
+            </small>
+            <small>
+              人工认可 {{ score.accepted ?? 0 }} / {{ score.graded ?? 0 }} 款 · 认可率
+              {{ pct(score.accepted ?? 0, score.graded ?? 0) }} · 仅计每款最后一次评价
             </small>
             <small>
               重试或过期 {{ score.retries }} 批 · 人工接管 {{ score.manual_tasks }} 项 · 已结算

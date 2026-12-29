@@ -50,7 +50,13 @@ class TikTokShop {
         return accounts.resolve(tenant).resolve(shop+".json");
     }
     JsonNode writeConfig(String tenant,String shop) {
-        Path path=accountPath(tenant,shop).resolveSibling(shop+".writes.json");
+        return config(tenant,shop,".writes.json");
+    }
+    JsonNode adsConfig(String tenant,String shop) {
+        return config(tenant,shop,".ads.json");
+    }
+    private JsonNode config(String tenant,String shop,String suffix) {
+        Path path=accountPath(tenant,shop).resolveSibling(shop+suffix);
         if (!Files.isRegularFile(path)) return json.createObjectNode();
         try (var input=Files.newInputStream(path)) {
             var data=json.readTree(input);

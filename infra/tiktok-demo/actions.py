@@ -39,6 +39,9 @@ def initial_product(key):
            "price": {"currency": "USD", "sale_price": "30"}, "inventory": []}
     return {"id": key, "status": "DRAFT" if draft else "ACTIVATE", "title": "Sample packing cubes",
             "description": "Seller draft", "main_images": [{"uri": "demo/packing-cubes"}], "update_time": 1,
+            "product_attributes": [] if key == "7997" else [{"id": "1", "values": [{"name": "Polyester"}]}],
+            "certifications": [] if key == "7997" else [{"id": "2", "files": [{"id": "demo-proof"}]}],
+            "package_dimensions": {"length": "20", "width": "10", "height": "5", "unit": "CENTIMETER"},
             "category_chains": [{"id": "5001"}], "skus": [sku]}
 
 
@@ -99,7 +102,15 @@ def ads(method, shop, path, query, body):
     with LOCK:
         state = read(shop)
         if method == "GET" and path == ADS + "advertiser/info/" and json.loads(query["advertiser_ids"]) == [account]:
-            return 200, {"list": [{"advertiser_id": account, "currency": "USD"}]}
+            return 200, {"list": [{"advertiser_id": account, "currency": "USD", "timezone": "America/Los_Angeles"}]}
+        if method == "GET" and path == ADS + "report/integrated/get/" and query.get("advertiser_id") == account:
+            page = int(query["page"])
+            if page not in (1, 2) or query["start_date"] != query["end_date"] or query["data_level"] != "AUCTION_CAMPAIGN":
+                return 400, {}
+            metrics = {"spend": "60.00", "clicks": "1000", "impressions": "12000"} if page == 1 else {
+                       "spend": "12.50", "clicks": "0", "impressions": "800"}
+            return 200, {"page_info":{"page":page,"total_page":2,"total_number":2},
+                         "list":[{"dimensions":{"campaign_id":str(9000+page)},"metrics":metrics}]}
         if method == "GET" and path == ADS + "campaign/get/" and query.get("advertiser_id") == account:
             ids = json.loads(query["filtering"])["campaign_ids"]
             return 200, {"list": [{"advertiser_id": account, "campaign_id": "9001", "budget_mode": "BUDGET_MODE_DAY",

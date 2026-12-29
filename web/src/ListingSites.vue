@@ -26,10 +26,14 @@ type Site = {
   spec: string
   title?: string
   draft_version: number
+  allocation: Record<string, number>
   stock: Stock[]
 }
 type View = {
+  complete?: boolean
+  free?: Record<string, number>
   link: {
+    allocation: Record<string, number>
     revision: number | null
     group_code: string | null
     connection_id: string | null
@@ -52,9 +56,33 @@ const target = ref(''),
 const key = (w: Stock) => JSON.stringify([w.connection_id, w.sku_id])
 const options = computed(() => Array.from(new Map(view.value?.available.map((w) => [key(w), w])).values()))
 const selected = computed(() => view.value?.available.filter((w) => key(w) === target.value) || [])
+const quantities = ref<Record<string, number>>({})
+async function reserve(pool: string) {
+  if (!view.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api(path + '/allocation', 'PUT', {
+      pool,
+      revision: view.value.link.revision,
+      units: quantities.value[pool],
+    })
+    await load()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 async function load() {
   const result = await api<View>(path)
   view.value = result
+  quantities.value = Object.fromEntries(
+    [...new Set(Object.values(result.link.pools || {}))].map((pool) => [
+      pool,
+      result.link.allocation[pool] || 0,
+    ]),
+  )
   code.value = result.link.group_code || ''
   target.value = result.link.connection_id
     ? JSON.stringify([result.link.connection_id, result.link.sku_id])
@@ -118,11 +146,34 @@ onMounted(() => act('read'))
           {{ w.warehouse_id }} · {{ w.available_qty }} 件 · 库存池 {{ w.pool }}
           <small>{{ time(w.observed_at) }} · 请求 {{ w.request_id }} · 批次 {{ w.run_id }}</small>
         </p>
+        <small v-for="(n, k) in site.allocation" :key="k">库存池 {{ k }} · 本站预留 {{ n }} 件</small>
         <button v-if="site.id !== product" @click="emit('open', site.shop_id, site.id)">
           打开本站商品档案
         </button>
       </article>
       <p v-if="!view.link.group_code">此商品尚未关联同款。须先同步本店的 TikTok Shop 库存。</p>
+      <details v-if="view.link.group_code && can('ecom:product:allocate')">
+        <summary>分配本站库存</summary>
+        <p>填写本站预留总量，填 0 释放。预留只用于内部规划，不修改 TikTok Shop 库存。</p>
+        <p v-if="!view.free">权限或库存快照不完整，仅允许减少当前预留。</p>
+        <form
+          class="fields"
+          v-for="pool of Object.keys(quantities)"
+          :key="pool"
+          @submit.prevent="reserve(pool)"
+        >
+          <label>
+            库存池 {{ pool }} · 本站预留
+            <input type="number" v-model.number="quantities[pool]" min="0" step="1" required />
+          </label>
+          <span v-if="view.free" :class="{ alert: view.free[pool] < 0 }">
+            剩余可分配 {{ view.free[pool] }} 件{{ view.free[pool] < 0 ? '，请减少预留' : '' }}
+          </span>
+          <button :disabled="busy || quantities[pool] === (view.link.allocation[pool] || 0)">
+            保存 {{ pool }}
+          </button>
+        </form>
+      </details>
       <template v-if="can('ecom:product:sites')">
         <div class="actions">
           <button :disabled="!options.length || busy" @click="editing = !editing">

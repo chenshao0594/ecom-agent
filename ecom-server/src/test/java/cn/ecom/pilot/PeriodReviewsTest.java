@@ -26,6 +26,21 @@ class PeriodReviewsTest {
     void upload(String type,String csv) {
         materials.upload(tenant,"us",type,new MockMultipartFile("file","a.csv","text/csv",csv.getBytes(StandardCharsets.UTF_8)));
     }
+    @Test void feedbackUsesOneRevisionAndWeightsSamplesAcrossNinetyDays() {
+        s.scoped(tenant,()->{
+            var header="business_date,sku,market,feedback_sample,issue_count,issue_reason\n";
+            upload("OBSERVATION",header+end.minusDays(90)+",A,US,10,10,尺寸\n"+end.minusDays(89)+",A,US,20,4,尺寸\n"+end+",A,US,10,1,尺寸\n");
+            upload("OBSERVATION",header+end+",A,US,80,6,尺寸\n");
+            assertThat(reviews.feedback("us",end,Instant.EPOCH)).isEmpty();
+            var items=reviews.feedback("us",end,Instant.now());
+            assertThat(items).hasSize(1);
+            var topic=items.getFirst();
+            assertThat(topic.days()).isEqualTo(2);
+            assertThat(topic.sample()).isEqualTo(100);
+            assertThat(topic.rate()).isEqualByComparingTo("10");
+            return null;
+        });
+    }
     @Test void closedPeriodsUseLocalCalendar() {
         assertThat(PeriodReviews.interval("WEEK",null,end).to()).isEqualTo(end.minusWeeks(1));
         assertThat(PeriodReviews.interval("MONTH",null,LocalDate.parse("2024-03-01")).to()).isEqualTo("2024-02-29");

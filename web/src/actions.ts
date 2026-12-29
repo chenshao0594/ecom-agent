@@ -34,9 +34,13 @@ export const fieldNames: Record<string, string> = {
   description: '刊登描述',
   images: '主图数',
   categories: '类目层级数',
+  leafCategory: '末级类目',
+  requiredChecks: '平台草稿必填项预检',
   budgetMode: '预算类型',
   checks: '发布核查依据',
   draftVersion: '刊登草案版本',
+  manualChanges: '人工改稿次数',
+  trackedFrom: '改稿统计起始版本',
   supplier: '供应商',
   quantity: '采购件数',
   unitPrice: '采购单价',
@@ -87,6 +91,9 @@ export type ActionDetail = ActionRow & {
   product_id: string | null
   before_data: { values: Record<string, string>; reference: string }
   proposed: Record<string, string>
+  timing?: Partial<
+    Record<'research' | 'preparation' | 'approval' | 'executionWait' | 'verification' | 'total', number>
+  >
   events: {
     revision: number
     state: string
