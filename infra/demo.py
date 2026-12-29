@@ -156,6 +156,10 @@ def period_samples(merchant):
                     "business_date,sku,market,feedback_sample,issue_count,issue_reason\n"
                     f"{closing-timedelta(days=12)},TR-HISTORY,US,40,6,尺寸偏小\n"
                     f"{closing-timedelta(days=5)},TR-HISTORY,US,60,4,尺寸偏小\n")
+    merchant.upload("OBSERVATION", "demo-feedback-groups.csv",
+                    "business_date,sku,market,feedback_sample,issue_count,issue_reason\n"
+                    f"{closing-timedelta(days=53)},TR-GROUP,US,50,5,拉链卡住\n"
+                    f"{closing-timedelta(days=9)},TR-GROUP,US,100,6,拉链卡顿\n")
     merchant.upload("OBSERVATION", "demo-month-end.csv",
                     "business_date,sku,market,available_units,avg_daily_units,replenishment_days\n"
                     f"{closing},TR-REVIEW,US,90,10,12\n")

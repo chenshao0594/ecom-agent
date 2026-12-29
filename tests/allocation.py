@@ -22,6 +22,27 @@ try:
     i = codes.index(200)
     assert attempt(i)==409
     assert admin.api("GET",paths[1-i])["free"]["SHARED"]==90
+    locks=paths[i]+"/locks"
+    application={"revision":views[i]["link"]["revision"]+1,"pool":"SHARED","units":150}
+    reader.api("POST",locks,json=application,status=403)
+    cancelled=locks+"/"+admin.api("POST",locks,json=application)["id"]
+    admin.api("POST",cancelled+"/cancel")
+    admin.api("POST",cancelled+"/approve",status=409)
+    order=locks+"/"+admin.api("POST",locks,json=application)["id"]
+    admin.api("POST",locks,json=application,status=409)
+    admin.api("POST",order+"/verify",status=409)
+    reader.api("POST",order+"/verify",status=403)
+    admin.api("PUT",paths[i]+"/allocation",json={**application,"units":0},status=409)
+    admin.api("POST",order+"/approve")
+    admin.api("POST",order+"/approve")
+    active=admin.api("GET",paths[i])["locks"][0]
+    assert active["state"]=="LOCKED" and active["lock_ref"]
+    admin.api("POST",order+"/cancel",status=409)
+    admin.api("POST",order+"/release")
+    admin.api("POST",order+"/release")
+    done=admin.api("GET",paths[i])["locks"][0]
+    assert done["state"]=="RELEASED" and done["release_ref"]
+    assert admin.api("GET",paths[i])["free"]["SHARED"]==90
     info = admin.api("GET",paths[i])["link"]
     admin.api("PUT",paths[i],json={"revision":info["revision"],"pools":{}},status=409)
 finally:
@@ -29,4 +50,4 @@ finally:
         if code==200:
             admin.api("PUT",paths[i]+"/allocation",json={"revision":views[i]["link"]["revision"]+1,"pool":"SHARED","units":0})
 assert admin.api("GET",paths[0])["free"]["SHARED"]==240
-print("共享库存并发预留、授权隔离、旧版冲突、解除保护和释放已通过")
+print("仓库锁库与释放查回、共享库存并发预留、授权隔离、旧版冲突、解除保护和释放已通过")

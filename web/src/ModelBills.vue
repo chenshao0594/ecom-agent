@@ -23,7 +23,7 @@ type Snapshot = {
   reviews?: Review[]
   id?: string
   ledger: Entry[]
-  history: { id: string; actor: string; checked_at: string }[]
+  history: { id: string; actor: string; checked_at: string; source_digest?: string }[]
   rows?: { reference: string; status: string; local?: Entry; provider?: Entry }[]
 }
 const month = ref(p.month),
@@ -123,11 +123,18 @@ function clear() {
   sheet.value = ''
   error.value = ''
 }
-async function read(id = '', save = false) {
+async function read(id = '', save = false, feed = false) {
   const url = p.path + '/bills?engine=' + engine.value + '&month=' + month.value
   busy.value = true
   error.value = ''
   try {
+    if (feed)
+      id = (
+        await api<{ id: string }>(
+          p.path + '/bills/requests?engine=' + engine.value + '&month=' + month.value,
+          'POST',
+        )
+      ).id
     if (save) {
       const lines = sheet.value.trim().split(/\r?\n/)
       if (lines.shift()?.trim() !== 'reference,input,output,usd' || !lines.length)
@@ -177,6 +184,9 @@ const summary = (e?: Entry) =>
         </select>
       </label>
       <button :disabled="busy || !month" @click="read()">读取用量明细</button>
+      <button :disabled="busy || !month" @click="read('', false, true)">
+        {{ engine === 'REPLAY' ? '读取模拟请求文件' : '读取项目请求文件' }}
+      </button>
     </div>
     <details>
       <summary>供应商项目月费</summary>
@@ -237,7 +247,8 @@ const summary = (e?: Entry) =>
           :disabled="busy"
         >
           <option v-for="h in state.history" :key="h.id" :value="h.id">
-            {{ time(h.checked_at) }} · {{ h.actor }}
+            {{ time(h.checked_at) }} · {{ h.actor }} ·
+            {{ h.source_digest ? '请求文件 ' + h.source_digest.slice(0, 10) : '粘贴导入' }}
           </option>
         </select>
         <p>

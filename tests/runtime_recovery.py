@@ -43,6 +43,8 @@ def main():
         time.sleep(0.4)
     user.api("POST", login + "/" + ticket + "/takeover")
     subprocess.run([*compose, "restart", "computer"], check=True)
+    assert user.api("GET", login)["jobs"][0]["state"] == "MANUAL"
+    subprocess.run([*compose, "restart", "seller-desktop"], check=True)
     until = time.monotonic() + 55
     while time.monotonic() < until:
         interrupted = user.api("GET", login)["jobs"][0]

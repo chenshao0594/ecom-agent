@@ -10,6 +10,7 @@ from pathlib import Path
 ROOT = Path(os.environ.get("DEMO_STATE_DIR", "/state"))
 LOCK = threading.Lock()
 PRODUCT = re.compile(r"/product/202309/products/(700[1-3]|79[0-9]{2,12})(/(partial_edit|prices/update))?")
+WAREHOUSE = re.compile(r"/v1/inventory-locks/([a-f0-9-]{36})")
 PURCHASE = re.compile(r"/v1/purchase-orders/([A-Za-z0-9][A-Za-z0-9_-]{0,79})")
 ADS = "/open_api/v1.3/"
 
@@ -47,7 +48,7 @@ def initial_product(key):
 
 def supports(method, path):
     m = PRODUCT.fullmatch(path)
-    return bool((method == "POST" and path == "/product/202309/products") or (m and ((method == "GET" and not m[3]) or (method == "POST" and m[3])))
+    return bool(WAREHOUSE.fullmatch(path) or (method == "POST" and path == "/product/202309/products") or (m and ((method == "GET" and not m[3]) or (method == "POST" and m[3])))
                 or (PURCHASE.fullmatch(path) and method in {"GET", "POST"}))
 
 
@@ -139,3 +140,31 @@ def ads(method, shop, path, query, body):
             save(shop, state)
             return 200, {}
         return 404, {}
+
+def warehouse(method, shop, key, body):
+    with LOCK:
+        state = read(shop)
+        holds = state.setdefault("warehouse", {})
+        old = holds.get(key)
+        if method == "GET":
+            return (200, old) if old else (404, {})
+        goal = body["status"]
+        if body["operationId"] != key+"-"+goal or goal not in ("LOCKED","RELEASED"):
+            return 400, {}
+        if old:
+            if any(body[k]!=old[k] for k in ("sku","units","pool","orderId","accountId")):
+                return 409, {}
+            if goal==old["status"]:
+                return 200, old
+            if goal!="RELEASED" or old["status"]!="LOCKED":
+                return 409, {}
+        elif goal=="LOCKED":
+            used=sum(h["units"] for h in holds.values()
+                     if h["status"]=="LOCKED" and h["sku"]==body["sku"] and h["pool"]==body["pool"])
+            if used+body["units"]>240:
+                body["status"]="REJECTED"
+        else:
+            return 409, {}
+        holds[key]=body
+        save(shop,state)
+        return 200,body

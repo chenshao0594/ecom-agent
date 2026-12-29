@@ -50,6 +50,14 @@ class SellerLoginTest {
         return s.scoped(tenant,()->login.action("us",tenant,session,job,command));
     }
     String status() { return (String)s.one("select state from seller_login where tenant=? and id=?",tenant,job).get("state"); }
+    @Test void loginUsesShopLocaleAndRejectsChangedTimeZone() {
+        assertThat(SellerLogin.locale("GB")).isEqualTo("en-GB");
+        assertThat(SellerLogin.locale("JP")).isEqualTo("ja-JP");
+        assertThat(SellerLogin.locale("DE")).isEqualTo("de-DE");
+        open();
+        s.db.update("update shop set time_zone='America/Los_Angeles' where tenant=?",tenant);
+        assertThatThrownBy(()->login.desktop(ref,"scope")).hasMessageContaining("失效");
+    }
     void open() {
         String key=id();
         job=start(key);
@@ -58,6 +66,7 @@ class SellerLoginTest {
         assertThat(login.claim(java.util.List.of(tenant))).isEmpty();
         var claim=login.claim(java.util.List.of("other"));
         assertThat(claim.get("id")).isEqualTo(job);
+        assertThat(claim.get("region")).isEqualTo(Map.of("locale","en-US","zone","UTC"));
         nonce=(String)claim.get("nonce");
         ref=new SellerLogin.Ref(tenant,job,(String)claim.get("run"));
         login.desktop(ref,"opened");

@@ -1,5 +1,8 @@
 """One research agent. Only the business service may dispatch a run."""
 import asyncio
+import csv
+import io
+import re
 import hmac
 import json
 import logging
@@ -41,6 +44,25 @@ class Job(BaseModel):
 def authenticated(authorization: str = Header(default="")):
     if not hmac.compare_digest(authorization, "Bearer " + os.environ["AGENT_KEY"]):
         raise HTTPException(403)
+
+
+def project_credentials(tenant, project):
+    """Only the agent sees inference keys. A stale Java policy cannot select a different project."""
+    if not project or not re.fullmatch(r"proj_[A-Za-z0-9_-]{1,120}", project):
+        return None
+    try:
+        directory = Path(os.getenv("MODEL_KEYS_DIR", ".local/inference"))
+        settings = json.loads((directory / "keys.json").read_text(encoding="utf8"))
+        account = settings[tenant]
+        key = account["apiKey"]
+        if account["project"] != project or not isinstance(key, str) or not re.fullmatch(r"[!-~]{1,1024}", key):
+            return None
+        for name, value in settings.items():
+            if name != tenant and (value["project"] == project or value["apiKey"] == key):
+                return None
+        return {"api_key": key, "project": project}
+    except (OSError, KeyError, ValueError, TypeError):
+        return None
 
 
 def rules(candidates: list[dict], wanted: int) -> list[Pick]:
@@ -134,10 +156,11 @@ async def execute(job: Job):
                 method = "本地模拟计量 · 资金适配与保守利润率排序 v2"
             else:
                 model = os.environ.get("OPENAI_MODEL", "").strip()
-                if not model or model != plan["model"] or not os.environ.get("OPENAI_API_KEY"):
+                credentials = project_credentials(job.tenant, plan.get("project"))
+                if not model or model != plan["model"] or not credentials:
                     await post("usage", {"input": 0, "output": 0})
                     raise ValueError("deployment mismatch")
-                async with AsyncOpenAI(timeout=45, max_retries=0) as sdk:
+                async with AsyncOpenAI(**credentials, timeout=45, max_retries=0) as sdk:
                     answer = await sdk.chat.completions.create(
                         model=model, max_completion_tokens=plan["maxOutput"],
                         response_format={"type": "json_object"}, messages=messages)
@@ -200,7 +223,10 @@ def summarize(rows):
 
 @app.get("/benchmark", dependencies=[Depends(authenticated)])
 def benchmark():
-    suite = benchmark_cases()
+    return run_benchmark(benchmark_cases())
+
+
+def run_benchmark(suite):
     rows = []
     for case in suite:
         candidates = []
@@ -217,7 +243,57 @@ def benchmark():
     return summarize(rows)
 
 
+def parse_samples(text):
+    records = csv.reader(io.StringIO(text.removeprefix("\ufeff")), strict=True)
+    if next(records, None) != "industry,case_id,sku,price,profit_low,budget,rank".split(","):
+        raise ValueError("请按模板保留表头")
+    groups = {}
+    for n, row in enumerate(records, 2):
+        if len(row) != 7:
+            raise ValueError(f"第 {n} 条记录列数不符")
+        industry, label, sku, price, profit, budget, rank = (x.strip() for x in row)
+        if not all(re.fullmatch(r"[\w. -]{1,48}", v) for v in (industry, label, sku)):
+            raise ValueError(f"第 {n} 条记录的行业、案例编号或商品代号无效")
+        if (not re.fullmatch(r"\d{1,9}(\.\d{1,4})?", price) or Decimal(price) <= 0
+                or profit and not re.fullmatch(r"-?\d{1,9}(\.\d{1,4})?", profit)
+                or budget not in ("", "预算内", "可能超出预算", "资料待补", "超出预算")
+                or rank not in ("", "1", "2", "3")):
+            raise ValueError(f"第 {n} 条记录的价格、利润、预算或名次无效")
+        case = groups.setdefault(label, dict(industry=industry, label=label, products=[], options=[], ranks={}))
+        if (industry != case["industry"] or sku in case["products"] or len(case["products"]) >= 20
+                or rank and int(rank) in case["ranks"]):
+            raise ValueError(f"请核对案例 {label} 的行业、重复商品与名次，每组最多 20 款")
+        case["products"].append(sku)
+        case["options"].append([price, profit or None] + ([budget] if budget else []))
+        if rank:
+            case["ranks"][int(rank)] = len(case["products"])
+    if not 1 <= len(groups) <= 100:
+        raise ValueError("每份文件需有 1 至 100 组案例")
+    for case in groups.values():
+        ranks = case.pop("ranks")
+        if len(case["products"]) < 2 or not ranks or sorted(ranks) != list(range(1, len(ranks)+1)):
+            raise ValueError(f"案例 {case['label']} 至少需要两款商品，名次从 1 起连续填写")
+        case["expected"] = [ranks[k] for k in sorted(ranks)]
+    return list(groups.values())
+
+
+class Samples(BaseModel):
+    csv: str = Field(max_length=200000)
+
+
+@app.post("/benchmark/industry", dependencies=[Depends(authenticated)])
+def industry(req: Samples):
+    try:
+        result = run_benchmark(parse_samples(req.csv))
+        result["suite"] = "industry-rules-v2"
+        return result
+    except (ValueError, csv.Error) as exc:
+        raise HTTPException(400, detail=str(exc)) from None
+
+
 class Trial(BaseModel):
+    tenant: str
+    project: str
     engine: str
     model: str
     run: UUID
@@ -249,9 +325,10 @@ async def trial(req: Trial):
     if req.engine == "REPLAY":
         report = benchmark()
         return {"input": (size+2)//3, "output": 64, "reference": "trial-"+str(req.run), "report": report}
-    if req.engine != "LIVE" or not os.getenv("OPENAI_API_KEY") or req.model != os.getenv("OPENAI_MODEL","").strip():
+    credentials = project_credentials(req.tenant, req.project)
+    if req.engine != "LIVE" or not credentials or req.model != os.getenv("OPENAI_MODEL","").strip():
         return {"unavailable": True}
-    async with AsyncOpenAI(timeout=42, max_retries=0) as sdk:
+    async with AsyncOpenAI(**credentials, timeout=42, max_retries=0) as sdk:
         answer = await sdk.chat.completions.create(model=req.model, max_completion_tokens=800,
             response_format={"type": "json_object"}, messages=[{"role":"user","content":prompt}])
     if not answer.usage:

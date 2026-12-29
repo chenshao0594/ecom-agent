@@ -67,7 +67,17 @@ type Snapshot = {
   }[]
 }
 type Dictionary = { revision: number; terms: Record<string, string> }
+type SampleWindow = { issues: number; sample: number; rate: number | null }
+type Cluster = {
+  sku: string
+  label: string
+  reasons: string[]
+  previous: SampleWindow
+  current: SampleWindow
+  change: number | null
+}
 type Report = {
+  clusters?: Cluster[]
   dictionary?: Dictionary
   zone: string
   current: Period
@@ -140,6 +150,25 @@ function show(response: Review) {
   aliases.value = Object.entries(response.dictionary?.terms ?? {})
     .map(([a, b]) => a + '=' + b)
     .join('\n')
+}
+function suggest(group: Cluster) {
+  const existing = aliases.value
+    .split('\n')
+    .map((line) => line.split('=').map((word) => word.trim().replace(/\s+/g, ' ')))
+  if (existing.some(([word]) => word === group.label)) {
+    error.value = '统一名称已有其他映射，请先检查当前规则'
+    return
+  }
+  const lines = group.reasons.filter(
+    (term) => term !== group.label && !existing.some(([key, value]) => key === term || value === term),
+  )
+  aliases.value = [aliases.value.trim(), ...lines.map((term) => term + '=' + group.label)]
+    .filter(Boolean)
+    .join('\n')
+  error.value = lines.length ? '' : '建议词已在编辑区，请检查规则'
+}
+function describeWindow(w: SampleWindow) {
+  return w.rate == null ? '无样本' : w.issues + ' / ' + w.sample + ' 条（' + w.rate + '%）'
 }
 async function updateTopics() {
   if (!result.value?.dictionary || busy.value) return
@@ -349,11 +378,34 @@ onMounted(() => load())
       <template v-if="report.feedback">
         <h3>月末回看 90 天买家反馈</h3>
         <p>此报告使用店铺归并规则 v{{ report.dictionary?.revision ?? 0 }}</p>
+        <template v-if="report.clusters?.length">
+          <h4>相近反馈归并建议</h4>
+          <small>按同款商品的中英文常见短语匹配。问题占比以各期上报样本计算，变化不代表经营收益。</small>
+          <div v-for="group in report.clusters" :key="JSON.stringify([group.sku, group.label])" class="inset">
+            <strong>{{ group.sku }} · {{ group.reasons.join('、') }} → {{ group.label }}</strong>
+            <p>
+              前 45 天 {{ describeWindow(group.previous) }} · 近 45 天 {{ describeWindow(group.current) }}
+            </p>
+            <small>
+              {{ group.change == null ? '样本不足，无法比较' : '占比变化 ' + group.change + ' 个百分点' }}
+            </small>
+          </div>
+        </template>
         <details v-if="canGenerate && result?.dictionary && shop.enabled">
           <summary>维护本店同义词 · 当前 v{{ result.dictionary.revision }}</summary>
           <p>
             仅归并完全匹配的表述。每行填写 原词=统一名称，清空可取消。保存后重算当前月报，历史版本保持原样。
           </p>
+          <template v-if="report.dictionary?.revision === result.dictionary.revision">
+            <button
+              v-for="group in report.clusters"
+              :key="JSON.stringify([group.sku, group.label])"
+              :disabled="busy"
+              @click="suggest(group)"
+            >
+              填入归并建议 · {{ group.sku }} · {{ group.label }}
+            </button>
+          </template>
           <label>
             归并规则
             <textarea v-model="aliases" rows="4" placeholder="尺码偏小=尺寸偏小" />

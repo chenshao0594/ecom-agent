@@ -12,16 +12,19 @@ import static cn.ecom.pilot.Store.*;
 
 @RestController
 @RequestMapping("/api/platform/usage/{tenant}/research/bills")
-@PreAuthorize("@ss.hasPermission('system:usage:configure') and @ss.hasPermission('system:usage:query')")
 class ModelBills {
+    private static final String MANAGE="@ss.hasPermission('system:usage:configure') and @ss.hasPermission('system:usage:query')";
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(ModelBills.class);
     private final Store s;
     private final ProjectCosts costs;
     private final UsageRecovery recovery;
     ModelBills(Store s,ProjectCosts costs,UsageRecovery recovery) { this.s=s;this.costs=costs;this.recovery=recovery; }
+    @PreAuthorize(MANAGE)
     @PostMapping("/{id}/recover") void confirm(@PathVariable String tenant,@PathVariable String id,
             Principal actor,@Valid @RequestBody UsageRecovery.Link link) {
         recovery.confirm(tenant,id,actor.getName(),link);
     }
+    @PreAuthorize(MANAGE)
     @GetMapping("/project") Object costs(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,
                                         @RequestParam(required=false) String id) {
         var history=s.db.queryForList("""
@@ -31,6 +34,7 @@ class ModelBills {
                 tenant,engine,month,id==null?history.getFirst().get("id"):id);
         return Map.of("history",history,"id",row.get("id"),"statement",s.decode(row.get("payload"),new TypeReference<ProjectCosts.Statement>(){}));
     }
+    @PreAuthorize(MANAGE)
     @PostMapping("/project") Object pull(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,Principal actor) {
         var rows=ledger(tenant,engine,month);
         var statement=costs.fetch(tenant,engine,month,rows);
@@ -87,11 +91,12 @@ class ModelBills {
         if (rows.stream().anyMatch(r->!refs.add(r.reference))) throw conflict("系统用量存在重复请求号，请核查账单来源");
         return rows;
     }
+    @PreAuthorize(MANAGE)
     @GetMapping Object get(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,
                            @RequestParam(required=false) String id) {
         var runs=ledger(tenant,engine,month);
         var history=s.db.queryForList("""
-            select id,actor,checked_at from model_bill where tenant=? and engine=? and month_key=? order by checked_at desc limit 50""",
+            select id,actor,checked_at,source_digest from model_bill where tenant=? and engine=? and month_key=? order by checked_at desc limit 50""",
             tenant,engine,month);
         var out=new LinkedHashMap<String,Object>();
         out.put("history",history);out.put("ledger",runs);
@@ -110,6 +115,7 @@ class ModelBills {
         return out;
     }
     record Decision(@NotBlank String reference,@Min(0) int revision,boolean reviewed,@NotBlank @Size(max=500) String note) {}
+    @PreAuthorize(MANAGE)
     @PutMapping("/{id}/review")
     void review(@PathVariable String tenant,@PathVariable String id,Principal actor,@Valid @RequestBody Decision decision) {
         s.scoped(tenant,()->{
@@ -131,20 +137,43 @@ class ModelBills {
             return null;
         });
     }
+    @PreAuthorize(MANAGE)
     @PostMapping Object reconcile(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,
                       Principal actor,@Valid @RequestBody Invoice invoice) {
+        return save(tenant,engine,month,actor.getName(),invoice.entries,null);
+    }
+    @PreAuthorize(MANAGE)
+    @PostMapping("/requests") Object requests(@PathVariable String tenant,@RequestParam String engine,
+                                                @RequestParam String month,Principal actor) {
+        var feed=costs.requests(tenant,engine,month,false);
+        return save(tenant,engine,month,actor.getName(),feed.entries(),feed.digest());
+    }
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=3600000,initialDelayString="${ecom.initial-delay-ms:1500}")
+    void poll() {
+        var current=java.time.YearMonth.now(java.time.ZoneOffset.UTC);
+        for (String tenant:costs.feeds()) for (var period:List.of(current.minusMonths(1),current)) {
+            try {
+                var feed=costs.requests(tenant,"LIVE",period.toString(),true);
+                if (feed!=null) save(tenant,"LIVE",period.toString(),"billing-import",feed.entries(),feed.digest());
+            } catch (RuntimeException problem) {
+                log.warn("请求账单未导入，请核对企业 {} 的项目与 {} 明细文件",tenant,period);
+            }
+        }
+    }
+    private Object save(String tenant,String engine,String month,String actor,List<Entry> entries,String digest) {
         return s.scoped(tenant,()->{
             s.lockWorkspace(tenant);
             var runs=ledger(tenant,engine,month);
             if (runs.size()>5000) throw bad("该月超过 5000 笔，不生成部分核对结果");
-            String result=s.encode(compare(runs,invoice.entries));
+            String result=s.encode(compare(runs,entries));
             var last=s.db.queryForList("""
-                    select id,result from model_bill where tenant=? and engine=? and month_key=? order by checked_at desc limit 1""",
-                    tenant,engine,month);
+                    select id,result from model_bill where tenant=? and engine=? and month_key=?
+                    and (source_digest is null) = ? order by checked_at desc limit 1""",
+                    tenant,engine,month,digest==null);
             if (!last.isEmpty() && result.equals(last.getFirst().get("result"))) return Map.of("id",last.getFirst().get("id"));
             String id=id();
-            s.db.update("insert into model_bill(tenant,id,actor,engine,month_key,result) values(?,?,?,?,?,?)",tenant,id,actor.getName(),engine,month,result);
-            s.record(tenant,actor.getName(),id,"核对模型账单 "+engine+" "+month);
+            s.db.update("insert into model_bill(tenant,id,actor,engine,month_key,result,source_digest) values(?,?,?,?,?,?,?)",tenant,id,actor,engine,month,result,digest);
+            s.record(tenant,actor,id,"核对模型账单 "+engine+" "+month);
             return Map.of("id",id);
         });
     }

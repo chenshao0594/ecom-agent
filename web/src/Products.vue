@@ -251,6 +251,7 @@ onMounted(() =>
       :base="base"
       :product="item.id"
       @open="(store, id) => emit('go', 'products', id, store)"
+      @publish="(store, id) => emit('go', 'actions', 'cross-' + item!.id + '~' + id, store)"
     />
     <CreativeStudio
       v-if="item.draft && can('ecom:product:update')"

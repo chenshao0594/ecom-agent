@@ -53,12 +53,94 @@ class ProjectCosts {
             days.put(day,value);
         }
     }
+    // Keep ownership when an operator edits the two mounted files or rolls back a policy.
+    // The unique key also fences two concurrent first publications on different nodes.
+    private boolean knownOwner(String tenant,String project) {
+        var owners=s.db.queryForList("select tenant from model_project_owner where project_id=?",String.class,project);
+        if (owners.isEmpty()) return false;
+        if (!tenant.equals(owners.getFirst())) throw conflict("项目已有其他企业的历史绑定，不能重新分配");
+        return true;
+    }
+    void claim(String tenant,String project) {
+        if (knownOwner(tenant,project)) return;
+        try {
+            s.db.update("insert into model_project_owner(project_id,tenant) values(?,?)",project,tenant);
+        } catch (org.springframework.dao.DuplicateKeyException e) {
+            throw conflict("项目绑定已发生变化，请刷新后核对");
+        }
+    }
+    String binding(String tenant) {
+        try {
+            var config=s.json.readTree(Files.readString(file));
+            if (config!=null) {
+                var id=project(config.path("projects"),tenant);
+                knownOwner(tenant,id);
+                return id;
+            }
+        } catch (IOException e) { throw conflict("请配置企业独占的模型项目"); }
+        throw conflict("模型项目配置无效");
+    }
+    void verifyPeriod(String tenant,String project,YearMonth month) {
+        knownOwner(tenant,project);
+        if (s.db.queryForObject("""
+            select count(*) from research_policy p where p.tenant=? and p.engine='LIVE'
+            and (p.project_id is null or p.project_id<>?) and (
+            exists(select 1 from research_run r where r.tenant=p.tenant and r.revision=p.revision and r.month_key=?)
+            or exists(select 1 from model_trial t where t.tenant=p.tenant and t.revision=p.revision and t.month_key=?))""",
+            Integer.class,tenant,project,month.toString(),month.toString())!=0)
+            throw conflict("本月包含其他项目或未绑定的历史版本，请按请求核对");
+    }
+    List<String> feeds() {
+        if (!Files.isRegularFile(file)) return List.of();
+        try {
+            var tenants=s.json.readTree(Files.readString(file)).path("autoRequests");
+            var names=new TreeSet<String>();
+            if (tenants.isArray()) for (var v:tenants)
+                if (v.isTextual() && v.asText().matches("[a-zA-Z0-9_-]{1,64}")) names.add(v.asText());
+            return List.copyOf(names);
+        } catch (IOException e) { throw conflict("请检查账单项目配置"); }
+    }
+    record Feed(String digest,List<ModelBills.Entry> entries) {}
+    Feed requests(String tenant,String engine,String month,boolean scheduled) {
+        if (!month.matches("[0-9]{4}-(0[1-9]|1[0-2])")) throw bad("账期无效");
+        String project,text;
+        if ("REPLAY".equals(engine) && demo) {
+            project="demo-"+tenant;
+            text="project,month,reference,input,output,usd\n"+project+","+month+",demo-export,100,30,0.00016";
+        } else if ("LIVE".equals(engine)) {
+            project=binding(tenant);
+            verifyPeriod(tenant,project,YearMonth.parse(month));
+            var source=file.resolveSibling("requests").resolve(project).resolve(month+".csv");
+            if (scheduled && Files.notExists(source)) return null;
+            try (var in=Files.newInputStream(source,LinkOption.NOFOLLOW_LINKS)) {
+                byte[] bytes=in.readNBytes(2000001);
+                if (bytes.length>2000000) throw bad("请求账单不能超过 2 MB");
+                text=new String(bytes,StandardCharsets.UTF_8);
+            } catch(IOException e) { throw conflict("无法读取请求明细，请核对项目和账期文件"); }
+        } else throw bad("来源未启用");
+        return parse(text,project,month);
+    }
+    static Feed parse(String text,String project,String month) {
+        var rows=text.replaceFirst("^\\uFEFF","").lines().toList();
+        if (rows.size()<2 || rows.size()>5001 || !"project,month,reference,input,output,usd".equals(rows.getFirst()))
+            throw bad("请求账单需按模板提供 1 至 5000 行明细");
+        var entries=new ArrayList<ModelBills.Entry>();
+        for (int i=1;i<rows.size();i++) {
+            var v=rows.get(i).split(",",-1);
+            if (v.length!=6 || !v[0].equals(project) || !v[1].equals(month) || !v[2].matches("[a-zA-Z0-9._:-]{1,160}")
+                    || !v[3].matches("[0-9]{1,9}") || !v[4].matches("[0-9]{1,9}")
+                    || !v[5].matches("[0-9]{1,10}([.][0-9]{1,8})?")) throw bad("请求明细的项目、月份或格式错误，行号 "+(i+1));
+            entries.add(new ModelBills.Entry(v[2],Integer.valueOf(v[3]),Integer.valueOf(v[4]),new BigDecimal(v[5])));
+        }
+        return new Feed(TikTokShop.digest(text),entries);
+    }
     private String live(String tenant,YearMonth month,Map<LocalDate,BigDecimal> days) {
         if (!month.isBefore(YearMonth.now(ZoneOffset.UTC))) throw bad("正式费用仅可读取已结束的 UTC 月");
         if (!Files.isRegularFile(file)) throw conflict("未配置模型供应商账单项目");
         try {
             var config=s.json.readTree(Files.readString(file));
             String project=project(config.path("projects"),tenant),key=field(config,"adminKey");
+            verifyPeriod(tenant,project,month);
             if (!key.matches("[!-~]{1,1024}")) throw conflict("账单配置无效");
             long from=month.atDay(1).toEpochDay()*86400;
             long to=month.plusMonths(1).atDay(1).toEpochDay()*86400;

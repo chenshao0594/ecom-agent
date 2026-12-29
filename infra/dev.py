@@ -37,7 +37,7 @@ if __name__ == "__main__":
             start([sys.executable, "server.py"], "infra/tiktok-demo", TIKTOK_DEMO_SECRET=demo_secret,
                   DEMO_LISTEN="127.0.0.1", DEMO_PORT="18090", DEMO_STATE_DIR=str(root / ".local/demo-receiver"))
         start([java, "-jar", "target/ecom-server-0.1.0.jar"], "ecom-server",
-              ("DATABASE_PASSWORD","REDIS_PASSWORD","MIGRATION_PASSWORD","DEMO_PASSWORD","PLATFORM_PASSWORD","AGENT_KEY","COMPUTER_KEY","RESEARCH_SOURCE","OPENAI_MODEL"),
+              ("DATABASE_PASSWORD","REDIS_PASSWORD","MIGRATION_PASSWORD","DEMO_PASSWORD","PLATFORM_PASSWORD","AGENT_KEY","COMPUTER_KEY","SELLER_DESKTOP_KEY","RESEARCH_SOURCE","OPENAI_MODEL"),
               DATABASE_URL="jdbc:mysql://127.0.0.1:" + config.get("DB_DEV_PORT","53306") + "/ecom?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&sslMode=DISABLED",
               REDIS_PORT=config.get("REDIS_DEV_PORT","56379"),
               MODEL_BILLING_DIR=str(root / config.get("MODEL_BILLING_DIR",".local/billing")),
@@ -45,9 +45,11 @@ if __name__ == "__main__":
               TIKTOK_DEMO_URL="http://127.0.0.1:18090", TIKTOK_DEMO_SECRET=demo_secret,
               SERVER_PORT="18780", SERVER_ADDRESS="127.0.0.1", AGENT_URL=agent)
         start([uvicorn,"main:app","--host","127.0.0.1","--port","18101","--no-access-log"], "ecom-agent",
-              ("AGENT_KEY","OPENAI_MODEL","OPENAI_API_KEY"), SERVER_URL=server, COMPUTER_URL=computer)
+              ("AGENT_KEY","OPENAI_MODEL"), MODEL_KEYS_DIR=str(root / config.get("MODEL_KEYS_DIR",".local/inference")), SERVER_URL=server, COMPUTER_URL=computer)
         start([uvicorn,"main:app","--host","127.0.0.1","--port","18102","--no-access-log"], "ecom-computer",
-              ("COMPUTER_KEY","CHROMIUM_EXECUTABLE","CATALOG_DIR","CHROMIUM_SANDBOX"), SERVER_URL=server)
+              ("COMPUTER_KEY","CHROMIUM_EXECUTABLE","CATALOG_DIR","CHROMIUM_SANDBOX"), SERVER_URL=server, BROWSER_ROLE="research")
+        start([uvicorn,"main:app","--host","127.0.0.1","--port","18103","--no-access-log"], "ecom-computer",
+              ("SELLER_DESKTOP_KEY","CHROMIUM_SANDBOX"), SERVER_URL=server, BROWSER_ROLE="seller")
         start(["node","node_modules/vite/bin/vite.js","--host","127.0.0.1"],"web")
         while all(p.poll() is None for p in processes):
             time.sleep(0.5)

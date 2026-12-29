@@ -17,7 +17,7 @@ import isolation
 from tempfile import TemporaryDirectory
 import httpx
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from playwright.async_api import async_playwright
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -42,6 +42,9 @@ class Session:
 
 
 sessions: dict[UUID, Session] = {}
+ROLE = os.getenv("BROWSER_ROLE", "research")
+if ROLE not in ("research", "seller"):
+    raise ValueError("BROWSER_ROLE must be research or seller")
 ROOT = Path(__file__).resolve().parent
 
 
@@ -57,16 +60,18 @@ async def lifespan(app):
                 browser = await pw.chromium.launch(chromium_sandbox=True, env=isolation.environment(directory))
                 await browser.close()
         app.state.pw = pw
-        seller = asyncio.create_task(desktop.worker(app, sessions))
+        jobs = [asyncio.create_task(desktop.worker(app, sessions))] if ROLE == "seller" else []
         yield
-        jobs = [seller, *(s.worker for s in sessions.values())]
+        jobs.extend(s.worker for s in sessions.values())
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
 
 
 app = FastAPI(title="Ecom 只读调研现场", lifespan=lifespan)
-app.include_router(desktop.router)
+if ROLE == "seller":
+    app.include_router(desktop.router)
+research = APIRouter()
 
 
 async def server(ref, action, body=None):
@@ -209,7 +214,7 @@ async def run_session(session, scope):
             await server(ref, "usage", {"seconds": max(1, round(monotonic() - started))})
 
 
-@app.post("/collect", status_code=202)
+@research.post("/collect", status_code=202)
 async def collect(ref: Run):
     try:
         scope = await server(ref, "scope")
@@ -227,7 +232,7 @@ async def collect(ref: Run):
     return {"run": ref.run}
 
 
-@app.websocket("/live")
+@research.websocket("/live")
 async def live(ws: WebSocket):
     await ws.accept()
     try:
@@ -263,6 +268,10 @@ async def live(ws: WebSocket):
             await ws.close(1008)
 
 
+if ROLE == "research":
+    app.include_router(research)
+
+
 @app.get("/health")
 async def health():
-    return {"status": "ok", "chromiumSandbox": app.state.sandbox}
+    return {"status": "ok", "role": ROLE, "chromiumSandbox": app.state.sandbox}

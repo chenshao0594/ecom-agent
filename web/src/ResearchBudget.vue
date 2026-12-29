@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { api } from './api'
+import { api, time } from './api'
 import ModelBills from './ModelBills.vue'
 import { can } from './access'
 const p = defineProps<{ tenant: string; name: string }>()
 const path = '/api/platform/usage/' + p.tenant + '/research'
 type Card = {
+  project?: string
   revision: number
   engine: string
   model: string
@@ -133,6 +134,35 @@ type Trial = {
   meter_state: string
   result?: string
 }
+const samples = ref<{
+  id?: string
+  history: { id: string; digest: string; actor: string; checked_at: string }[]
+  report?: Result
+}>()
+const sample =
+  'industry,case_id,sku,price,profit_low,budget,rank\n旅行收纳,case-1,cube,30,5,预算内,1\n旅行收纳,case-1,bag,18,4,超出预算,\n宠物用品,case-2,collar,15,3,预算内,1\n宠物用品,case-2,leash,20,5,预算内,'
+async function industry(id = '', body?: { csv: string } | { previous: string }, event?: Event) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    if (event) {
+      const el = event.target as HTMLInputElement
+      const file = el.files?.[0]
+      el.value = ''
+      if (!file) return
+      if (file.size > 200000) throw Error('文件超过 200 KB')
+      body = { csv: new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()) }
+    }
+    const url = path + '/industry'
+    if (body) id = (await api<{ id: string }>(url, 'POST', body)).id
+    samples.value = await api<NonNullable<typeof samples.value>>(url + (id ? '?id=' + id : ''))
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 const trials = ref<Trial[]>([])
 const result = ref<Result>()
 function score(row: Trial): Result | undefined {
@@ -184,6 +214,42 @@ onMounted(load)
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <template v-if="data && current">
+      <details v-if="can('system:usage:configure')">
+        <summary>企业行业标注集</summary>
+        <p>
+          仅导入本企业授权并去标识的 UTF-8 CSV，资料按企业留档。每组 2 至 20 款，人工名次从 1
+          起连续填写，最多选 3 款，其余留空。仅运行离线规则。
+        </p>
+        <a :href="'data:text/csv;charset=utf-8,' + encodeURIComponent(sample)" download="industry.csv">
+          下载样例模板
+        </a>
+        <label>
+          导入行业标注集
+          <input type="file" accept=".csv" :disabled="busy" @change="industry('', undefined, $event)" />
+        </label>
+        <button :disabled="busy" @click="industry('', { csv: sample })">运行合成行业样例</button>
+        <button :disabled="busy" @click="industry()">查看回归历史</button>
+        <p v-if="samples && !samples.history.length">暂无回归记录</p>
+        <template v-if="samples?.report && samples.id">
+          <select
+            aria-label="行业回归历史"
+            :value="samples.id"
+            :disabled="busy"
+            @change="industry(($event.target as HTMLSelectElement).value)"
+          >
+            <option v-for="h in samples.history" :key="h.id" :value="h.id">
+              {{ time(h.checked_at) }} · {{ h.actor }} · {{ h.digest.slice(0, 10) }}
+            </option>
+          </select>
+          <button :disabled="busy" @click="industry('', { previous: samples.id })">复跑原样本</button>
+          <p>行业样本通过 {{ samples.report.passed }} / {{ samples.report.rows.length }}</p>
+          <p v-for="r in samples.report.rows" :key="r.label" :class="{ alert: !r.passed }">
+            {{ r.industry }} · {{ r.label }} · 人工
+            {{ r.expected.map((i) => r.products?.[i - 1]).join(' → ') }} · 规则
+            {{ r.actual.map((i) => r.products?.[i - 1]).join(' → ') }}
+          </p>
+        </template>
+      </details>
       <ModelBills
         v-if="can('system:usage:configure')"
         :path="path"
@@ -245,7 +311,10 @@ onMounted(load)
           </p>
         </template>
       </details>
-      <p>当前 v{{ current.revision }} · {{ labels[current.engine] }} · {{ current.model }}</p>
+      <p>
+        当前 v{{ current.revision }} · {{ labels[current.engine] }} · {{ current.model }}
+        {{ current.engine === 'LIVE' ? ' · ' + (current.project || '需重新绑定项目') : '' }}
+      </p>
       <p v-if="current.engine !== 'RULES'">
         {{ data.month }} UTC · 本月已结算及占用 {{ usd(data.used) }} / {{ current.monthLimit }} USD · 单次预留
         {{ usd(data.reserve) }} USD
@@ -293,7 +362,7 @@ onMounted(load)
       </small>
       <div class="record" v-for="{ c, score } in rows" :key="c.revision">
         <div class="grow">
-          <strong>v{{ c.revision }} · {{ labels[c.engine] }} · {{ c.model }}</strong>
+          <strong>v{{ c.revision }} · {{ labels[c.engine] }} · {{ c.model }} {{ c.project }}</strong>
           <small v-if="c.engine !== 'RULES'">
             输入 {{ c.inputRate }}，输出 {{ c.outputRate }} · 单次 {{ c.callLimit }} / 每月
             {{ c.monthLimit }} USD

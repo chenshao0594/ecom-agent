@@ -147,6 +147,11 @@ def main():
     operator.api("POST", "/shops/us/actions", json=proposal("PUBLISH","7997",skuId="8997",productId=product,
                  listingChecks="手填说明不能绕过缺失项"), status=409)
     good = operator.api("POST", preview, json={**query, "objectId": "7901", "skuId": "8901"})
+    assert "DEMO-TEST-2" in good["verification"]
+    revoked = operator.api("POST",preview,json={**query,"objectId":"7994","skuId":"8994"})
+    assert not revoked["passed"] and "已撤销" in revoked["checks"]
+    operator.api("POST", "/shops/us/actions", json=proposal("PUBLISH","7994",skuId="8994",productId=product,
+                 listingChecks="撤销资质不可发布"), status=409)
     assert good["passed"] and good["category"] == "5001" and len(good["request"].split(" / ")) == 3
     price = proposal("PRICE", "7001", skuId="8101", productId=product, amount="32", currency="USD")
     path = create(operator, price)

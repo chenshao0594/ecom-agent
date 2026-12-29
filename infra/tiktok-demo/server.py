@@ -77,7 +77,8 @@ class Partner(BaseHTTPRequestHandler):
             raw = "" if upload else binary.decode()
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             body = json.loads(raw) if raw else {}
-            purchase = actions.PURCHASE.fullmatch(url.path)
+            warehouse = actions.WAREHOUSE.fullmatch(url.path)
+            purchase = warehouse or actions.PURCHASE.fullmatch(url.path)
             if purchase:
                 scheme, token = self.headers.get("Authorization", "").split(" ",1)
                 if scheme != "Bearer":
@@ -93,7 +94,10 @@ class Partner(BaseHTTPRequestHandler):
                 if self.command=="POST" and (body["accountId"]!=remote or body["orderId"]!=purchase[1]
                         or self.headers.get("Idempotency-Key")!=body["operationId"]):
                     return self.reply(400,code=400)
-                status,result = actions.seller(self.command, remote, url.path, body)
+                if warehouse:
+                    status,result=actions.warehouse(self.command,remote,warehouse[1],body)
+                else:
+                    status,result = actions.seller(self.command, remote, url.path, body)
                 return self.reply(status,{**result, "accountId":remote, "orderId":purchase[1]},code=0 if status==200 else status)
             if is_ads:
                 status, result = actions.ads(self.command, remote, url.path, q, body)

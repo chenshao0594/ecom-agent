@@ -19,7 +19,8 @@ import static cn.ecom.pilot.Store.*;
 @RequestMapping("/api/w/{tenant}/products/{product}/sites")
 class ListingInventory {
     private final Store s;
-    ListingInventory(Store s) { this.s=s; }
+    private final WarehouseLocks warehouse;
+    ListingInventory(Store s,WarehouseLocks warehouse) { this.s=s;this.warehouse=warehouse; }
     private static final String CODE="[A-Za-z0-9_-]{1,64}";
     private static final TypeReference<Map<String,String>> POOLS=new TypeReference<>(){};
     private static final TypeReference<Map<String,Long>> UNITS=new TypeReference<>(){};
@@ -126,6 +127,8 @@ class ListingInventory {
             if (!Objects.equals(p.get("revision"),input.revision) || p.get("group_code")==null)
                 throw conflict("关联已变化，请刷新后再分配");
             if (!((Map<?,?>)p.get("pools")).containsValue(input.pool)) throw bad("本站未关联此库存池");
+            if (!s.db.queryForList("select id from warehouse_lock where tenant=? and product_id=? and pool=? and active",
+                    tenant,product,input.pool).isEmpty()) throw conflict("请先取消锁库申请或核实仓库释放");
             var current=units(p.get("allocation"));
             long prior=current.getOrDefault(input.pool,0L);
             if (input.units>prior) {
@@ -141,6 +144,91 @@ class ListingInventory {
                 where tenant=? and product_id=?""",s.encode(current),actor,tenant,product);
             s.record(tenant,actor,product,"库存池 "+input.pool+" 本站预留 "+prior+" → "+input.units);
             return Map.of("revision",input.revision+1);
+        });
+    }
+    private static final String LOCK="@ss.hasPermission('ecom:product:lock') and @ss.hasPermission('ecom:product:allocate')"
+            +" and @ss.hasPermission('ecom:product:query') and @ss.hasPermission('ecom:sync:query')";
+    private String lockable(String tenant,String actor,String product,Map<String,Object> p,String pool,long count) {
+        if (count<1 || units(p.get("allocation")).getOrDefault(pool,0L)!=count) throw conflict("请核对本站预留量");
+        var stock=new Inventory();
+        var view=sites(tenant,actor,product,p,stock);
+        if (!Boolean.TRUE.equals(view.get("complete")) || stock.total()==null || !stock.pools.containsKey(pool) || stock.free(pool)<0)
+            throw conflict("请核实关联店铺权限、库存快照和预留量");
+        return stock.mode;
+    }
+    @PostMapping("/locks")
+    @PreAuthorize(LOCK)
+    Object requestLock(@PathVariable String tenant,@PathVariable String product,Principal user,@Valid @RequestBody Allocation input) {
+        String actor=user.getName();
+        return s.feature(tenant,actor,product,true,"research",()->{
+            var p=product(actor,product);
+            if (!Objects.equals(p.get("revision"),input.revision)) throw conflict("库存预留已变更");
+            String mode=lockable(tenant,actor,product,p,input.pool,input.units);
+            var profile=warehouse.profile(tenant,(String)p.get("shop_id"),mode);
+            String id=id();
+            try {
+                s.db.update("""
+                    insert into warehouse_lock(tenant,id,product_id,pool,units,source_mode,binding,requester,state,active)
+                    values(?,?,?,?,?,?,?,?,'PENDING',true)""",tenant,id,product,input.pool,input.units,mode,profile.binding(),actor);
+            } catch (DuplicateKeyException ex) { throw conflict("该池已有锁库单"); }
+            s.record(tenant,actor,id,"申请仓库锁库 "+input.pool+" "+input.units);
+            return Map.of("id",id);
+        });
+    }
+    @PostMapping("/locks/{id}/{action:approve|release|cancel|verify}")
+    @PreAuthorize(LOCK)
+    void decideLock(@PathVariable String tenant,@PathVariable String product,@PathVariable String id,
+                    @PathVariable String action,Principal user) {
+        String actor=user.getName();
+        boolean verify="verify".equals(action);
+        var cmd=s.feature(tenant,actor,product,true,"research",()->{
+            var p=product(actor,product);
+            var row=s.one("select * from warehouse_lock where tenant=? and product_id=? and id=?",tenant,product,id);
+            String state=(String)row.get("state");
+            if ("cancel".equals(action)) {
+                if (!"PENDING".equals(state)) throw conflict("已发往仓库，无法取消");
+                s.db.update("update warehouse_lock set state='CANCELLED',active=null where tenant=? and id=?",tenant,id);
+                s.record(tenant,actor,id,"取消锁库申请");
+                return null;
+            }
+            if (verify && !state.equals("LOCKING") && !state.equals("RELEASING")) throw conflict("当前没有待核实回执");
+            boolean lock=verify?state.equals("LOCKING"):"approve".equals(action);
+            String pending=lock?"LOCKING":"RELEASING";
+            if (state.equals(lock?"LOCKED":"RELEASED")) return null;
+            if (!state.equals(lock?"PENDING":"LOCKED") && !state.equals(pending)) throw conflict("锁库单状态已变化");
+            String pool=(String)row.get("pool"),mode=(String)row.get("source_mode");
+            long units=((Number)row.get("units")).longValue();
+            if (lock && !verify) {
+                String owner=(String)row.get("requester");
+                if (!s.rbac.has(tenant,owner,"ecom:product:lock") || !s.rbac.has(tenant,owner,"ecom:product:allocate")
+                        || !s.rbac.has(tenant,owner,"ecom:product:query") || !s.rbac.has(tenant,owner,"ecom:sync:query")
+                        || !s.hasShop(owner,(String)p.get("shop_id")) || !mode.equals(lockable(tenant,actor,product,p,pool,units)))
+                    throw conflict(state.equals("PENDING")?"锁库申请已失效，请取消并重新申请":"无法重发，请只读核实仓库回执");
+                s.checkProduct(owner,product);
+                if (!actor.equals(owner) && !mode.equals(lockable(tenant,owner,product,p,pool,units)))
+                    throw conflict("申请人可见的库存来源已改变");
+            }
+            var profile=warehouse.profile(tenant,(String)p.get("shop_id"),mode);
+            if (!profile.binding().equals(row.get("binding"))) throw conflict("仓库账号已变更");
+            if (verify) s.record(tenant,actor,id,"只读核实仓库回执");
+            else {
+                s.db.update("update warehouse_lock set state=?,"+(lock?"approver":"released_by")+"=? where tenant=? and id=?",
+                        pending,actor,tenant,id);
+                s.record(tenant,actor,id,lock?"确认仓库锁库":"确认释放仓库锁定");
+            }
+            return new WarehouseLocks.Command(id,(String)p.get("sku"),pool,units,lock,profile);
+        });
+        if (cmd==null) return;
+        boolean lock=cmd.lock();
+        String pending=lock?"LOCKING":"RELEASING";
+        var receipt=warehouse.reconcile(cmd,verify);
+        s.scoped(tenant,()->{
+            s.lockWorkspace(tenant);
+            int updated=s.db.update("update warehouse_lock set state=?,active=?,"+(lock?"lock_ref":"release_ref")+
+                    "=? where tenant=? and id=? and state=?",receipt.status(),"LOCKED".equals(receipt.status())?true:null,
+                    receipt.reference(),tenant,id,pending);
+            if (updated==1) s.record(tenant,actor,id,"仓库查回 "+receipt.status()+" "+receipt.reference());
+            return null;
         });
     }
     @GetMapping
@@ -192,6 +280,9 @@ class ListingInventory {
             boolean complete=s.db.queryForObject("select count(*) from listing_inventory where tenant=? and group_code=?",
                     Integer.class,tenant,p.get("group_code"))==related.size();
             result.put("complete",complete);
+            if (s.rbac.has(tenant,actor,"ecom:product:lock")) result.put("locks",s.db.queryForList("""
+                select id,pool,units,state,source_mode,requester,approver,released_by,lock_ref,release_ref,created_at
+                from warehouse_lock where tenant=? and product_id=? order by active desc,created_at desc limit 220""",tenant,product));
             if (complete && summary.total()!=null) {
                 var free=new TreeMap<String,Long>();
                 summary.pools.keySet().forEach(pool->free.put(pool,summary.free(pool)));

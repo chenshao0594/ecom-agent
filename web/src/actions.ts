@@ -29,6 +29,7 @@ export const actionStates: Record<string, string> = {
 export const fieldNames: Record<string, string> = {
   attribute: '销售属性 ID',
   variants: '商家 SKU | 各属性值 | 售价',
+  galleryDigests: '本机附图指纹（按顺序）',
   imageDigest: '主图指纹',
   imageType: '主图类型',
   localImage: '素材处理',
@@ -48,6 +49,9 @@ export const fieldNames: Record<string, string> = {
   images: '主图数',
   categories: '类目层级数',
   leafCategory: '末级类目',
+  crossSource: '跨站来源商品档案',
+  crossBinding: '同款关联版本指纹',
+  verification: '资质名册核对',
   requiredChecks: '平台草稿必填项预检',
   budgetMode: '预算类型',
   checks: '发布核查依据',
@@ -100,6 +104,13 @@ export type ActionRow = {
 export type ActionDetail = ActionRow & {
   account_id: string
   sku_id: string
+  galleryImages?: {
+    slot: number
+    image_type: string
+    content: string
+    remote_uri?: string
+    upload_ref?: string
+  }[]
   image?: { content: string; remote_uri?: string; upload_ref?: string }
   submit_ref: string | null
   product_id: string | null

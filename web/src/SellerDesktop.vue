@@ -10,6 +10,8 @@ type Job = {
   actor: string
   owned: number
   source_mode: string
+  login_locale?: string
+  login_zone?: string
   remote_id: string
   created_at: string
   finished_at: string | null
@@ -192,6 +194,7 @@ onUnmounted(() => {
       <span>
         {{ job.source_mode === 'DEMO' ? '本地演示' : '正式授权' }} · {{ shop.market }} · {{ job.remote_id }}
       </span>
+      <span v-if="job.login_locale">桌面语言 {{ job.login_locale }} · {{ job.login_zone }}</span>
       <span>{{ job.actor }} 发起 · 用时 {{ Math.max(0, job.elapsed) }} 秒</span>
       <span v-if="active">{{ time(job.deadline) }} 到期</span>
     </div>

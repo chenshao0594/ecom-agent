@@ -49,6 +49,17 @@ class Dispatch {
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         catch (java.io.IOException e) { log.warn("任务 {} 等待批次到期后恢复",job.task()); }
     }
+    com.fasterxml.jackson.databind.JsonNode industry(String csv) {
+        try {
+            var req=request("/benchmark/industry").header("Content-Type","application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(s.encode(java.util.Map.of("csv",csv)))).build();
+            var reply=client.send(req,HttpResponse.BodyHandlers.ofString());
+            if (reply.statusCode()==400) throw Store.bad(s.json.readTree(reply.body()).path("detail").asText("样本文件无效"));
+            if (reply.statusCode()==200) return s.json.readTree(reply.body());
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        catch (java.io.IOException e) { log.warn("行业回归服务不可用"); }
+        throw Store.conflict("行业样本回归失败，请稍后重试");
+    }
     Object benchmark() {
         try {
             var reply=client.send(request("/benchmark").GET().build(),HttpResponse.BodyHandlers.ofString());
@@ -57,9 +68,10 @@ class Dispatch {
         catch (java.io.IOException e) { log.warn("选品回归服务不可用"); }
         throw Store.conflict("选品回归服务不可用，请稍后重试");
     }
-    com.fasterxml.jackson.databind.JsonNode trial(ResearchBudget.Policy policy,String id) {
+    com.fasterxml.jackson.databind.JsonNode trial(String tenant,ResearchBudget.Policy policy,String id) {
         try {
-            var payload=s.encode(java.util.Map.of("engine",policy.engine(),"model",policy.model(),"run",id));
+            var payload=s.encode(java.util.Map.of("engine",policy.engine(),"model",policy.model(),"run",id,
+                    "tenant",tenant,"project",java.util.Objects.toString(policy.project(),"")));
             var req=request("/benchmark").timeout(Duration.ofSeconds(48)).header("Content-Type","application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(payload)).build();
             var reply=client.send(req,HttpResponse.BodyHandlers.ofString());

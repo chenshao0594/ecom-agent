@@ -11,7 +11,7 @@ record DraftImage(String data,String type) {
         if (data==null || data.length()>700000) throw bad("请上传不超过 512 KiB 的 PNG 或 JPEG 主图");
         try {
             byte[] bytes=Base64.getDecoder().decode(data);
-            if (bytes.length>524288) throw bad("主图超出大小限制");
+            if (bytes.length>524288) throw bad("图片超出大小限制");
             try (var input=new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
                 var it=ImageIO.getImageReaders(input);
                 if (!it.hasNext()) throw bad("图片无法识别");
@@ -22,14 +22,27 @@ record DraftImage(String data,String type) {
                     reader.setInput(input,true,true);
                     int w=reader.getWidth(0),h=reader.getHeight(0);
                     if (w<300 || h<300 || w>4000 || h>4000 || (long)w*h>8000000)
-                        throw bad("主图宽高须为 300 至 4000 像素，面积不超过 800 万像素");
+                        throw bad("图片宽高须为 300 至 4000 像素，面积不超过 800 万像素");
                     var pixels=reader.read(0);
                     var out=new ByteArrayOutputStream();
                     if (!ImageIO.write(pixels,type,out) || out.size()>524288) throw bad("图片去除元数据后超限，请压缩后提交");
                     return new DraftImage(Base64.getEncoder().encodeToString(out.toByteArray()),type);
                 } finally { reader.dispose(); }
             }
-        } catch (IOException | IllegalArgumentException e) { throw bad("主图格式异常"); }
+        } catch (IOException | IllegalArgumentException e) { throw bad("图片格式异常"); }
+    }
+    static List<DraftImage> gallery(List<String> files,DraftImage primary,int existing) {
+        if (files==null || files.isEmpty()) return List.of();
+        if (files.size()+existing>8) throw bad("平台附图与本机附图合计最多 8 张");
+        var result=new ArrayList<DraftImage>();
+        var seen=new HashSet<String>();
+        if (primary!=null) seen.add(primary.data);
+        for (String file:files) {
+            var image=check(file);
+            if (!seen.add(image.data)) throw bad("主图和附图不可重复");
+            result.add(image);
+        }
+        return result;
     }
     HttpPart multipart(String boundary) {
         byte[] bytes=Base64.getDecoder().decode(data);

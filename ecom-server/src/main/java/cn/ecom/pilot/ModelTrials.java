@@ -34,6 +34,7 @@ class ModelTrials {
             if (in.revision!=policy.revision() || !policy.engine().equals(in.engine) || "RULES".equals(in.engine))
                 throw conflict("请刷新并确认当前模型版本");
             String month=YearMonth.now(ZoneOffset.UTC).toString();
+            budget.verifyBinding(tenant,policy);
             var amount=policy.reserve();
             if (amount.compareTo(policy.callLimit())>0 ||
                     budget.used(tenant,policy.engine(),month).add(amount).compareTo(policy.monthLimit())>0)
@@ -46,7 +47,7 @@ class ModelTrials {
             return policy;
         });
         if (card!=null) {
-            var result=dispatch.trial(card,id);
+            var result=dispatch.trial(tenant,card,id);
             if (result.path("unavailable").asBoolean()) {
                 s.db.update("update model_trial set cost=0,meter_state='RELEASED' where tenant=? and run_id=?",tenant,id);
                 throw conflict("部署模型不可用，未调用，预留已释放");

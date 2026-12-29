@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { api, time } from './api'
 import { can } from './access'
 const props = defineProps<{ base: string; product: string }>()
-const emit = defineEmits<{ open: [shop: string, id: string] }>()
+const emit = defineEmits<{ open: [shop: string, id: string]; publish: [shop: string, id: string] }>()
 const path = props.base + '/products/' + props.product + '/sites'
 type Stock = {
   connection_id: string
@@ -19,6 +19,7 @@ type Stock = {
 }
 type Site = {
   id: string
+  enabled: boolean
   market: string
   name: string
   shop_id: string
@@ -29,10 +30,32 @@ type Site = {
   allocation: Record<string, number>
   stock: Stock[]
 }
+type Lock = {
+  id: string
+  pool: string
+  units: number
+  state: string
+  source_mode: string
+  requester: string
+  approver?: string
+  lock_ref?: string
+  release_ref?: string
+}
+const lockStates: Record<string, string> = {
+  PENDING: '等待审批',
+  LOCKING: '锁库待核实',
+  LOCKED: '仓库已锁定',
+  RELEASING: '释放待核实',
+  RELEASED: '仓库已释放',
+  REJECTED: '仓库拒绝',
+  CANCELLED: '已取消',
+}
 type View = {
+  locks?: Lock[]
   complete?: boolean
   free?: Record<string, number>
   link: {
+    shop_id: string
     allocation: Record<string, number>
     revision: number | null
     group_code: string | null
@@ -57,6 +80,45 @@ const key = (w: Stock) => JSON.stringify([w.connection_id, w.sku_id])
 const options = computed(() => Array.from(new Map(view.value?.available.map((w) => [key(w), w])).values()))
 const selected = computed(() => view.value?.available.filter((w) => key(w) === target.value) || [])
 const quantities = ref<Record<string, number>>({})
+function activeLock(pool: string) {
+  return view.value?.locks?.find(
+    (l) => l.pool === pool && ['PENDING', 'LOCKING', 'LOCKED', 'RELEASING'].includes(l.state),
+  )
+}
+async function lockAction(pool: string, command = '', row?: Lock) {
+  if (!view.value || busy.value) return
+  const units = view.value.link.allocation[pool]
+  if (
+    row &&
+    ['approve', 'release'].includes(command) &&
+    !confirm(
+      (row.source_mode === 'DEMO' ? '合成仓库' : '正式仓库') +
+        ' · ' +
+        pool +
+        ' · 确认' +
+        (command === 'approve' ? '锁定' : '释放') +
+        ' ' +
+        units +
+        ' 件？',
+    )
+  )
+    return
+  busy.value = true
+  error.value = ''
+  try {
+    if (row) await api(path + '/locks/' + row.id + '/' + command, 'POST')
+    else await api(path + '/locks', 'POST', { revision: view.value.link.revision, pool, units })
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    try {
+      await load()
+    } catch (e) {
+      error.value = (e as Error).message
+    }
+    busy.value = false
+  }
+}
 async function reserve(pool: string) {
   if (!view.value) return
   busy.value = true
@@ -150,6 +212,19 @@ onMounted(() => act('read'))
         <button v-if="site.id !== product" @click="emit('open', site.shop_id, site.id)">
           打开本站商品档案
         </button>
+        <button
+          v-if="
+            site.id !== product &&
+            site.enabled &&
+            site.title &&
+            site.shop_id !== view.link.shop_id &&
+            can('ecom:action:create') &&
+            can('ecom:action:query')
+          "
+          @click="emit('publish', site.shop_id, site.id)"
+        >
+          跨站刊登到 {{ site.name }}
+        </button>
       </article>
       <p v-if="!view.link.group_code">此商品尚未关联同款。须先同步本店的 TikTok Shop 库存。</p>
       <details v-if="view.link.group_code && can('ecom:product:allocate')">
@@ -169,10 +244,63 @@ onMounted(() => act('read'))
           <span v-if="view.free" :class="{ alert: view.free[pool] < 0 }">
             剩余可分配 {{ view.free[pool] }} 件{{ view.free[pool] < 0 ? '，请减少预留' : '' }}
           </span>
-          <button :disabled="busy || quantities[pool] === (view.link.allocation[pool] || 0)">
+          <button
+            :disabled="busy || !!activeLock(pool) || quantities[pool] === (view.link.allocation[pool] || 0)"
+          >
             保存 {{ pool }}
           </button>
         </form>
+        <template v-if="view.locks">
+          <h4>仓库锁库单</h4>
+          <p>保存内部预留后可申请锁库，批准后发送给对应仓库。释放仓库锁定后还需单独调整本站预留。</p>
+          <template v-for="(n, pool) in view.link.allocation" :key="pool">
+            <button
+              v-if="n && !activeLock(String(pool)) && view.free"
+              :disabled="busy"
+              @click="lockAction(String(pool))"
+            >
+              申请锁库 {{ pool }} · {{ n }} 件
+            </button>
+          </template>
+          <article v-for="row in view.locks" :key="row.id">
+            <b>
+              {{ row.source_mode === 'DEMO' ? '合成仓库' : '正式仓库' }} · {{ row.pool }} · {{ row.units }} 件
+              · {{ lockStates[row.state] }}
+            </b>
+            <p>{{ row.id }} · 申请 {{ row.requester }} {{ row.approver ? ' · 确认 ' + row.approver : '' }}</p>
+            <small v-if="row.lock_ref">
+              锁库查回 {{ row.lock_ref }} {{ row.release_ref ? ' · 释放查回 ' + row.release_ref : '' }}
+            </small>
+            <button
+              v-if="['LOCKING', 'RELEASING'].includes(row.state)"
+              :disabled="busy"
+              @click="lockAction(row.pool, 'verify', row)"
+            >
+              只读核实仓库回执
+            </button>
+            <button
+              v-if="['PENDING', 'LOCKING'].includes(row.state)"
+              :disabled="busy"
+              @click="lockAction(row.pool, 'approve', row)"
+            >
+              {{ row.state === 'PENDING' ? '批准并锁库' : '原单重试锁库' }}
+            </button>
+            <button
+              v-if="row.state === 'PENDING'"
+              :disabled="busy"
+              @click="lockAction(row.pool, 'cancel', row)"
+            >
+              取消锁库申请
+            </button>
+            <button
+              v-if="['LOCKED', 'RELEASING'].includes(row.state)"
+              :disabled="busy"
+              @click="lockAction(row.pool, 'release', row)"
+            >
+              {{ row.state === 'LOCKED' ? '确认释放仓库锁定' : '原单重试释放' }}
+            </button>
+          </article>
+        </template>
       </details>
       <template v-if="can('ecom:product:sites')">
         <div class="actions">

@@ -31,7 +31,12 @@ with sync_playwright() as pw:
         const ctx=c.getContext('2d');ctx.fillStyle='navy';ctx.fillRect(50,50,250,230);
         return c.toDataURL().split(',')[1]
     }""")
-    spec = {"imageUri":"local-upload","gallery":["demo/side","demo/back"],"imageData":png,"category":"5001","warehouse":"701","extraWarehouses":["702","703"],"kilograms":0.35,
+    photos=page.evaluate("""() => ['teal','orange'].map(color=>{
+        const c=document.createElement('canvas'); c.width=c.height=360;
+        const ctx=c.getContext('2d');ctx.fillStyle=color;ctx.fillRect(20,30,280,200);
+        return c.toDataURL().split(',')[1]
+    })""")
+    spec = {"galleryData":photos,"imageUri":"local-upload","gallery":["demo/side","demo/back"],"imageData":png,"category":"5001","warehouse":"701","extraWarehouses":["702","703"],"kilograms":0.35,
             "variants":{"attribute":"9","additionalAttributes":["10"],"rows":[{"sku":"TR-080","value":"Blue","options":["S"],"price":24},
                                                 {"sku":"TR-080-R","value":"Blue","options":["M"],"price":25}]}}
     form = proposal("CREATE_DRAFT",product,productId=product,amount=24,currency="GBP",
@@ -40,6 +45,8 @@ with sync_playwright() as pw:
     user.api("POST",path,json={**form,"draftSpec":{**spec,"extraWarehouses":["701"]}},status=400)
     user.api("POST",path,json={**form,"draftSpec":{**spec,"gallery":["demo/a","demo/a"]}},status=400)
     user.api("POST",path,json={**form,"draftSpec":{**spec,"imageData":"YWJj"}},status=400)
+    user.api("POST",path,json={**form,"draftSpec":{**spec,"galleryData":[png]}},status=400)
+    user.api("POST",path,json={**form,"draftSpec":{**spec,"gallery":["demo/"+str(n) for n in range(7)]}},status=400)
     target = path+"/"+user.api("POST",path,json=form)["id"]
     assert not user.api("GET",target)["image"].get("remote_uri")
     approve(user,target)
@@ -49,7 +56,9 @@ with sync_playwright() as pw:
     assert record["state"]=="CONFIRMED", record["events"][-1]["note"]
     read = record["events"][-1]["evidence"]["values"]
     assert read["imageUri"]==record["image"]["remote_uri"] and read["imageUri"].startswith("demo/")
-    assert read["gallery"]=="demo/side\ndemo/back"
+    images=record["galleryImages"]
+    assert len(images)==2 and all(item["upload_ref"] for item in images)
+    assert read["gallery"].splitlines()==["demo/side","demo/back",images[0]["remote_uri"],images[1]["remote_uri"]]
     assert read["warehouse"]=="701|702|703"
     assert read["currency"]=="GBP" and read["variants"]=="TR-080|Blue|S|24\nTR-080-R|Blue|M|25"
     page.goto(BASE)
@@ -59,6 +68,8 @@ with sync_playwright() as pw:
     page.goto(BASE+"/#/"+tenant+"/actions/"+record["id"])
     picture=page.get_by_alt_text("待核对的商品主图")
     expect(picture).to_be_visible()
+    for n in (1,2):
+        expect(page.get_by_alt_text("待核对的商品附图 "+str(n))).to_be_visible()
     assert picture.evaluate("(img)=>img.naturalWidth") == 360
     expect(page.get_by_text("已保存平台草稿",exact=False)).to_contain_text(read["productId"])
     page.goto(BASE+"/#/"+tenant+"/actions")

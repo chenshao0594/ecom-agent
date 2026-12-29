@@ -28,7 +28,9 @@ class MerchantActions {
                      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
                      @Size(max=9) List<@NotBlank @Pattern(regexp="[0-9]{1,40}") String> extraWarehouses,
                      @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-                     @Size(max=8) List<@NotBlank @Pattern(regexp="[a-zA-Z0-9_./~-]{1,250}") String> gallery) {}
+                     @Size(max=8) List<@NotBlank @Pattern(regexp="[a-zA-Z0-9_./~-]{1,250}") String> gallery,
+                     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                     @Size(max=8) List<@NotBlank @Size(max=700000) String> galleryData) {}
     record Proposal(@NotNull UUID requestId,@NotNull Kind kind,@NotNull Mode mode,
             @NotBlank @Pattern(regexp="[A-Za-z0-9][A-Za-z0-9_-]{0,79}") String objectId,
             @Pattern(regexp="[0-9]{1,40}") String skuId,@Size(max=64) String productId,
@@ -39,7 +41,9 @@ class MerchantActions {
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
             @Size(max=64) String experimentId,
             @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
-            @Valid DraftSpec draftSpec) {}
+            @Valid DraftSpec draftSpec,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            UUID crossSource) {}
     record Decision(@Min(1) int version,@NotBlank @Size(max=600) String note) {}
     record Outcome(@Min(1) int version,@NotNull LocalDate observedOn,@NotBlank @Size(max=300) String source,
                    @NotBlank @Size(max=600) String finding) {}
@@ -103,9 +107,14 @@ class MerchantActions {
             var r=checked(c,id);
             r.put("before_data",s.decode(r.get("before_data"),SNAPSHOT));
             var proposed=s.decode(r.get("proposed"),STRINGS);
+            if (proposed.containsKey("crossSource") && !validCross(c.actor,(String)r.get("product_id"),proposed)) {
+                proposed.remove("crossSource");
+                proposed.remove("crossBinding");
+            }
             r.put("proposed",proposed);
             if (proposed.containsKey("imageDigest")) r.put("image",s.one(
                     "select content,remote_uri,upload_ref from draft_image where tenant=? and action_id=?",c.tenant,id));
+            if (proposed.containsKey("galleryDigests")) r.put("galleryImages",galleryImages(c.tenant,id));
             var events=s.db.queryForList("select revision,state,actor,note,evidence,created_at from merchant_action_event where tenant=? and action_id=? order by revision",c.tenant,id);
             events.forEach(e->e.put("evidence",s.decode(e.get("evidence"),OBJECT)));
             r.put("events",events);
@@ -157,7 +166,7 @@ class MerchantActions {
                    @NotBlank @Pattern(regexp="[0-9]{1,40}") String skuId,@NotBlank @Size(max=64) String productId) {}
     Object preview(Context c,Preview in) {
         var input=new Proposal(UUID.randomUUID(),Kind.PUBLISH,in.mode,in.objectId,in.skuId,in.productId,
-                null,null,null,null,"只读检查",1,"只读检查",null,null);
+                null,null,null,null,"只读检查",1,"只读检查",null,null,null);
         var plan=access(c,false,()->plan(c,input));
         var observation=read(plan.target);
         return access(c,false,()->{
@@ -167,7 +176,7 @@ class MerchantActions {
             if (!"DRAFT".equals(old.get("status"))) throw conflict("平台商品不是草稿状态");
             var status=old.get("requiredChecks");
             return Map.of("category",old.get("leafCategory"),"version",plan.desired.get("draftVersion"),
-                    "passed","通过".equals(status),"checks",status,"request",observation.reference());
+                    "passed","通过".equals(status),"checks",status,"verification",old.getOrDefault("verification","人工核验"),"request",observation.reference());
         });
     }
     String propose(Context c,Proposal in) {
@@ -180,6 +189,8 @@ class MerchantActions {
         if (existing!=null) return existing;
         var plan=access(c,true,()->plan(c,in));
         var image=plan.desired.containsKey("localImage")?DraftImage.check(in.draftSpec.imageData):null;
+        var files=in.kind==Kind.CREATE_DRAFT?DraftImage.gallery(in.draftSpec.galleryData,image,
+                in.draftSpec.gallery==null?0:in.draftSpec.gallery.size()):List.<DraftImage>of();
         var before=read(plan.target);
         validateBefore(plan,before.values());
         return access(c,true,()->{
@@ -192,6 +203,8 @@ class MerchantActions {
                 plan.desired.put("imageDigest",TikTokShop.digest(image.data()));
                 plan.desired.put("imageType",image.type());
             }
+            if (!files.isEmpty()) plan.desired.put("galleryDigests",String.join("\n",files.stream()
+                    .map(f->TikTokShop.digest(f.data())).toList()));
             String purchaseKey=t.kind()==Kind.PURCHASE?resource(t):null;
             try {
                 s.db.update("""
@@ -202,6 +215,9 @@ class MerchantActions {
                     in.reason.strip(),c.actor,Timestamp.from(Instant.now().plusSeconds(in.validMinutes*60L)),s.encode(before),s.encode(plan.desired),purchaseKey);
             } catch (DuplicateKeyException e) { throw conflict("该采购单编号已登记，请打开原单"); }
             if (image!=null) s.db.update("insert into draft_image(tenant,action_id,content) values(?,?,?)",c.tenant,id,image.data());
+            for (int i=0;i<files.size();i++) s.db.update("""
+                insert into draft_gallery(tenant,action_id,slot,content,image_type) values(?,?,?,?,?)""",
+                    c.tenant,id,i,files.get(i).data(),files.get(i).type());
             append(c,id,1,"PENDING","已记录原值，等待审批",Map.of("source",before.reference()));
             return id;
         });
@@ -222,6 +238,12 @@ class MerchantActions {
         if (seller && in.skuId==null) throw bad("请指定要核对的平台 SKU 编号");
         var t=gateway.target(c.tenant,c.shop,(String)shop.get("market"),in.kind,in.mode,in.objectId,seller?in.skuId:"");
         var desired=new TreeMap<String,String>();
+        if (in.crossSource!=null) {
+            if (in.kind!=Kind.CREATE_DRAFT && in.kind!=Kind.PUBLISH || in.productId==null) throw bad("跨站操作仅适用于建稿或发布");
+            String source=in.crossSource.toString();
+            desired.put("crossSource",source);
+            desired.put("crossBinding",crossBinding(c.actor,in.productId,source));
+        }
         String product=null;
         if (in.experimentId!=null) {
             checkExperiment(c);
@@ -254,6 +276,7 @@ class MerchantActions {
                     }
                     desired.put("category",in.draftSpec.category);
                     desired.put("imageUri",in.draftSpec.imageUri);
+                    if (in.draftSpec.galleryData!=null && !in.draftSpec.galleryData.isEmpty()) gateway.requireUpload(t);
                     var gallery=in.draftSpec.gallery;
                     if (gallery!=null && !gallery.isEmpty()) {
                         if (gallery.contains("local-upload") || gallery.contains(in.draftSpec.imageUri)
@@ -332,7 +355,30 @@ class MerchantActions {
     private boolean eligible(Context c,String login,boolean admin) {
         return login!=null && s.hasShop(login,c.shop) && s.rbac.has(c.tenant,login,admin?"ecom:action:approve":"ecom:action:create");
     }
+    private String crossBinding(String actor,String target,String source) {
+        String tenant=s.tenant();
+        if (!s.rbac.has(tenant,actor,"ecom:product:query") || !s.rbac.has(tenant,actor,"ecom:sync:query"))
+            throw conflict("没有跨站同款查看权限");
+        s.checkProduct(actor,source);
+        s.checkProduct(actor,target);
+        var links=s.db.queryForList("""
+            select a.group_code,a.revision as source_link,b.revision as target_link,
+                   x.shop_id as source_shop,y.shop_id as target_shop,x.draft_version as source_version
+            from listing_inventory a join listing_inventory b on a.tenant=b.tenant and a.group_code=b.group_code
+            join product x on x.tenant=a.tenant and x.id=a.product_id
+            join product y on y.tenant=b.tenant and y.id=b.product_id and x.shop_id<>y.shop_id
+            join shop sh on sh.tenant=x.tenant and sh.id=x.shop_id and sh.enabled
+            where a.tenant=? and a.product_id=? and b.product_id=? and a.group_code is not null""",tenant,source,target);
+        if (links.size()!=1 || !s.hasShop(actor,(String)links.getFirst().get("source_shop"))
+                || !s.hasShop(actor,(String)links.getFirst().get("target_shop"))) throw conflict("请核对两个店铺的同款关联与访问权限");
+        return TikTokShop.digest(s.encode(new TreeMap<>(links.getFirst())));
+    }
+    private boolean validCross(String actor,String target,Map<String,String> desired) {
+        try { return crossBinding(actor,target,desired.get("crossSource")).equals(desired.get("crossBinding")); }
+        catch (org.springframework.web.server.ResponseStatusException unavailable) { return false; }
+    }
     private boolean sourceValid(Map<String,Object> r,Map<String,String> d) {
+        if (d.containsKey("crossSource") && !validCross((String)r.get("requester"),(String)r.get("product_id"),d)) return false;
         if (r.get("product_id")==null) return true;
         if (d.containsKey("experimentId") && AdExperiments.evidence(s,(String)r.get("shop_id"),d.get("experimentId"))==null)
             return false;
@@ -394,27 +440,30 @@ class MerchantActions {
         if (!claimed) return;
         String ref;
         var desired=new TreeMap<>(s.decode(first.get("proposed"),STRINGS));
-        if (desired.containsKey("imageDigest")) {
+        if (desired.containsKey("imageDigest") || desired.containsKey("galleryDigests")) {
             try {
-                String data=(String)s.one("select content from draft_image where tenant=? and action_id=?",c.tenant,id).get("content");
-                if (!TikTokShop.digest(data).equals(desired.get("imageDigest"))) throw conflict("主图已变更");
-                var upload=gateway.upload(t,new DraftImage(data,desired.get("imageType")));
-                String uri=field(upload.data(),"uri");
-                if (!uri.matches("[a-zA-Z0-9_./~-]{1,500}")) throw conflict("主图回执异常");
-                if (!access(c,true,()->{
-                    var r=checked(c,id);
-                    if (!"SENDING".equals(r.get("state"))) return false;
-                    s.db.update("update draft_image set remote_uri=?,upload_ref=? where tenant=? and action_id=?",
-                            uri,upload.request(),c.tenant,id);
-                    return ready(c,r);
-                })) return;
-                if (desired.getOrDefault("gallery","").lines().anyMatch(uri::equals)) throw conflict("上传主图与附图重复");
-                desired.put("imageUri",uri);
+                if (desired.containsKey("imageDigest")) {
+                    String data=(String)s.one("select content from draft_image where tenant=? and action_id=?",c.tenant,id).get("content");
+                    if (!TikTokShop.digest(data).equals(desired.get("imageDigest"))) throw conflict("主图已变更");
+                    var upload=gateway.upload(t,new DraftImage(data,desired.get("imageType")));
+                    String uri=field(upload.data(),"uri");
+                    if (!uri.matches("[a-zA-Z0-9_./~-]{1,500}")) throw conflict("主图回执异常");
+                    if (!access(c,true,()->{
+                        var r=checked(c,id);
+                        if (!"SENDING".equals(r.get("state"))) return false;
+                        s.db.update("update draft_image set remote_uri=?,upload_ref=? where tenant=? and action_id=?",
+                                uri,upload.request(),c.tenant,id);
+                        return ready(c,r);
+                    })) return;
+                    if (desired.getOrDefault("gallery","").lines().anyMatch(uri::equals)) throw conflict("上传主图与附图重复");
+                    desired.put("imageUri",uri);
+                }
+                if (desired.containsKey("galleryDigests") && !uploadGallery(c,id,t,desired)) return;
             } catch (RuntimeException ex) {
                 s.scoped(c.tenant,()->{
                     s.lockWorkspace(c.tenant);
                     var r=row(c,id);
-                    if ("SENDING".equals(r.get("state"))) change(c,r,"STALE","主图上传未核实，未发送建稿请求，请检查平台素材后重新申请",Map.of());
+                    if ("SENDING".equals(r.get("state"))) change(c,r,"STALE","图片上传未核实，未发送建稿请求，请检查平台素材后重新申请",Map.of());
                     return null;
                 });
                 return;
@@ -493,11 +542,56 @@ class MerchantActions {
             return null;
         });
     }
+    private List<Map<String,Object>> galleryImages(String tenant,String id) {
+        return s.db.queryForList("""
+            select slot,content,image_type,remote_uri,upload_ref from draft_gallery
+            where tenant=? and action_id=? order by slot""",tenant,id);
+    }
+    private boolean uploadGallery(Context c,String id,Target target,Map<String,String> desired) {
+        var rows=galleryImages(c.tenant,id);
+        var digests=desired.get("galleryDigests").lines().toList();
+        if (rows.size()!=digests.size()) throw conflict("附图数量已变");
+        var uris=new ArrayList<>(desired.getOrDefault("gallery","").lines().toList());
+        for (int slot=0;slot<rows.size();slot++) {
+            var row=rows.get(slot);
+            String data=(String)row.get("content");
+            if (!digests.get(slot).equals(TikTokShop.digest(data))) throw conflict("附图已变更");
+            if (!access(c,true,()->{
+                var current=checked(c,id);
+                return "SENDING".equals(current.get("state")) && ready(c,current);
+            })) return false;
+            var upload=gateway.upload(target,new DraftImage(data,(String)row.get("image_type")));
+            String uri=field(upload.data(),"uri");
+            if (!uri.matches("[a-zA-Z0-9_./~-]{1,500}") || uri.equals(desired.get("imageUri")) || uris.contains(uri))
+                throw conflict("附图回执异常或重复");
+            if (!access(c,true,()->{
+                var current=checked(c,id);
+                if (!"SENDING".equals(current.get("state"))) return false;
+                if (s.db.update("""
+                    update draft_gallery set remote_uri=?,upload_ref=?
+                    where tenant=? and action_id=? and slot=? and remote_uri is null""",
+                    uri,upload.request(),c.tenant,id,row.get("slot"))!=1) throw conflict("附图已上传");
+                return ready(c,current);
+            })) return false;
+            uris.add(uri);
+        }
+        desired.put("gallery",String.join("\n",uris));
+        return true;
+    }
     private boolean imageMatches(Target t,String id,Map<String,String> desired,Map<String,String> observed) {
         Object expected=desired.containsKey("imageDigest")?s.one(
                 "select remote_uri from draft_image where tenant=? and action_id=?",t.tenant(),id).get("remote_uri"):desired.get("imageUri");
+        var gallery=new ArrayList<>(desired.getOrDefault("gallery","").lines().toList());
+        if (desired.containsKey("galleryDigests")) {
+            var rows=galleryImages(t.tenant(),id);
+            if (rows.size()!=desired.get("galleryDigests").lines().count()) return false;
+            for (var row:rows) {
+                if (!(row.get("remote_uri") instanceof String uri)) return false;
+                gallery.add(uri);
+            }
+        }
         return expected!=null && expected.equals(observed.get("imageUri"))
-                && Objects.equals(desired.get("gallery"),observed.get("gallery"));
+                && String.join("\n",gallery).equals(observed.getOrDefault("gallery",""));
     }
     private boolean matches(Target t,String id,Map<String,String> d,Map<String,String> o) {
         return switch (t.kind()) {

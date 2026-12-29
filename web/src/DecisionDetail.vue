@@ -135,6 +135,16 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
               平台主图 {{ record.image.remote_uri }} · 请求 {{ record.image.upload_ref }}
             </p>
           </template>
+          <div v-for="image in record.galleryImages" :key="image.slot">
+            <img
+              :alt="'待核对的商品附图 ' + (image.slot + 1)"
+              style="max-width: 100%; max-height: 250px"
+              :src="'data:image/' + image.image_type + ';base64,' + image.content"
+            />
+            <p v-if="image.remote_uri">
+              附图 {{ image.slot + 1 }} · {{ image.remote_uri }} · 请求 {{ image.upload_ref }}
+            </p>
+          </div>
           <p v-for="(v, k) in record.proposed" :key="k">
             <strong>{{ fieldNames[k] || k }}</strong>
             <a
@@ -143,7 +153,12 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
             >
               下载原始报价
             </a>
-            <span v-else-if="k === 'variants' || k === 'gallery'" style="white-space: pre-line">{{ v }}</span>
+            <span
+              v-else-if="k === 'variants' || k === 'gallery' || k === 'galleryDigests'"
+              style="white-space: pre-line"
+            >
+              {{ v }}
+            </span>
             <span v-else>{{ k === 'quoteBatch' ? '无原件下载权限' : v }}</span>
           </p>
         </div>

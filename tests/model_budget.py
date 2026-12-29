@@ -23,6 +23,15 @@ def main():
         page.get_by_role("button", name="资源用量").click()
         page.locator(".record").filter(has_text=tenant).get_by_role("button", name="模型预算与评测").click()
         area = page.get_by_role("region", name="选品模型预算")
+        member.call("GET",path+"/industry",status=403)
+        area.get_by_text("企业行业标注集").click()
+        area.get_by_role("button",name="运行合成行业样例").click()
+        expect(area).to_contain_text("行业样本通过 1 / 2")
+        expect(area).to_contain_text("人工 collar · 规则 leash")
+        original=platform.call("GET",path+"/industry")["id"]
+        platform.call("GET","/api/platform/usage/forest/research/industry?id="+original,status=404)
+        assert platform.call("POST",path+"/industry",json={"previous":original})["id"]==original
+        platform.call("POST",path+"/industry",json={"csv":"broken"},status=400)
         area.get_by_text("固定标注集回归").click()
         area.get_by_role("button", name="运行离线回归").click()
         expect(area).to_contain_text("通过 20 / 20")
@@ -49,6 +58,11 @@ def main():
         member.call("GET", bill, status=403)
         project = bill.replace("/bills?", "/bills/project?")
         member.call("POST",project,status=403)
+        feed=bill.replace("/bills?", "/bills/requests?")
+        member.call("POST",feed,status=403)
+        loaded=platform.call("POST",feed)
+        assert loaded==platform.call("POST",feed)
+        assert platform.call("GET",bill)["history"][0]["source_digest"]
         costs = platform.call("POST",project)
         assert platform.call("POST",project)==costs
         report_cost = platform.call("GET",project)["statement"]

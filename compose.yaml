@@ -40,6 +40,7 @@ services:
       MIGRATION_PASSWORD: ${MIGRATION_PASSWORD:?}
       AGENT_KEY: ${AGENT_KEY:?}
       COMPUTER_KEY: ${COMPUTER_KEY:?}
+      SELLER_DESKTOP_KEY: ${SELLER_DESKTOP_KEY:?}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
       DEMO_PASSWORD: ${DEMO_PASSWORD:-}
       PLATFORM_PASSWORD: ${PLATFORM_PASSWORD:-}
@@ -52,7 +53,7 @@ services:
     volumes:
       - "${MODEL_BILLING_DIR:-./.local/billing}:/run/ecom-billing:ro"
       - "${TIKTOK_ACCOUNTS_DIR:-./.local/tiktok}:/run/ecom-tiktok:ro"
-    networks: [data,cache,control,platform-api,platform-demo]
+    networks: [data,cache,control,desktop,platform-api,platform-demo]
     healthcheck:
       test: ["CMD","curl","-fsS","http://127.0.0.1:8080/api/health"]
       interval: 5s
@@ -65,7 +66,9 @@ services:
       COMPUTER_URL: http://computer:8102
       AGENT_KEY: ${AGENT_KEY:?}
       OPENAI_MODEL: ${OPENAI_MODEL:-}
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_KEYS_DIR: /run/ecom-inference
+    volumes:
+      - "${MODEL_KEYS_DIR:-./.local/inference}:/run/ecom-inference:ro"
     networks: [control,inference]
     healthcheck:
       test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://127.0.0.1:8101/health', timeout=2).close()"]
@@ -81,9 +84,28 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       SERVER_URL: http://server:8080
+      BROWSER_ROLE: research
       COMPUTER_KEY: ${COMPUTER_KEY:?}
       CHROMIUM_SANDBOX: ${CHROMIUM_SANDBOX:-false}
     networks: [control,sources]
+    healthcheck:
+      test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://127.0.0.1:8102/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  seller-desktop:
+    build: ./ecom-computer
+    init: true
+    read_only: true
+    tmpfs: [/tmp, /home/pwuser/.cache, /home/pwuser/.config]
+    shm_size: 256mb
+    security_opt: [no-new-privileges:true]
+    environment:
+      SERVER_URL: http://server:8080
+      BROWSER_ROLE: seller
+      SELLER_DESKTOP_KEY: ${SELLER_DESKTOP_KEY:?}
+      CHROMIUM_SANDBOX: ${CHROMIUM_SANDBOX:-false}
+    networks: [desktop,seller-sources]
     healthcheck:
       test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://127.0.0.1:8102/health', timeout=2).close()"]
       interval: 5s
@@ -107,7 +129,8 @@ services:
     depends_on:
       server: {condition: service_healthy}
       computer: {condition: service_healthy}
-    networks: [control,entry]
+      seller-desktop: {condition: service_healthy}
+    networks: [control,entry,desktop]
     healthcheck:
       test: ["CMD","wget","-q","-O","/dev/null","http://127.0.0.1/api/health"]
       interval: 5s
@@ -124,4 +147,6 @@ networks:
   platform-demo: {internal: true}
   inference: {}
   sources: {}
+  desktop: {internal: true}
+  seller-sources: {}
   entry: {}

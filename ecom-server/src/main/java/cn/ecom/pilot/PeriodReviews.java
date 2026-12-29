@@ -115,7 +115,9 @@ class PeriodReviews {
             body.put("stock",closingStock(shop,zone,dates.to,asOf));
             var rules=dictionary(shop);
             body.put("dictionary",rules);
-            body.put("feedback",feedback(shop,dates.to,asOf,rules.terms));
+            var topics=feedback(shop,dates.to,asOf,rules.terms);
+            body.put("feedback",topics);
+            body.put("clusters",FeedbackClusters.suggest(topics,rules.terms,dates.to));
         }
         var json=s.encode(body);
         if (!prev.isEmpty() && s.decode(json,BODY).equals(s.decode(prev.getFirst().get("payload"),BODY))) return;
@@ -256,9 +258,11 @@ class PeriodReviews {
             String reason=terms.getOrDefault(raw,raw);
             var topic=new Topic((String)row.get("sku"),reason);
             var counts=groups.computeIfAbsent(topic,k->new Counts());
-            counts.issues+=Long.parseLong(values.get("issue_count"));
-            counts.sample+=Long.parseLong(values.get("feedback_sample"));
-            counts.sources.add(Map.of("reason",raw,"day",row.get("business_date"),"material",row.get("material_id"),"line",row.get("line")));
+            long issues=Long.parseLong(values.get("issue_count")),sample=Long.parseLong(values.get("feedback_sample"));
+            counts.issues+=issues;
+            counts.sample+=sample;
+            counts.sources.add(Map.of("reason",raw,"day",row.get("business_date"),"material",row.get("material_id"),
+                    "line",row.get("line"),"issues",issues,"sample",sample));
         }
         var result=new ArrayList<Feedback>();
         groups.forEach((k,c)->result.add(new Feedback(k.sku,k.reason,c.issues,c.sample,c.sources.size(),

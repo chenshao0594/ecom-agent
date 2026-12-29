@@ -26,7 +26,8 @@ const data = ref<Index>(),
   offset = ref(0),
   error = ref(''),
   busy = ref(false)
-const newProduct = p.id.startsWith('new-') ? p.id.slice(4) : ''
+const cross = p.id.match(/^cross-([0-9a-f-]{36})~([0-9a-f-]{36})$/)
+const newProduct = cross ? cross[2] : p.id.startsWith('new-') ? p.id.slice(4) : ''
 const experimentId = p.id.startsWith('experiment-') ? p.id.slice(11) : ''
 const detailId = newProduct || experimentId ? '' : p.id
 const evidence = ref('')
@@ -76,6 +77,22 @@ async function imageData(f: File) {
   for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192))
   return btoa(raw)
 }
+const galleryFiles = ref<File[]>([])
+function pickGallery(event: Event) {
+  const el = event.target as HTMLInputElement
+  const files = Array.from(el.files || [])
+  el.value = ''
+  if (files.length + galleryFiles.value.length > 8 || files.some((f) => f.size > 524288)) {
+    error.value = '附图最多 8 张，每张不能超过 512 KiB'
+    return
+  }
+  galleryFiles.value.push(...files)
+  error.value = ''
+}
+function moveImage(index: number) {
+  const files = galleryFiles.value
+  files.splice(index - 1, 0, ...files.splice(index, 1))
+}
 const gallery = ref('')
 const extraWarehouses = ref('')
 const draftSpec = ref({ category: '', warehouse: '', kilograms: '', imageUri: '' })
@@ -107,6 +124,7 @@ function defaults() {
   supplier.value = ''
   if (kind.value === 'PURCHASE') object.value = 'PO-' + crypto.randomUUID().slice(0, 8).toUpperCase()
   gallery.value = ''
+  galleryFiles.value = []
   extraWarehouses.value = ''
   draftSpec.value = { category: '', warehouse: '', kilograms: '', imageUri: '' }
   currency.value = kind.value === 'CREATE_DRAFT' ? data.value?.draftCurrency || '' : 'USD'
@@ -142,7 +160,14 @@ async function changePage(n: number) {
     error.value = (e as Error).message
   }
 }
-type Preview = { category: string; version: string; checks: string; passed: boolean; request: string }
+type Preview = {
+  verification: string
+  category: string
+  version: string
+  checks: string
+  passed: boolean
+  request: string
+}
 const preview = ref<Preview>()
 const target = computed(() =>
   JSON.stringify([mode.value, kind.value, object.value, sku.value, product.value]),
@@ -178,6 +203,7 @@ async function propose() {
       buy = kind.value === 'PURCHASE'
     const r = await api<{ id: string }>(endpoint, 'POST', {
       requestId: key.value,
+      crossSource: cross?.[1],
       kind: kind.value,
       mode: mode.value,
       objectId: kind.value === 'CREATE_DRAFT' ? product.value : object.value.trim(),
@@ -185,6 +211,7 @@ async function propose() {
         kind.value === 'CREATE_DRAFT'
           ? {
               ...draftSpec.value,
+              galleryData: await Promise.all(galleryFiles.value.map(imageData)),
               gallery: gallery.value
                 .split('\n')
                 .map((v) => v.trim())
@@ -219,7 +246,15 @@ async function propose() {
 onMounted(async () => {
   try {
     await load()
-    if (experimentId) {
+    if (cross) {
+      const target = data.value?.products.find((x) => x.id === newProduct)
+      if (!target?.draft_version || !data.value?.modes.PUBLISH) {
+        form.value = false
+        throw Error('请打开已获授权的目标店铺并先保存本站刊登草稿')
+      }
+      kind.value = 'PUBLISH'
+      choose()
+    } else if (experimentId) {
       const { inputs, result } = await api<{
         inputs: { campaign: string; advertiser?: string; currency: string; source: string }
         result: { advice: string; reasons: string[] }
@@ -262,13 +297,25 @@ onMounted(async () => {
   <template v-else-if="data">
     <section class="panel" v-if="form && write && (!experimentId || evidence)">
       <h2>发起经营操作</h2>
+      <p v-if="cross">
+        跨站刊登 · 只使用 {{ shop.name }}（{{
+          shop.market
+        }}）的商品、币种及平台账号。请核对本站草稿，建稿和发布分别审批。
+      </p>
       <p v-if="evidence">关联实验 · {{ evidence }}</p>
       <form class="form-stack" @submit.prevent="propose">
         <div class="fields">
           <label>
             操作类型
             <select v-model="kind" :disabled="!!experimentId" @change="choose">
-              <option v-for="(_, k) in data.modes" :value="k" :key="k">{{ actionNames[k] }}</option>
+              <option
+                v-for="(_, k) in data.modes"
+                :value="k"
+                :key="k"
+                :disabled="!!cross && k !== 'PUBLISH' && k !== 'CREATE_DRAFT'"
+              >
+                {{ actionNames[k] }}
+              </option>
             </select>
           </label>
           <label>
@@ -282,7 +329,7 @@ onMounted(async () => {
         <template v-else>
           <label v-if="kind !== 'AD_BUDGET'">
             商品档案
-            <select v-model="product" required>
+            <select v-model="product" :disabled="!!cross" required>
               <option value="">请选择</option>
               <option v-for="v in data.products" :key="v.id" :value="v.id">{{ v.sku }} · {{ v.spec }}</option>
             </select>
@@ -320,6 +367,16 @@ onMounted(async () => {
                   placeholder="按展示顺序每行一张，最多 8 张，限已获授权的图片"
                 />
               </label>
+              <label>
+                本机授权附图
+                <input type="file" multiple accept="image/png,image/jpeg" @change="pickGallery" />
+                <small>排在平台附图之后，共最多 8 张。每张最多 512 KiB，批准后才上传。</small>
+              </label>
+              <div v-for="(f, index) in galleryFiles" :key="index" class="fields">
+                <span>本机附图 {{ index + 1 }} · {{ f.name }}</span>
+                <button type="button" v-if="index" @click="moveImage(index)">前移</button>
+                <button type="button" @click="galleryFiles.splice(index, 1)">移除附图</button>
+              </div>
               <label>
                 仓库 ID
                 <input required pattern="[0-9]{1,40}" v-model.trim="draftSpec.warehouse" />
@@ -424,6 +481,7 @@ onMounted(async () => {
               <p :class="{ alert: !preview.passed }">
                 草案 v{{ preview.version }} · 类目 {{ preview.category }} · {{ preview.checks }}
               </p>
+              <p>资质核验 · {{ preview.verification }}</p>
               <small style="overflow-wrap: anywhere">平台请求 {{ preview.request }}</small>
             </template>
             <small>

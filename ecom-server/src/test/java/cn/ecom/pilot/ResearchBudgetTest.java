@@ -17,10 +17,13 @@ class ResearchBudgetTest {
     private ResearchBudget budget;
     private final String tenant=Store.id();
     private final String task=Store.id();
+    private final String project="proj_"+tenant;
     private static final BigDecimal ONE=BigDecimal.ONE, CAP=new BigDecimal("0.05");
 
-    @BeforeEach void init() {
-        budget=new ResearchBudget(s,"fixture","demo");
+    @org.junit.jupiter.api.io.TempDir java.nio.file.Path folder;
+    @BeforeEach void init() throws Exception {
+        java.nio.file.Files.writeString(folder.resolve("projects.json"),s.encode(Map.of("projects",Map.of(tenant,project))));
+        budget=new ResearchBudget(s,new ProjectCosts(s,folder.toString(),"demo"),"fixture","demo");
         s.db.update("insert into workspace(id,name) values(?,?)",tenant,tenant);
         s.db.update("insert into membership(tenant,login,role) values(?,'owner','ADMIN')",tenant);
         s.db.update("insert into shop(tenant,id,name,market,source_key) values(?,'us','A','US','a')",tenant);
@@ -68,6 +71,42 @@ class ResearchBudgetTest {
         assertThatThrownBy(()->recovery.confirm(tenant,id,"platform",link)).hasMessageContaining("已使用");
         assertThat(s.db.queryForObject("select cost from research_run where tenant=?",BigDecimal.class,tenant))
                 .isEqualByComparingTo("0.000111");
+    }
+    @Test void invoiceDirectoryPollIsProjectScopedAndIdempotent() throws Exception {
+        var costs=new ProjectCosts(s,folder.toString(),"");
+        var bills=new ModelBills(s,costs,recovery);
+        String month=java.time.YearMonth.now(java.time.ZoneOffset.UTC).toString();
+        java.nio.file.Files.writeString(folder.resolve("projects.json"),s.encode(Map.of(
+                "projects",Map.of(tenant,project),"autoRequests",List.of(tenant))));
+        var file=java.nio.file.Files.createDirectories(folder.resolve("requests/"+project)).resolve(month+".csv");
+        String source="project,month,reference,input,output,usd\n"+project+","+month+",ref,20,10,0.00003";
+        java.nio.file.Files.writeString(file,source);
+        bills.poll();bills.poll();
+        assertThat(s.db.queryForList("select * from model_bill where tenant=?",tenant)).hasSize(1);
+        for (String invalid:List.of(source.replace(project,"proj_b"),source.replace(month,"1999-12"),source.replace("20","-1")))
+            assertThatThrownBy(()->ProjectCosts.parse(invalid,project,month)).hasMessageContaining("行号");
+    }
+    @Test void projectOwnershipSurvivesRemovingOriginalTenantFromConfig() throws Exception {
+        var next=Store.id();
+        s.db.update("insert into workspace(id,name) values(?,?)",next,next);
+        java.nio.file.Files.writeString(folder.resolve("projects.json"),s.encode(Map.of("projects",Map.of(next,project))));
+        var costs=new ProjectCosts(s,folder.toString(),"");
+        assertThatThrownBy(()->budget.publish(next,"platform",new ResearchBudget.Change(0,"LIVE",ONE,ONE,CAP,CAP,null)))
+                .hasMessageContaining("历史绑定");
+        assertThatThrownBy(()->costs.verifyPeriod(next,project,java.time.YearMonth.now())).hasMessageContaining("历史绑定");
+        assertThatThrownBy(()->costs.requests(next,"LIVE","2026-06",false)).hasMessageContaining("历史绑定");
+        assertThat(budget.cards(next).getFirst().revision()).isZero();
+    }
+    @Test void rebindingFencesBothQueuedAndNewAttempts() throws Exception {
+        String run=Store.id();
+        assertThat(reserve(run)).isNull();
+        assertThat(budget.cards(tenant).getFirst().project()).isEqualTo(project);
+        java.nio.file.Files.writeString(folder.resolve("projects.json"),s.encode(Map.of("projects",Map.of(tenant,"proj_b"))));
+        assertThatThrownBy(()->budget.authorize(tenant,task,run)).hasMessageContaining("重新发布");
+        assertThat(reserve(Store.id())).contains("绑定");
+        budget.publish(tenant,"platform",new ResearchBudget.Change(1,"RULES",null,null,null,null,null));
+        assertThatThrownBy(()->budget.publish(tenant,"platform",new ResearchBudget.Change(2,null,null,null,null,null,1)))
+                .hasMessageContaining("重新发布");
     }
     @Test void rollbackDoesNotRewriteHistoryAndDeclinesStaleDispatch() {
         String run=Store.id();

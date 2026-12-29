@@ -122,6 +122,7 @@ def exercise_ui(user, tenant):
 
         click("登录店铺")
         wait(user, "WAITING")
+        expect(area).to_contain_text("桌面语言 en-US · America/Los_Angeles")
         click("仅查看现场")
         connected("只读现场")
         click("接管登录")

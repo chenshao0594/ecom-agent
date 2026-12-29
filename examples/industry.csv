@@ -1,0 +1,5 @@
+industry,case_id,sku,price,profit_low,budget,rank
+旅行收纳,case-1,cube,30,5,预算内,1
+旅行收纳,case-1,bag,18,4,超出预算,
+宠物用品,case-2,collar,15,3,预算内,1
+宠物用品,case-2,leash,20,5,预算内,

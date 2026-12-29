@@ -24,6 +24,18 @@ class SellerLogin {
     SellerLogin(Store s,TikTokShop api,SellerOAuth oauth,PlatformSync sync) {
         this.s=s; this.api=api; this.oauth=oauth; this.sync=sync;
     }
+    static String locale(String market) {
+        return switch (market) {
+            case "US","GB","IE","SG","PH" -> "en-"+market;
+            case "DE","IT","ES","FR","TH","ID" -> market.toLowerCase(Locale.ROOT)+"-"+market;
+            case "VN" -> "vi-VN";
+            case "JP" -> "ja-JP";
+            case "MY" -> "ms-MY";
+            case "MX" -> "es-MX";
+            case "BR" -> "pt-BR";
+            default -> "en";
+        };
+    }
     private boolean mayLogin(String actor) {
         return s.rbac.has(s.tenant(),actor,"ecom:sync:login") && s.rbac.has(s.tenant(),actor,"ecom:sync:connect");
     }
@@ -32,7 +44,7 @@ class SellerLogin {
         if (api.modes(s.tenant(),shop).contains("DEMO")) modes.add("DEMO");
         if (oauth.configured(s.tenant(),shop)) modes.add("LIVE");
         var rows=s.db.queryForList("""
-            select id,actor,source_mode,market,remote_id,state,message,created_at,deadline,finished_at,connection_id,
+            select id,actor,source_mode,market,login_zone,login_locale,remote_id,state,message,created_at,deadline,finished_at,connection_id,
             timestampdiff(second,created_at,coalesce(finished_at,current_timestamp(6))) as elapsed,
             case when session_hash=? and actor=? then 1 else 0 end as owned
             from seller_login where tenant=? and shop_id=? order by seq desc limit 5
@@ -52,7 +64,7 @@ class SellerLogin {
                 throw conflict("登录请求编号已使用");
             return Map.of("id",(String)row.get("id"));
         }
-        var sh=s.one("select market,enabled from shop where tenant=? and id=?",tenant,shop);
+        var sh=s.one("select market,enabled,time_zone from shop where tenant=? and id=?",tenant,shop);
         if (!Boolean.TRUE.equals(sh.get("enabled"))) throw conflict("店铺已停用");
         if (!s.db.queryForList("select 1 from seller_login where tenant=? and shop_id=? and active",tenant,shop).isEmpty())
             throw conflict("本店已有登录任务，请先交还或停止");
@@ -64,8 +76,8 @@ class SellerLogin {
         String id=id();
         s.db.update("""
             insert into seller_login(tenant,id,shop_id,request_key,actor,session_hash,source_mode,remote_id,market,config_hash,
-                state,active,message,deadline,heartbeat) values(?,?,?,?,?,?,?,?,?,?,'QUEUED',true,'等待分配独立桌面',?,?)
-            """,tenant,id,shop,key,actor,session,mode,p.remote(),p.market(),p.fingerprint(),after(600),after(60));
+                state,active,message,deadline,heartbeat,login_zone,login_locale) values(?,?,?,?,?,?,?,?,?,?,'QUEUED',true,'等待分配独立桌面',?,?,?,?)
+            """,tenant,id,shop,key,actor,session,mode,p.remote(),p.market(),p.fingerprint(),after(600),after(60),sh.get("time_zone"),locale(p.market()));
         s.record(tenant,actor,"seller-login/"+id,"申请 "+mode+" 只读登录 "+shop+" "+p.market());
         return Map.of("id",id);
     }
@@ -73,6 +85,7 @@ class SellerLogin {
     private boolean valid(Map<String,Object> job) {
         return Boolean.TRUE.equals(job.get("active")) && Boolean.TRUE.equals(job.get("enabled"))
                 && job.get("market").equals(job.get("current_market"))
+                && job.get("time_zone").equals(job.get("login_zone"))
                 && ((Timestamp)job.get("deadline")).after(after(0)) && ((Timestamp)job.get("heartbeat")).after(after(0))
                 && s.sessionAlive(s.tenant(),(String)job.get("actor"),(String)job.get("session_hash"))
                 && s.hasShop((String)job.get("actor"),(String)job.get("shop_id"))
@@ -146,7 +159,8 @@ class SellerLogin {
             s.db.update("update seller_login set run_id=?,nonce_hash=? where tenant=? and id=?",run,digest(nonce),tenant,id);
             change(job,"STARTING","正在创建独立桌面",false);
             return Map.of("id",id,"tenant",tenant,"run",run,"url",p.start(nonce),"callback",p.callback(),
-                    "nonce",nonce,"remote",p.remote(),"market",p.market(),"demo",p.demo());
+                    "nonce",nonce,"remote",p.remote(),"market",p.market(),"demo",p.demo(),
+                    "region",Map.of("locale",job.get("login_locale"),"zone",job.get("login_zone")));
         });
     }
     record Ref(String tenant,String id,String run) {}

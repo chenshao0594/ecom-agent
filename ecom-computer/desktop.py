@@ -41,7 +41,7 @@ class Access(BaseModel):
 async def post(app, path, body=None):
     url = os.environ["SERVER_URL"] + "/internal/computer/desktop/" + path
     response = await app.state.client.post(url, json=body, timeout=25 if path.endswith("/complete") else 4,
-                                           headers={"Authorization": "Bearer " + os.environ["COMPUTER_KEY"]})
+                                           headers={"Authorization": "Bearer " + os.environ["SELLER_DESKTOP_KEY"]})
     response.raise_for_status()
     return response.json() if response.content else {}
 
@@ -177,7 +177,8 @@ class Desk:
                 args=["--kiosk", "--window-position=0,0", "--window-size=1024,720", "--disable-extensions",
                       "--disable-save-password-bubble", "--disable-session-crashed-bubble", "--no-first-run",
                       "--disable-background-networking", "--disable-sync", "--no-default-browser-check"],
-                locale="zh-CN", accept_downloads=False, service_workers="block")
+                locale=self.job["region"]["locale"], timezone_id=self.job["region"]["zone"],
+                accept_downloads=False, service_workers="block")
             page = context.pages[0]
             context.on("page", lambda popup: asyncio.create_task(popup.close()))
             await context.route_web_socket("**/*", lambda ws: ws.close())

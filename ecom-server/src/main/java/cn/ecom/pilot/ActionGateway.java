@@ -129,6 +129,11 @@ class ActionGateway {
                 var attrs=shops.call(a,base+"attributes",params,null);
                 references+=" / "+rules.request()+" / "+attrs.request();
                 var issues=ListingRules.check(product,attrs.data(),rules.data());
+                boolean verify=t.mode==Mode.DEMO || shops.writeConfig(t.tenant,t.shop).path("certificateRegister").asBoolean();
+                if (verify) {
+                    var register=t.mode==Mode.DEMO?CertificateRegister.fixture(json,t):shops.certificates(t.tenant,t.shop);
+                    values.put("verification",CertificateRegister.verify(register,t,product,leaf,issues,java.time.Instant.now()));
+                } else values.put("verification","未启用资质名册，须人工核验");
                 values.put("leafCategory",leaf);
                 values.put("requiredChecks",issues.isEmpty()?"通过":String.join("、",issues));
                 terms.set("rules",stableTerms(rules.data()));

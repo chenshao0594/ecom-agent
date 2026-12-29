@@ -26,9 +26,10 @@ class Security {
     @Bean BCryptPasswordEncoder passwords() { return new BCryptPasswordEncoder(); }
     @Bean @Order(1)
     SecurityFilterChain internal(HttpSecurity http, @Value("${ecom.agent-key}") String agent,
-                                @Value("${ecom.computer-key}") String computer) throws Exception {
-        if (agent.length()<24 || computer.length()<24 || agent.equals(computer))
-            throw new IllegalArgumentException("两个服务须分别配置至少 24 位的独立密钥");
+                                @Value("${ecom.computer-key}") String computer,
+                                @Value("${SELLER_DESKTOP_KEY}") String seller) throws Exception {
+        if (agent.length()<24 || computer.length()<24 || seller.length()<24 || agent.equals(computer) || seller.equals(agent) || seller.equals(computer))
+            throw new IllegalArgumentException("三个服务须分别配置至少 24 位的独立密钥");
         return http.securityMatcher("/internal/**").csrf(c -> c.disable())
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .addFilterBefore(new OncePerRequestFilter() {
@@ -36,7 +37,8 @@ class Security {
                         throws ServletException, IOException {
                     String auth = req.getHeader("Authorization");
                     if (auth != null) {
-                        String role = same(auth,"Bearer " + agent) ? "agent" : same(auth,"Bearer " + computer) ? "computer" : null;
+                        String role = same(auth,"Bearer " + agent) ? "agent" : same(auth,"Bearer " + computer) ? "computer" :
+                                same(auth,"Bearer " + seller) ? "seller-desktop" : null;
                         if (role != null) SecurityContextHolder.getContext().setAuthentication(
                                 new UsernamePasswordAuthenticationToken(role,null,List.of(new SimpleGrantedAuthority(role))));
                     }
@@ -44,6 +46,7 @@ class Security {
                 }
             }, UsernamePasswordAuthenticationFilter.class)
             .authorizeHttpRequests(a -> a.requestMatchers("/internal/agent/**").hasAuthority("agent")
+                    .requestMatchers("/internal/computer/desktop/**").hasAuthority("seller-desktop")
                     .requestMatchers("/internal/computer/**").hasAuthority("computer").anyRequest().denyAll()).build();
     }
     private static boolean same(String a, String b) {

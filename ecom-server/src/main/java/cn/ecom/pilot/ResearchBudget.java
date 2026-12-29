@@ -20,7 +20,7 @@ import static java.math.BigDecimal.ZERO;
 class ResearchBudget {
     static final int INPUT=49152, OUTPUT=800;
     record Policy(int revision,String engine,String model,BigDecimal inputRate,BigDecimal outputRate,
-                  BigDecimal monthLimit,BigDecimal callLimit) {
+                  BigDecimal monthLimit,BigDecimal callLimit,String project) {
         BigDecimal price(int input,int output) {
             return inputRate.multiply(BigDecimal.valueOf(input)).add(outputRate.multiply(BigDecimal.valueOf(output)))
                     .movePointLeft(6).setScale(8,RoundingMode.CEILING);
@@ -33,19 +33,20 @@ class ResearchBudget {
                   @PositiveOrZero @Digits(integer=9,fraction=6) BigDecimal monthLimit,
                   @PositiveOrZero @Digits(integer=9,fraction=6) BigDecimal callLimit,
                   @PositiveOrZero Integer restore) {}
-    record Plan(int revision,String engine,String model,int maxInput,int maxOutput) {}
+    record Plan(int revision,String engine,String model,int maxInput,int maxOutput,String project) {}
     private final Store s;
     private final String model;
     private final boolean demo;
-    private static final Policy DEFAULT=new Policy(0,"RULES","rules-v2",ZERO,ZERO,ZERO,ZERO);
-    ResearchBudget(Store s,@Value("${OPENAI_MODEL:}") String model,@Value("${ecom.demo-password:}") String sample) {
-        this.s=s; this.model=model.trim(); this.demo=!sample.isBlank();
+    private static final Policy DEFAULT=new Policy(0,"RULES","rules-v2",ZERO,ZERO,ZERO,ZERO,null);
+    private final ProjectCosts costs;
+    ResearchBudget(Store s,ProjectCosts costs,@Value("${OPENAI_MODEL:}") String model,@Value("${ecom.demo-password:}") String sample) {
+        this.s=s; this.costs=costs; this.model=model.trim(); this.demo=!sample.isBlank();
     }
     List<Policy> cards(String tenant) {
         var list=s.db.query("select * from research_policy where tenant=? order by revision desc",
                 (r,i)->new Policy(r.getInt("revision"),r.getString("engine"),r.getString("model_name"),
                         r.getBigDecimal("input_rate"),r.getBigDecimal("output_rate"),r.getBigDecimal("month_limit"),
-                        r.getBigDecimal("call_limit")),tenant);
+                        r.getBigDecimal("call_limit"),r.getString("project_id")),tenant);
         list.add(DEFAULT);
         return list;
     }
@@ -62,6 +63,10 @@ class ResearchBudget {
         if ("LIVE".equals(engine) && !model.isBlank() && model.length()<=100) return model;
         throw bad("该分析方式未在此部署启用");
     }
+    void verifyBinding(String tenant,Policy policy) {
+        if ("LIVE".equals(policy.engine) && !costs.binding(tenant).equals(policy.project))
+            throw conflict("企业推理项目已变化，请重新发布模型版本");
+    }
     Policy publish(String tenant,String actor,Change req) {
         return s.scoped(tenant,()->{
             s.lockWorkspace(tenant);
@@ -72,6 +77,7 @@ class ResearchBudget {
             if (req.restore!=null) {
                 if (req.restore>=revision) throw bad("只能回退至历史版本");
                 base=cards.stream().filter(p->p.revision==req.restore).findFirst().orElseThrow(()->bad("历史版本不存在"));
+                verifyBinding(tenant,base);
                 if (!identifier(base.engine).equals(base.model)) throw bad("该模型已从部署中移除");
             } else if ("RULES".equals(req.engine)) base=DEFAULT;
             else {
@@ -79,13 +85,15 @@ class ResearchBudget {
                 if (req.inputRate==null || req.outputRate==null || req.monthLimit==null || req.callLimit==null
                         || req.inputRate.signum()<=0 || req.outputRate.signum()<=0 || req.monthLimit.signum()<=0 || req.callLimit.signum()<=0)
                     throw bad("请填写输入、输出单价和费用上限");
-                base=new Policy(0,req.engine,name,req.inputRate,req.outputRate,req.monthLimit,req.callLimit);
+                base=new Policy(0,req.engine,name,req.inputRate,req.outputRate,req.monthLimit,req.callLimit,
+                        "LIVE".equals(req.engine)?costs.binding(tenant):null);
             }
+            if ("LIVE".equals(base.engine)) costs.claim(tenant,base.project);
             int next=revision+1;
             s.db.update("""
-                insert into research_policy(tenant,revision,engine,model_name,input_rate,output_rate,month_limit,call_limit,actor,restored_from)
-                values(?,?,?,?,?,?,?,?,?,?)
-                """,tenant,next,base.engine,base.model,base.inputRate,base.outputRate,base.monthLimit,base.callLimit,actor,req.restore);
+                insert into research_policy(tenant,revision,engine,model_name,input_rate,output_rate,month_limit,call_limit,actor,restored_from,project_id)
+                values(?,?,?,?,?,?,?,?,?,?,?)
+                """,tenant,next,base.engine,base.model,base.inputRate,base.outputRate,base.monthLimit,base.callLimit,actor,req.restore,base.project);
             s.record(tenant,actor,"research/v"+next,(req.restore==null?"发布版本":"回退至 v"+req.restore)+" · "+base.model+
                     " · 月限额 "+base.monthLimit+" USD，单次限额 "+base.callLimit+" USD");
             return cards(tenant).getFirst();
@@ -132,6 +140,8 @@ class ResearchBudget {
         if (!free) {
             if ("LIVE".equals(card.engine) && !card.model.equals(model) || "REPLAY".equals(card.engine) && !demo)
                 return "模型版本不可用，请联系平台管理员回退或重新发布";
+            try { verifyBinding(tenant,card); }
+            catch (org.springframework.web.server.ResponseStatusException e) { return "企业模型项目未绑定或已变化，请确认配置并重新发布"; }
             if (ceiling.compareTo(card.callLimit)>0) return "单次模型费用上限不足，尚未调用模型，请调整预算后恢复";
             if (used(tenant,card.engine,month).add(ceiling).compareTo(card.monthLimit)>0)
                 return "本月模型预算不足，尚未调用模型，可在调整预算后恢复";
@@ -146,11 +156,12 @@ class ResearchBudget {
         var state=s.one("select revision,meter_state from research_run where tenant=? and task_id=? and run_id=? for update",tenant,task,run);
         var card=cards(tenant).getFirst();
         if (card.revision!=((Number)state.get("revision")).intValue()) throw conflict("版本已切换，重新分配批次");
-        if ("FREE".equals(state.get("meter_state"))) return new Plan(card.revision,"RULES",DEFAULT.model,INPUT,OUTPUT);
+        if ("FREE".equals(state.get("meter_state"))) return new Plan(card.revision,"RULES",DEFAULT.model,INPUT,OUTPUT,null);
+        verifyBinding(tenant,card);
         if (s.db.update("""
             update research_run set meter_state='STARTED' where tenant=? and task_id=? and run_id=? and meter_state='RESERVED'
             """,tenant,task,run)!=1) throw conflict("模型请求已签发");
-        return new Plan(card.revision,card.engine,card.model,INPUT,OUTPUT);
+        return new Plan(card.revision,card.engine,card.model,INPUT,OUTPUT,card.project);
     }
     String settle(String tenant,String task,String run,int input,int output) {
         return settle(tenant,task,run,input,output,null);

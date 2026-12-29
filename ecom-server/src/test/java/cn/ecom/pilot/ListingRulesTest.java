@@ -12,6 +12,22 @@ class ListingRulesTest {
         assertThat(ListingRules.draftCurrency("ZZ")).isEmpty();
     }
     final ObjectMapper json=new ObjectMapper();
+    @Test void registerRequiresExactStoreFilesAndUnexpiredIndependentRecord() throws Exception {
+        var t=new ActionGateway.Target("a","us","US",ActionGateway.Kind.PUBLISH,ActionGateway.Mode.DEMO,"store","7901","8901");
+        var proof=json.readTree("""
+                {"certifications":[{"id":"2","expiration_date":"4102444800","files":[{"id":"demo-proof"}]}]}""");
+        var ledger=CertificateRegister.fixture(json,t);
+        var issues=new java.util.TreeSet<String>();
+        var now=java.time.Instant.ofEpochSecond(1900000000L);
+        assertThat(CertificateRegister.verify(ledger,t,proof,"5001",issues,now)).contains("DEMO-TEST-2");
+        assertThat(issues).isEmpty();
+        for (var broken:java.util.List.of("store","demo-proof","5001","4102444800","VALID","US")) {
+            var changed=json.readTree(ledger.toString().replace(broken,"123"));
+            CertificateRegister.verify(changed,t,proof,"5001",issues,now);
+            assertThat(issues).as(broken).isNotEmpty();
+            issues.clear();
+        }
+    }
     @Test void checksConditionalProofAndEveryVariation() throws Exception {
         var p=json.readTree("""
              {"category_chains":[{"id":"1"},{"id":"5001"}],"main_images":[{"uri":"a"}],
