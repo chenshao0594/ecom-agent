@@ -6,6 +6,7 @@ const props = defineProps<{ pages: Page[]; identity: { id: number; username: str
 const AdminPanel = defineAsyncComponent(() => import('./AdminPanel.vue'))
 import { Activity, Building2, Layers, LogOut, LockKeyhole, Plus, ScrollText } from 'lucide-vue-next'
 import { api, time } from './api'
+import ResearchBudget from './ResearchBudget.vue'
 import AccountSecurity from './AccountSecurity.vue'
 import logo from './assets/logo.svg'
 defineEmits<{ logout: [] }>()
@@ -36,7 +37,8 @@ interface Usage {
   model_input: number
   model_output: number
 }
-const usage = ref<Usage[]>([])
+const usage = ref<Usage[]>([]),
+  selectedUsage = ref('')
 interface Plan {
   id: string
   name: string
@@ -372,18 +374,24 @@ onMounted(() =>
         </div>
       </section>
       <section class="panel" v-else-if="tab === 'usage'">
-        <div v-for="u in usage" class="record" :key="u.id">
-          <div class="grow">
-            <strong>{{ u.name }}</strong>
-            <small>
-              交付 {{ u.delivered }} / {{ u.quota }} 次 · 预留 {{ u.reserved }} 次 · 失败 {{ u.failed }} 次 ·
-              人工接管 {{ u.manual_tasks }} 项
-            </small>
-            <small>
-              浏览器 {{ u.browser_seconds }} 秒 · 模型输入 {{ u.model_input }} Token · 输出
-              {{ u.model_output }} Token
-            </small>
+        <div v-for="u in usage" :key="u.id">
+          <div class="record">
+            <div class="grow">
+              <strong>{{ u.name }}</strong>
+              <small>
+                交付 {{ u.delivered }} / {{ u.quota }} 次 · 预留 {{ u.reserved }} 次 · 失败 {{ u.failed }} 次
+                · 人工接管 {{ u.manual_tasks }} 项
+              </small>
+              <small>
+                浏览器 {{ u.browser_seconds }} 秒 · 模型输入 {{ u.model_input }} Token · 输出
+                {{ u.model_output }} Token
+              </small>
+            </div>
+            <button @click="selectedUsage = selectedUsage === u.id ? '' : u.id">
+              {{ selectedUsage === u.id ? '收起预算' : '模型预算与评测' }}
+            </button>
           </div>
+          <ResearchBudget v-if="selectedUsage === u.id" :tenant="u.id" :name="u.name" />
         </div>
         <p v-if="!usage.length" class="empty">暂无企业用量</p>
       </section>

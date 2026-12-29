@@ -11,7 +11,8 @@ import static cn.ecom.pilot.Store.*;
 class Workers {
     private final Store s;
     private final Tasks tasks;
-    Workers(Store s,Tasks tasks) { this.s=s; this.tasks=tasks; }
+    private final ResearchBudget budget;
+    Workers(Store s,Tasks tasks,ResearchBudget budget) { this.budget=budget; this.s=s; this.tasks=tasks; }
     static final String AGENT="/internal/agent/{tenant}/{task}/{run}";
     static final String COMPUTER="/internal/computer/{tenant}/{task}/{run}";
     record ModelUsage(@Min(0) @Max(1000000) int input,@Min(0) @Max(1000000) int output) {}
@@ -24,6 +25,12 @@ class Workers {
     @PostMapping(AGENT+"/check") void check(@PathVariable String tenant,@PathVariable String task,@PathVariable String run) {
         s.scoped(tenant,() -> tasks.grant(tenant,task,run,"agent",Set.of("RUNNING")));
     }
+    @PostMapping(AGENT+"/authorize") Object authorize(@PathVariable String tenant,@PathVariable String task,@PathVariable String run) {
+        return s.scoped(tenant,()->{
+            tasks.grant(tenant,task,run,"agent",Set.of("RUNNING"));
+            return budget.authorize(tenant,task,run);
+        });
+    }
     @PostMapping(AGENT+"/result") void result(@PathVariable String tenant,@PathVariable String task,@PathVariable String run,
                                               @Valid @RequestBody Tasks.Result body) {
         s.scoped(tenant,() -> { tasks.finish(tenant,task,run,body); return null; });
@@ -31,8 +38,9 @@ class Workers {
     @PostMapping(AGENT+"/usage") void usage(@PathVariable String tenant,@PathVariable String task,@PathVariable String run,
                                              @Valid @RequestBody ModelUsage body) {
         s.scoped(tenant,() -> {
-            tasks.meter(tenant,task,run,"model_input",body.input);
-            tasks.meter(tenant,task,run,"model_output",body.output); return null;
+            String kind="REPLAY".equals(budget.settle(tenant,task,run,body.input,body.output))?"replay_":"model_";
+            tasks.meter(tenant,task,run,kind+"input",body.input);
+            tasks.meter(tenant,task,run,kind+"output",body.output); return null;
         });
     }
     @PostMapping(AGENT+"/retry") void retry(@PathVariable String tenant,@PathVariable String task,@PathVariable String run) {

@@ -94,6 +94,8 @@ def settlements(user, other, viewer, day):
     assert user.api("POST", url, json=form)["id"] == key
     detail = url + "/" + key
     other.api("GET", detail, status=404)
+    viewer.api("PUT", detail+"/watch", json={"enabled": True}, status=403)
+    other.api("PUT", detail+"/watch", json={"enabled": True}, status=404)
     until = time.monotonic() + 45
     while True:
         report = viewer.api("GET", detail)
@@ -120,6 +122,11 @@ def browser_test(tenant, product):
         page.goto(BASE)
         sign_in(page, tenant, PASSWORD)
         expect(page.get_by_role("heading", name="运营工作台", exact=True)).to_be_visible()
+        page.goto(f"{BASE}/#/{tenant}/materials")
+        page.get_by_label("资料类型").select_option("SALES")
+        expect(page.get_by_role("link", name="下载退货修订样例")).to_be_visible()
+        page.get_by_label("资料类型").select_option("PERFORMANCE")
+        expect(page.get_by_role("link", name="下载运营效果样例")).to_be_visible()
         page.goto(f"{BASE}/#/{tenant}/settings")
         expect(page.get_by_label("品牌与目标客户")).to_have_value("旅行收纳")
         page.goto(f"{BASE}/#/{tenant}/products/{product}")
@@ -150,7 +157,18 @@ def browser_test(tenant, product):
         line.get_by_label("结算复查意见").fill("保留原始差额，待卖家核实")
         line.get_by_role("button", name="记录结算复查").click()
         expect(line.get_by_role("button", name="重新打开结算差异")).to_be_visible()
+        page.get_by_role("button", name="跟踪结算 30 天").click()
+        expect(page.get_by_text("净额调整 1 单", exact=True)).to_be_visible(timeout=30000)
+        expect(page.get_by_text("新增结算 1 单", exact=True)).to_be_visible()
+        expect(page.get_by_text("结算未变 1 单", exact=True)).to_be_visible()
+        changed = page.locator("details.settlement-line").filter(has_text="净额调整")
+        changed.locator("summary").click()
+        expect(changed).to_contain_text("本次变动 -2 USD")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "结算页溢出"
+        page.get_by_role("button", name="停止跟踪").click()
+        expect(page.get_by_text("已手动停止", exact=True)).to_be_visible()
+        page.get_by_role("button", name="查看上次结算").click()
+        expect(page.get_by_text("40 USD", exact=True)).to_be_visible()
         assert not errors, errors
         browser.close()
 
@@ -161,14 +179,26 @@ def main():
     other, _ = provision(platform, "qa-cycle-other")
     viewer = invite(user, "cycle-reader", "VIEWER")
     day = datetime.now(ZoneInfo("America/Los_Angeles")).date() - timedelta(days=1)
+    user.upload("SALES", "returns.csv")
+    user.upload("PERFORMANCE", "operating-impact.csv")
+    week = user.api("POST", "/shops/us/period-reviews?cadence=WEEK&end=2025-10-26")["report"]
+    assert week["returns"][0]["rate"] == 50
+    assert week["current"]["performance"][0]["impact"]["verified"] == -3.5
     product = products(user, other, viewer, day)
     detail, order = settlements(user, other, viewer, day)
     browser_test(tenant, product)
-    assert user.api("GET", "/overview")["settlementChecks"][0]["pending"] == 2
+    path, original = detail.rsplit("/", 1)
+    follow, first = user.api("GET", path)
+    assert follow["previous_id"] == first["id"] == original and first["book_id"] == follow["book_id"]
+    result = user.api("GET", path+"/"+follow["id"])
+    assert not result["watch"]["enabled"] and result["totals"][0]["net"] == 37
+    assert result["rows"][0]["adjustment"] == -2 and result["rows"][2]["net"] == -1
+    assert user.api("GET", detail)["rows"][1]["reviews"][0]["state"] == "REVIEWED"
+    assert user.api("GET", "/overview")["settlementChecks"][0]["pending"] == 4
     assert not other.api("GET", "/overview")["settlementChecks"]
     user.api("PUT", detail + "/review", params={"order": order},
              json={"version": 0, "state": "OPEN", "note": "旧版复查"}, status=409)
-    print("通过店铺策略、商品阶段、广告增量、预算审批失效、签名结算、复查、企业权限和移动端布局验收")
+    print("通过店铺策略、商品阶段、广告增量、预算审批失效、签名结算、跨期调整、停止跟踪、复查、企业权限和移动端布局验收")
 
 
 if __name__ == "__main__":

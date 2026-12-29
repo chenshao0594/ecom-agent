@@ -17,6 +17,9 @@ class ShopPerformance {
     private static final List<String> TRAFFIC=List.of("sessions","converting_sessions");
     static final List<String> EXPENSES=List.of("unallocated_ads","fixed_expenses");
     private static final List<String> INVENTORY=List.of("cost_of_sales","opening_inventory_cost","closing_inventory_cost");
+    private static final List<String> TIME=List.of("manual_minutes","assisted_minutes","rework_count");
+    private static final List<String> QUALITY=List.of("reviewed_actions","effective_actions","missed_alerts");
+    private static final List<String> VERIFIED=List.of("verified_gain","gain_evidence");
     private static final TypeReference<Map<String,String>> ROW=new TypeReference<>(){};
     private final Store s;
     ShopPerformance(Store s) { this.s=s; }
@@ -28,7 +31,18 @@ class ShopPerformance {
         r.put("revision_at",revision.truncatedTo(ChronoUnit.MICROS).toString());
         boolean traffic=group(r,TRAFFIC), inventory=group(r,INVENTORY);
         boolean expenses=group(r,EXPENSES);
-        if (!traffic && !inventory && !expenses) throw bad("请至少填写完整的会话、库存成本或店铺费用组");
+        boolean time=group(r,TIME),quality=group(r,QUALITY),verified=group(r,VERIFIED);
+        boolean estimated=!r.getOrDefault("estimated_gain","").isBlank();
+        if (!traffic && !inventory && !expenses && !time && !quality && !verified && !estimated)
+            throw bad("请至少填写一组完整的经营或运营效果指标");
+        if (time) for (var field:TIME) count(r,field);
+        if (quality) {
+            int reviewed=count(r,"reviewed_actions"),effective=count(r,"effective_actions");
+            count(r,"missed_alerts");
+            if (effective>reviewed) throw bad("有效建议数不能超过已复查建议数");
+        }
+        if (estimated) gain(r,"estimated_gain");
+        if (verified) gain(r,"verified_gain");
         if (traffic) {
             int sessions=Integer.parseInt(r.get("sessions")),converted=Integer.parseInt(r.get("converting_sessions"));
             if (sessions<0 || converted<0 || converted>sessions) throw bad("下单会话数须介于零和访问会话数之间");
@@ -46,6 +60,17 @@ class ShopPerformance {
             if (d.signum()<0 || d.scale()<0 || d.scale()>6 || d.precision()-d.scale()>12) throw bad("库存及销货成本金额无效");
             r.put(key,d.stripTrailingZeros().toPlainString());
         }
+    }
+    private static int count(Map<String,String> row,String key) {
+        int count=Integer.parseInt(row.get(key));
+        if (count<0) throw bad("耗时与次数不能为负");
+        row.put(key,Integer.toString(count));
+        return count;
+    }
+    private static void gain(Map<String,String> row,String key) {
+        var amount=new BigDecimal(row.get(key));
+        if (amount.scale()<0 || amount.scale()>6 || amount.precision()-amount.scale()>12) throw bad("收益金额无效");
+        row.put(key,amount.stripTrailingZeros().toPlainString());
     }
     private static boolean group(Map<String,String> r,List<String> keys) {
         long count=keys.stream().filter(k->!r.getOrDefault(k,"").isBlank()).count();
@@ -90,8 +115,10 @@ class ShopPerformance {
     private Map<String,Object> summarize(String currency,List<Map<String,Object>> rows,long days) {
         long sessions=0,converted=0; int trafficDays=0,stockDays=0;
         BigDecimal cost=BigDecimal.ZERO,inventories=BigDecimal.ZERO;
+        var impact=new Impact();
         for (var row:rows) {
             var r=s.decode(row.get("data"),ROW);row.remove("data");row.put("values",r);
+            impact.add(r);
             if (!r.getOrDefault("sessions","").isBlank()) {
                 trafficDays++; sessions+=Long.parseLong(r.get("sessions"));converted+=Long.parseLong(r.get("converting_sessions"));
             }
@@ -116,6 +143,40 @@ class ShopPerformance {
             if (cost.signum()>0 && inventories.signum()>0) result.put("turnoverDays",inventories.divide(cost.multiply(BigDecimal.valueOf(2)),2,RoundingMode.HALF_UP));
             else gaps.add("缺少正的销货成本或平均库存，周转天数待定");
         } else gaps.add("库存成本缺 "+(days-stockDays)+" 天");
+        if (impact.present()) result.put("impact",impact);
         result.put("gaps",gaps);return result;
+    }
+
+    // Coverage is independent for each measure. Missing amounts stay unknown and never enter sales profit.
+    static final class Impact {
+        public int timeDays,qualityDays,estimatedDays,verifiedDays;
+        public long manualMinutes,assistedMinutes,savedMinutes,rework,reviewed,effective,missed;
+        public BigDecimal estimated,verified,effectiveRate;
+        boolean present() { return timeDays+qualityDays+estimatedDays+verifiedDays>0; }
+        void add(Map<String,String> r) {
+            if (group(r,TIME)) {
+                timeDays++;
+                manualMinutes+=Long.parseLong(r.get("manual_minutes"));
+                assistedMinutes+=Long.parseLong(r.get("assisted_minutes"));
+                savedMinutes=manualMinutes-assistedMinutes;
+                rework+=Long.parseLong(r.get("rework_count"));
+            }
+            if (group(r,QUALITY)) {
+                qualityDays++;
+                reviewed+=Long.parseLong(r.get("reviewed_actions"));
+                effective+=Long.parseLong(r.get("effective_actions"));
+                missed+=Long.parseLong(r.get("missed_alerts"));
+                if (reviewed>0) effectiveRate=BigDecimal.valueOf(effective).movePointRight(2)
+                        .divide(BigDecimal.valueOf(reviewed),2,RoundingMode.HALF_UP);
+            }
+            if (!r.getOrDefault("estimated_gain","").isBlank()) {
+                estimatedDays++;
+                estimated=Objects.requireNonNullElse(estimated,BigDecimal.ZERO).add(new BigDecimal(r.get("estimated_gain")));
+            }
+            if (group(r,VERIFIED)) {
+                verifiedDays++;
+                verified=Objects.requireNonNullElse(verified,BigDecimal.ZERO).add(new BigDecimal(r.get("verified_gain")));
+            }
+        }
     }
 }

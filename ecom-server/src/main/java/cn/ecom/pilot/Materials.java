@@ -169,6 +169,11 @@ class Materials {
                         }
                         case "SALES" -> {
                             if (!List.of("","0","1").contains(row.getOrDefault("refunded",""))) throw new IllegalArgumentException();
+                            String returned=row.getOrDefault("returned","");
+                            if (!List.of("","0","1").contains(returned)) throw bad("退货标记须为 0、1 或留空");
+                            String reason=row.getOrDefault("return_reason","");
+                            if (!reason.isBlank() && (!returned.equals("1") || reason.length()>120))
+                                throw bad("退货原因限 120 字，且只填写已退货行");
                             Currency.getInstance(row.get("currency")); LocalDate.parse(row.get("order_date"));
                             if (!row.getOrDefault("quantity","").isBlank()) positiveInt(row.get("quantity"));
                             Instant revised=Instant.parse(row.get("revision_at"));

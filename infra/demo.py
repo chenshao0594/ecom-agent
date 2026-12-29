@@ -55,10 +55,10 @@ class Merchant:
     def api(self, path, method="GET", data=None):
         return self.request("/api/w/" + self.tenant + path, method, data)
 
-    def upload(self, kind, filename, content):
+    def upload(self, kind, filename, content, shop=SHOP):
         boundary = uuid4().hex
         parts = []
-        for field, value in (("kind", kind), ("shop", SHOP), ("file", content)):
+        for field, value in (("kind", kind), ("shop", shop), ("file", content)):
             header = f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"'
             if field == "file":
                 header += f'; filename="{filename}"\r\nContent-Type: text/csv'
@@ -113,14 +113,48 @@ def daily_samples(merchant, anchor, remote):
     sample = "tiktok-stock-plan.csv" if remote else "observations.csv"
     observation = (ROOT / "examples" / sample).read_text().replace("2026-10-21", str(day)).replace("STORE_ID", remote or "")
     merchant.upload("OBSERVATION", "demo-inventory-feedback.csv", observation)
-    output = io.StringIO()
-    writer = csv.writer(output, lineterminator="\n")
-    writer.writerow("market business_date currency revision_at sessions converting_sessions cost_of_sales opening_inventory_cost closing_inventory_cost unallocated_ads fixed_expenses".split())
-    for on in (previous, day):
-        writer.writerow(["US", on, "USD", f"{on}T23:59:59.100Z", 200, 16, 200, 1100, 900, 15 if on == previous else 20, 80])
-    merchant.upload("PERFORMANCE", "demo-performance.csv", output.getvalue())
     brief = merchant.api(f"/shops/us/briefs?day={day}", "POST")["versions"][0]
     return brief
+
+
+def period_samples(merchant):
+    """Create complete reference periods without changing trial SKU economics or daily actions."""
+    today = datetime.now(ZoneInfo("America/Los_Angeles")).date()
+    sunday = today - timedelta(days=today.weekday()+1)
+    mature = today - timedelta(days=7+(today.weekday()+1) % 7)
+    closing = today.replace(day=1) - timedelta(days=1)
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow("order_id sku market currency order_date revision_at net_sales product_cost logistics fees ads after_sale quantity returned return_reason refunded".split())
+    # One fixed set of lines per order week. Re-running in a later week reuses the same revisions.
+    for week in sorted({sunday, sunday-timedelta(days=7), mature, mature-timedelta(days=7)}):
+        day = week-timedelta(days=5)
+        for n in range(4):
+            returned = int(n == 0 and week.isocalendar().week % 2 == 0)
+            writer.writerow([f"COHORT-{week}-{n}", "TR-REVIEW", "US", "USD", day, f"{day}T19:00:00Z",
+                             0 if returned else 39, 10, 4, 2, 5, 3 if returned else 0, 1,
+                             returned, "尺寸不符" if returned else "", returned])
+    merchant.upload("SALES", "demo-return-cohorts.csv", output.getvalue())
+    output = io.StringIO()
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(("market business_date currency revision_at sessions converting_sessions cost_of_sales "
+                     "opening_inventory_cost closing_inventory_cost unallocated_ads fixed_expenses "
+                     "manual_minutes assisted_minutes rework_count reviewed_actions effective_actions "
+                     "missed_alerts estimated_gain verified_gain gain_evidence").split())
+    days = {sunday-timedelta(days=n) for n in range(14)} | {closing-timedelta(days=n) for n in range(closing.day)}
+    # A performance revision is a complete row. Keep the two daily examples in that same series.
+    days.update([today-timedelta(days=1), today-timedelta(days=2)])
+    for day in sorted(days):
+        yesterday = day == today-timedelta(days=1)
+        revised = day+timedelta(days=1 if yesterday else 2)
+        evidence = [6, f"合成台账 DEMO-{day}"] if day.weekday() < 5 else ["", ""]
+        writer.writerow(["US", day, "USD", f"{revised}T00:00:00Z", 200, 16, 200, 1100, 900,
+                         20 if yesterday else 15, 80,
+                         45, 20, int(day.weekday() == 0), 3, 2, int(day.weekday() == 4), 10, *evidence])
+    merchant.upload("PERFORMANCE", "demo-period-expenses.csv", output.getvalue())
+    merchant.upload("OBSERVATION", "demo-month-end.csv",
+                    "business_date,sku,market,available_units,avg_daily_units,replenishment_days\n"
+                    f"{closing},TR-REVIEW,US,90,10,12\n")
 
 
 def platform_demo(merchant):
@@ -182,6 +216,55 @@ def platform_demo(merchant):
     return connection["remote_id"]
 
 
+def site_demo(merchant, original):
+    """Two independent internal listings, one shared pool and one local pool per site."""
+    site, name = "west-gb", "英国站 · 同款演示"
+    shops = merchant.api("/overview")["shops"]
+    found = next((s for s in shops if s["id"] == site), None)
+    if not found:
+        merchant.api("/shops", "POST", {"id": site, "name": name, "market": "GB", "timeZone": "Europe/London"})
+    elif not found["enabled"] or found["name"] != name:
+        return
+
+    def sample(file, kind):
+        lines = (ROOT / "examples" / file).read_text().splitlines()[:2]
+        # Synthetic local prices. No conversion of actual US sales or invoices.
+        text = ("\n".join(lines) + "\n").replace(",US,", ",GB,").replace(",USD,USD,", ",GBP,GBP,")
+        return merchant.upload(kind, "gb-" + file, text, site)
+    task = merchant.api("/tasks", "POST", {"requestId": str(uuid5(NAMESPACE_URL, "sites-v1/"+merchant.tenant)),
+        "goal": "演示 · 英国站同款刊登准备", "shop": site, "wanted": 1, "usePage": False, "manualReview": False,
+        "quoteId": sample("quotes.csv", "QUOTE"), "evidenceId": sample("evidence.csv", "EVIDENCE")})
+    result = wait_for(lambda: merchant.api("/tasks/"+task["id"]), lambda t:t["status"]=="DELIVERED", "英国站调研")
+    target = result["report"]["items"][0]["productId"]
+    product = next(p for p in merchant.api("/products") if p["id"] == target)
+    if not product["draft"]:
+        merchant.api("/products/"+target+"/draft", "PUT", {"title": "Travel Packing Cubes · UK · Set of 6",
+            "description": "Six compression packing cubes for organising a suitcase.",
+            "checks": "英国站 · 核实本地尺寸标注、类目与包装信息", "expectedVersion": product["draft_version"]})
+    path = f"/shops/{site}/tiktok"
+    day = datetime.now(ZoneInfo("Europe/London")).date()
+    connection = next((c for c in merchant.api(path)["connections"] if c["source_mode"]=="DEMO"), None)
+    if connection is None:
+        merchant.api(path, "PUT", {"mode":"DEMO", "startDate":str(day-timedelta(days=3)), "scheduled":False})
+        connection = next(c for c in merchant.api(path)["connections"] if c["source_mode"]=="DEMO")
+    if not connection["enabled"]:
+        return
+    path += "/" + connection["id"] + "/runs"
+    run = merchant.api(path, "POST", {"requestId":str(uuid5(NAMESPACE_URL,f"sites-v1/{connection['id']}/{day}"))})["id"]
+    wait_for(lambda: merchant.api(path+"/"+run),lambda r:r["state"]=="SUCCEEDED","英国站模拟库存")
+    for item, country in ((original, "US"), (target, "GB")):
+        endpoint = "/products/"+item+"/sites"
+        view = merchant.api(endpoint)
+        if view["link"]["revision"] is not None:
+            continue
+        option = next((w for w in view["available"] if w["source_mode"]=="DEMO" and w["sku_id"]=="8101"),None)
+        if option:
+            merchant.api(endpoint, "PUT", {"revision":0, "groupCode":"CUBES-6", "connectionId":option["connection_id"],
+                         "skuId":"8101","pools":{"W1":"SHARED", "W2":country+"-LOCAL"}})
+    view = merchant.api("/products/"+original+"/sites")
+    print(f"{merchant.tenant} · 同款 {len(view['sites'])} 个站点 · 去重可售 {view['total'] if view['total'] is not None else '待核对'}")
+
+
 def experiment_demo(merchant, product_id, day):
     key = str(uuid5(NAMESPACE_URL, f"ad-test-v2/{merchant.tenant}/{product_id}/{day}"))
     trial = {"requestId": key, "productId": product_id, "campaign": "9001", "source": "TikTok Shop 演示 · 短视频",
@@ -190,6 +273,12 @@ def experiment_demo(merchant, product_id, day):
                          "design": "同期随机留出，每位下单用户一单一件"},
              "funnel": {"reached": 10000, "clicked": 1000, "added": 100, "purchased": 12}}
     path = "/shops/us/experiments"
+    # Keep comparison samples on a different campaign from the approval walkthrough.
+    for offset in (2, 1):
+        stamp = (datetime.fromisoformat(day).date() - timedelta(days=offset)).isoformat()
+        pair = dict(trial, campaign="9002", start=stamp, end=stamp,
+                    requestId=str(uuid5(NAMESPACE_URL, f"ad-compare-v1/{merchant.tenant}/{product_id}/{stamp}")))
+        merchant.api(path, "POST", pair)
     experiment = merchant.api(path, "POST", trial)["id"]
     metrics = merchant.api(path + "/" + experiment)["result"]
     print(f"{merchant.tenant} · 估计新增 {metrics['incremental']} 单 · 增量成本 {metrics['incrementalCost']} USD · {metrics['advice']}")
@@ -296,8 +385,15 @@ def prepare(merchant):
         preview = merchant.api(path + "/listing", "POST", fields)
         merchant.api(path + "/listing", "PUT", {**fields, "previewKey": preview["previewKey"]})
     remote = platform_demo(merchant)
+    if remote and tenant == "voyage":
+        site_demo(merchant, product_id)
     controlled_demo(merchant,product_id)
+    period_samples(merchant)
     brief = daily_samples(merchant, anchor, remote)
+    # Include any revisions imported with the latest daily samples.
+    for cadence in ("WEEK", "MONTH"):
+        review = merchant.api("/shops/us/period-reviews?cadence=" + cadence, "POST")
+        print(f"{merchant.tenant} · {cadence} · 截至 {review['dates']['to']} · 复盘 v{review['revision']}")
     experiment_demo(merchant, product_id, brief["business_date"])
     ready = wait_for(product, lambda p: any(r["result"] and r["criteria"] == "演示 · 首轮试卖复盘" for r in p["reviews"]), "试卖复盘")
     initial = next(r["result"]["tracking"] for r in ready["reviews"] if r["criteria"] == "演示 · 首轮试卖复盘")

@@ -6,12 +6,13 @@ import Candidate from './Candidate.vue'
 import Investment from './Investment.vue'
 import ListingPanel from './ListingPanel.vue'
 import TrialSummary from './TrialSummary.vue'
+import ListingSites from './ListingSites.vue'
 import ProductStage from './ProductStage.vue'
 import AdExperiments from './AdExperiments.vue'
 import { stages } from './api'
 import { api, money, shopDay, today, type Product, type Pricing, type Shop, type Workspace } from './api'
 const p = defineProps<{ base: string; id: string; shop: Shop; org: Workspace }>()
-const emit = defineEmits<{ go: [page: string, id?: string] }>()
+const emit = defineEmits<{ go: [page: string, id?: string, shop?: string] }>()
 const items = ref<Product[]>([]),
   error = ref(''),
   message = ref(''),
@@ -243,6 +244,13 @@ onMounted(() =>
         </small>
       </div>
     </section>
+    <ListingSites
+      v-if="can('ecom:sync:query')"
+      :key="item.id"
+      :base="base"
+      :product="item.id"
+      @open="(store, id) => emit('go', 'products', id, store)"
+    />
     <ListingPanel :base="base" :item="item" :writable="can('ecom:product:update')" @adopted="load" />
     <section class="panel">
       <h2>内部刊登草案</h2>

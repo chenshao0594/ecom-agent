@@ -16,10 +16,13 @@ import {
 } from './api'
 import { samples, sampleFile, upload } from './samples'
 import stockPlan from '../../examples/tiktok-stock-plan.csv?raw'
+import operatingImpact from '../../examples/operating-impact.csv?raw'
+import returns from '../../examples/returns.csv?raw'
 import ShopSync from './ShopSync.vue'
 import MerchantActions from './MerchantActions.vue'
 import Products from './Products.vue'
 import DailyBrief from './DailyBrief.vue'
+import PeriodReview from './PeriodReview.vue'
 import Performance from './Performance.vue'
 import ShopStrategy from './ShopStrategy.vue'
 const p = defineProps<{
@@ -31,7 +34,7 @@ const p = defineProps<{
   data: Overview
   login: string
 }>()
-const emit = defineEmits<{ changed: []; go: [page: string, id?: string] }>()
+const emit = defineEmits<{ changed: []; go: [page: string, id?: string, shop?: string] }>()
 const caps = p.org.capabilities.split(','),
   kinds = Object.keys(kindNames).filter((k) =>
     caps.includes(
@@ -65,6 +68,8 @@ async function createShop() {
 }
 const meters: Record<string, string> = {
   browser_seconds: '浏览器秒数',
+  replay_input: '模拟输入单位',
+  replay_output: '模拟输出单位',
   model_input: '模型输入 Token',
   model_output: '模型输出 Token',
 }
@@ -125,7 +130,7 @@ onMounted(() => {
     :id="id"
     :shop="shop"
     :org="org"
-    @go="(p, id) => emit('go', p, id)"
+    @go="(p, id, targetShop) => emit('go', p, id, targetShop)"
   />
   <MerchantActions
     v-else-if="page === 'actions'"
@@ -203,7 +208,20 @@ onMounted(() => {
       <p v-if="kind === 'SETTLEMENT_BOOK'">
         按下单经营日合并每个订单。成本仅填平台净额外的货品、物流、广告和售后费用，四项留空时不估算贡献。
       </p>
+      <p v-if="kind === 'SALES'">
+        <a :href="'data:text/csv;charset=utf-8,' + encodeURIComponent(returns)" download="订单退货修订.csv">
+          下载退货修订样例
+        </a>
+        · 退货和退款分别填写 1 或 0，未知留空。按下单日起 7 天内的最后一次修订比较退货率。
+      </p>
       <p v-if="kind === 'PERFORMANCE'">
+        <a
+          :href="'data:text/csv;charset=utf-8,' + encodeURIComponent(operatingImpact)"
+          download="运营效果.csv"
+        >
+          下载运营效果样例
+        </a>
+        · 可附工时、返工、复查和漏报记录，核实收益需填写依据。
         店铺费用组填写未分摊到订单的广告费和固定经营费用，确认为零请填
         0。每天一行完整修订，同期订单已计的费用无需再填。
       </p>
@@ -241,6 +259,7 @@ onMounted(() => {
       </p>
     </section>
     <DailyBrief :base="base" :shop="shop" :writable="can('ecom:diagnosis:update')" />
+    <PeriodReview :base="base" :shop="shop" />
     <Performance :base="base" :shop="shop" />
     <section class="panel">
       <form class="fields" @submit.prevent="query">

@@ -61,6 +61,66 @@ class AdExperiments {
         });
     }
 
+    private record Series(String advertiser,String campaign,String currency,String window,String source,String design,
+                          String task,int stage,String pricing) {}
+    private record Sample(String id,Trial trial) {}
+
+    @PreAuthorize("@ss.hasPermission('ecom:product:query')")
+    @GetMapping("/comparison")
+    Object comparison(@PathVariable String tenant,@PathVariable String shop,@RequestParam String productId,Principal user) {
+        String actor=user.getName();
+        return s.feature(tenant,actor,shop,false,"diagnosis",()->{
+            s.require(tenant,actor,"research");
+            s.checkShop(actor,shop); s.checkProduct(actor,productId);
+            s.one("select id from product where tenant=? and shop_id=? and id=?",tenant,shop,productId);
+            var groups=new LinkedHashMap<Series,List<Sample>>();
+            for (var row:s.db.queryForList("""
+                    select id,inputs,result,stage_revision,source_task from ad_experiment where tenant=? and shop_id=? and product_id=?
+                    """+" and "+s.scope(actor,"experiment","actor")+" order by seq desc",tenant,shop,productId)) {
+                var t=s.decode(row.get("inputs"),new TypeReference<Trial>(){});
+                var price=Objects.toString(s.decode(row.get("result"),MAP).get("pricing"),"");
+                var key=new Series(t.advertiser,t.campaign,t.currency,t.window,t.source,t.control==null?"":t.control.design,
+                        (String)row.get("source_task"),(int)row.get("stage_revision"),price);
+                groups.computeIfAbsent(key,k->new ArrayList<>()).add(new Sample((String)row.get("id"),t));
+            }
+            var result=new ArrayList<Map<String,Object>>();
+            groups.forEach((key,samples)->{
+                samples.sort(Comparator.comparing(a->a.trial.start));
+                var out=new LinkedHashMap<String,Object>();
+                out.put("campaign",key.campaign);out.put("advertiser",key.advertiser);out.put("currency",key.currency);
+                out.put("window",key.window);out.put("source",key.source);out.put("design",key.design);
+                out.put("stage",key.stage);out.put("ids",samples.stream().map(Sample::id).toList());
+                out.put("from",samples.getFirst().trial.start);
+                LocalDate last=null;
+                boolean overlap=false;
+                BigDecimal spent=BigDecimal.ZERO,lift=BigDecimal.ZERO;
+                long attributed=0;
+                for (var sample:samples) {
+                    Trial t=sample.trial;
+                    if (last!=null && !t.start.isAfter(last)) overlap=true;
+                    if (last==null || last.isBefore(t.end)) last=t.end;
+                    spent=spent.add(t.spend); attributed+=t.attributed;
+                    if (t.control!=null) {
+                        var c=t.control;
+                        var baseline=BigDecimal.valueOf(c.baselineOrders).multiply(BigDecimal.valueOf(c.audience))
+                                .divide(BigDecimal.valueOf(c.baselineAudience),MathContext.DECIMAL128);
+                        lift=lift.add(BigDecimal.valueOf(c.orders).subtract(baseline));
+                    }
+                }
+                out.put("to",last);out.put("overlap",overlap);
+                if (!overlap) {
+                    out.put("spend",spent);out.put("attributed",attributed);
+                    if (!key.design.isBlank()) {
+                        out.put("incremental",lift.setScale(4,RoundingMode.HALF_UP));
+                        if (lift.signum()>0) out.put("incrementalCost",spent.divide(lift,4,RoundingMode.HALF_UP));
+                    }
+                }
+                result.add(out);
+            });
+            return result;
+        });
+    }
+
     // Re-check the exact decision inputs before approval and again before submission.
     static Map<String,String> evidence(Store s,String shop,String id) {
         var r=s.one("""

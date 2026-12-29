@@ -1,0 +1,218 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { api } from './api'
+import { can } from './access'
+const p = defineProps<{ tenant: string; name: string }>()
+const path = '/api/platform/usage/' + p.tenant + '/research'
+type Card = {
+  revision: number
+  engine: string
+  model: string
+  inputRate: number
+  outputRate: number
+  monthLimit: number
+  callLimit: number
+}
+type Score = {
+  revision: number
+  runs: number
+  running: number
+  delivered: number
+  retries: number
+  manual_tasks: number
+  unknown_count: number
+  avg_ms: number
+  spent: number
+  held: number
+  wanted: number
+  picked: number
+}
+type Dashboard = {
+  cards: Card[]
+  stats: Score[]
+  month: string
+  used: number
+  reserve: number
+  demo: boolean
+  model: string
+  maxInput: number
+  maxOutput: number
+}
+const data = ref<Dashboard>(),
+  busy = ref(false),
+  error = ref(''),
+  notice = ref('')
+const form = ref({ engine: 'RULES', inputRate: 0, outputRate: 0, monthLimit: 0, callLimit: 0 })
+const current = computed(() => data.value?.cards[0])
+const rows = computed(() =>
+  data.value?.cards.map((c) => ({ c, score: data.value?.stats.find((r) => r.revision === c.revision) })),
+)
+const labels: Record<string, string> = { RULES: '离线规则', REPLAY: '模拟计量', LIVE: '部署模型' }
+const reserve = computed(() =>
+  data.value
+    ? (form.value.inputRate * data.value.maxInput + form.value.outputRate * data.value.maxOutput) / 1000000
+    : 0,
+)
+function mode() {
+  const c = current.value
+  if (c && form.value.engine === c.engine) form.value = { ...c }
+  else if (form.value.engine === 'REPLAY')
+    form.value = { engine: 'REPLAY', inputRate: 1, outputRate: 2, monthLimit: 1, callLimit: 0.1 }
+  else form.value = { engine: form.value.engine, inputRate: 0, outputRate: 0, monthLimit: 0, callLimit: 0 }
+}
+async function load() {
+  busy.value = true
+  error.value = ''
+  try {
+    data.value = await api<Dashboard>(path)
+    form.value = { ...data.value.cards[0] }
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+async function publish(restore?: number) {
+  if (!current.value) return
+  const expectedRevision = current.value.revision
+  const target =
+    restore == null ? form.value.engine : data.value?.cards.find((c) => c.revision === restore)?.engine
+  if (
+    target === 'LIVE' &&
+    !window.confirm('启用后，新的选品分析会发送候选摘要到已配置的模型，并可能产生真实费用。确认启用？')
+  )
+    return
+  busy.value = true
+  error.value = notice.value = ''
+  try {
+    const { engine, inputRate, outputRate, monthLimit, callLimit } = form.value
+    const next = await api<Card>(
+      path,
+      'POST',
+      restore == null
+        ? { expectedRevision, engine, inputRate, outputRate, monthLimit, callLimit }
+        : { expectedRevision, restore },
+    )
+    notice.value = '当前版本 v' + next.revision + '，已发出的调用仍按原版本结算。'
+    await load()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+function pct(n: number, d: number) {
+  return d ? ((100 * n) / d).toFixed(1) + '%' : '—'
+}
+function usd(n: number) {
+  return Number(n).toFixed(8).replace(/0+$/, '').replace(/\.$/, '') || '0'
+}
+onMounted(load)
+</script>
+<template>
+  <section class="inset budget" aria-label="选品模型预算">
+    <div class="section-head">
+      <h3>{{ name }} · 选品分析</h3>
+      <button :disabled="busy" @click="load">刷新用量</button>
+    </div>
+    <p v-if="error" class="alert" role="alert">{{ error }}</p>
+    <p v-if="notice" role="status">{{ notice }}</p>
+    <template v-if="data && current">
+      <p>当前 v{{ current.revision }} · {{ labels[current.engine] }} · {{ current.model }}</p>
+      <p v-if="current.engine !== 'RULES'">
+        {{ data.month }} UTC · 本月已结算及占用 {{ usd(data.used) }} / {{ current.monthLimit }} USD · 单次预留
+        {{ usd(data.reserve) }} USD
+      </p>
+      <form v-if="can('system:usage:configure')" class="fields" @submit.prevent="publish()">
+        <label>
+          分析方式
+          <select v-model="form.engine" @change="mode">
+            <option value="RULES">离线规则</option>
+            <option v-if="data.demo" value="REPLAY">本地模拟计量</option>
+            <option v-if="data.model" value="LIVE">部署模型 · {{ data.model }}</option>
+          </select>
+        </label>
+        <template v-if="form.engine !== 'RULES'">
+          <label>
+            输入单价
+            <input type="number" step="0.000001" min="0.000001" required v-model.number="form.inputRate" />
+          </label>
+          <label>
+            输出单价
+            <input type="number" step="0.000001" min="0.000001" required v-model.number="form.outputRate" />
+          </label>
+          <label>
+            单次上限 USD
+            <input type="number" step="0.000001" min="0.000001" required v-model.number="form.callLimit" />
+          </label>
+          <label>
+            每月上限 USD
+            <input type="number" step="0.000001" min="0.000001" required v-model.number="form.monthLimit" />
+          </label>
+        </template>
+        <button class="primary" :disabled="busy">发布新版本</button>
+      </form>
+      <small v-if="form.engine !== 'RULES'">
+        {{
+          form.engine === 'REPLAY'
+            ? '示例单价仅供模拟，不产生真实账单。'
+            : '请按供应商合同填写单价，金额为内部估算。'
+        }}每百万单位计价，输入上限 {{ data.maxInput }}，输出上限 {{ data.maxOutput }}。按当前表单预留
+        {{ usd(reserve) }} USD。单次或本月剩余额度不足时任务暂停。
+      </small>
+      <h3>历史版本与评测</h3>
+      <small>
+        按全部分析批次统计，交付率排除进行中批次。候选完成度为交付款数占需求款数的比例。模拟和真实用量独立核算。
+      </small>
+      <div class="record" v-for="{ c, score } in rows" :key="c.revision">
+        <div class="grow">
+          <strong>v{{ c.revision }} · {{ labels[c.engine] }} · {{ c.model }}</strong>
+          <small v-if="c.engine !== 'RULES'">
+            输入 {{ c.inputRate }}，输出 {{ c.outputRate }} · 单次 {{ c.callLimit }} / 每月
+            {{ c.monthLimit }} USD
+          </small>
+          <template v-if="score">
+            <small>
+              交付 {{ score.delivered }} / {{ score.runs - score.running }} · 交付率
+              {{ pct(score.delivered, score.runs - score.running) }} · 候选完成度
+              {{ pct(score.picked, score.wanted) }} · 平均 {{ ((score.avg_ms || 0) / 1000).toFixed(2) }} 秒
+            </small>
+            <small>
+              重试或过期 {{ score.retries }} 批 · 人工接管 {{ score.manual_tasks }} 项 · 已结算
+              {{ usd(score.spent) }} USD · 每次交付
+              {{ score.delivered ? usd(score.spent / score.delivered) : '—' }} USD · 预留
+              {{ usd(score.held) }} USD · 费用待核 {{ score.unknown_count }} 批
+            </small>
+          </template>
+          <small v-else>尚无分析批次</small>
+        </div>
+        <button
+          v-if="c.revision !== current.revision && can('system:usage:configure')"
+          :disabled="busy"
+          @click="publish(c.revision)"
+        >
+          回退至 v{{ c.revision }}
+        </button>
+      </div>
+    </template>
+  </section>
+</template>
+<style scoped>
+.budget {
+  margin: 12px 0 22px;
+  overflow-wrap: anywhere;
+}
+.budget h3 {
+  margin: 12px 0;
+}
+.budget .record {
+  flex-wrap: wrap;
+}
+.budget .fields {
+  align-items: end;
+}
+.budget small {
+  display: block;
+  line-height: 1.75;
+}
+</style>

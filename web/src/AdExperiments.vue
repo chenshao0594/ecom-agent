@@ -75,6 +75,24 @@ type Row = {
     experiment?: string
   }
 }
+type Comparison = {
+  campaign: string
+  advertiser?: string
+  currency: string
+  window: string
+  source: string
+  design: string
+  stage: number
+  ids: string[]
+  from: string
+  to: string
+  overlap: boolean
+  spend?: number
+  attributed?: number
+  incremental?: number
+  incrementalCost?: number
+}
+const comparisons = ref<Comparison[]>([])
 const rows = ref<Row[]>([]),
   selected = ref('')
 function sample() {
@@ -95,6 +113,8 @@ function sample() {
 }
 async function load() {
   const list = await api<Row[]>(endpoint + '?productId=' + encodeURIComponent(p.item.id))
+  const groups = await api<Comparison[]>(endpoint + '/comparison?productId=' + encodeURIComponent(p.item.id))
+  comparisons.value = groups.filter((group) => group.ids.length > 1)
   rows.value = list
   selected.value = list[0]?.id ?? ''
 }
@@ -129,6 +149,30 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
       <h2>广告增量测算</h2>
       <button v-if="writable" @click="show = !show">{{ show ? '收起表单' : '登记投放实验' }}</button>
     </div>
+    <details v-if="comparisons.length">
+      <summary>跨实验效果对比</summary>
+      <small>
+        按同一商品、来源、广告主、活动、归因窗口、对照设计和定价阶段分组。重叠日期不合计。估计新增订单只采用对照数据。
+      </small>
+      <article class="inset" v-for="r in comparisons" :key="r.ids[0]">
+        <b>
+          {{ r.source }} · {{ r.advertiser || '未指定广告主' }} / {{ r.campaign }} · {{ r.ids.length }} 次实验
+        </b>
+        <small>
+          {{ r.from }} 至 {{ r.to }} · {{ r.window }} · 阶段 v{{ r.stage }} · {{ r.design || '无对照' }}
+        </small>
+        <p v-if="r.overlap">观察日期重叠，未合计花费和订单。</p>
+        <template v-else>
+          <p>
+            花费 {{ money(r.spend ?? null, r.currency) }} · 归因 {{ r.attributed }} 单 · 估计新增
+            {{ r.incremental ?? '未知' }} 单
+          </p>
+          <p>
+            每笔新增订单成本 {{ r.incrementalCost == null ? '未知' : money(r.incrementalCost, r.currency) }}
+          </p>
+        </template>
+      </article>
+    </details>
     <p>
       按同一规格、同一观察期估计，一人一单一件。对照组按投放组人数折算，归因订单单独显示。结果仅供复查，不写入销售账。
     </p>

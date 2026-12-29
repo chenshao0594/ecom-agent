@@ -1,0 +1,174 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { api, time } from './api'
+import { can } from './access'
+const props = defineProps<{ base: string; product: string }>()
+const emit = defineEmits<{ open: [shop: string, id: string] }>()
+const path = props.base + '/products/' + props.product + '/sites'
+type Stock = {
+  connection_id: string
+  sku_id: string
+  warehouse_id: string
+  remote_id: string
+  source_mode: string
+  available_qty: number
+  observed_at: string
+  pool?: string
+  request_id: string
+  run_id: string
+}
+type Site = {
+  id: string
+  market: string
+  name: string
+  shop_id: string
+  sku: string
+  spec: string
+  title?: string
+  draft_version: number
+  stock: Stock[]
+}
+type View = {
+  link: {
+    revision: number | null
+    group_code: string | null
+    connection_id: string | null
+    sku_id: string | null
+    pools: Record<string, string> | null
+  }
+  available: Stock[]
+  sites: Site[]
+  total: number | null
+  poolCount: number
+  issues: string[]
+}
+const view = ref<View>(),
+  busy = ref(false),
+  error = ref(''),
+  editing = ref(false)
+const target = ref(''),
+  code = ref(''),
+  pools = ref<Record<string, string>>({})
+const key = (w: Stock) => JSON.stringify([w.connection_id, w.sku_id])
+const options = computed(() => Array.from(new Map(view.value?.available.map((w) => [key(w), w])).values()))
+const selected = computed(() => view.value?.available.filter((w) => key(w) === target.value) || [])
+async function load() {
+  const result = await api<View>(path)
+  view.value = result
+  code.value = result.link.group_code || ''
+  target.value = result.link.connection_id
+    ? JSON.stringify([result.link.connection_id, result.link.sku_id])
+    : options.value[0]
+      ? key(options.value[0])
+      : ''
+  pools.value = { ...result.link.pools }
+  editing.value = false
+}
+async function act(mode: 'read' | 'save' | 'clear') {
+  busy.value = true
+  error.value = ''
+  try {
+    if (mode !== 'read' && view.value) {
+      const w = selected.value[0]
+      const revision = view.value.link.revision || 0
+      await api(
+        path,
+        'PUT',
+        mode === 'clear'
+          ? { revision, pools: {} }
+          : {
+              revision,
+              groupCode: code.value,
+              connectionId: w.connection_id,
+              skuId: w.sku_id,
+              pools: Object.fromEntries(
+                selected.value.map((row) => [row.warehouse_id, pools.value[row.warehouse_id]]),
+              ),
+            },
+      )
+    }
+    await load()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+onMounted(() => act('read'))
+</script>
+<template>
+  <section class="panel sites" aria-label="跨站刊登与共享库存">
+    <div class="section-head">
+      <h2>跨站刊登与共享库存</h2>
+      <button :disabled="busy" @click="act('read')">刷新库存</button>
+    </div>
+    <p v-if="error" class="alert">{{ error }}</p>
+    <template v-if="view">
+      <p v-if="view.link.group_code">
+        同款 {{ view.link.group_code }} · 可见档案 {{ view.sites.length }} 份 ·
+        {{ view.poolCount }} 个实物库存池
+      </p>
+      <strong v-if="view.total != null">授权范围去重可售 {{ view.total }} 件</strong>
+      <p v-for="msg in view.issues" :key="msg" class="alert">{{ msg }}，暂停汇总。</p>
+      <article class="inset" v-for="site in view.sites" :key="site.id">
+        <strong>{{ site.market }} · {{ site.name }} · {{ site.sku }} / {{ site.spec }}</strong>
+        <p>{{ site.title || '暂无内部刊登草案' }} · v{{ site.draft_version }}</p>
+        <p v-for="w in site.stock" :key="w.warehouse_id">
+          {{ w.source_mode === 'DEMO' ? '合成演示' : '卖家授权' }} · TikTok Shop {{ w.sku_id }} /
+          {{ w.warehouse_id }} · {{ w.available_qty }} 件 · 库存池 {{ w.pool }}
+          <small>{{ time(w.observed_at) }} · 请求 {{ w.request_id }} · 批次 {{ w.run_id }}</small>
+        </p>
+        <button v-if="site.id !== product" @click="emit('open', site.shop_id, site.id)">
+          打开本站商品档案
+        </button>
+      </article>
+      <p v-if="!view.link.group_code">此商品尚未关联同款。须先同步本店的 TikTok Shop 库存。</p>
+      <template v-if="can('ecom:product:sites')">
+        <div class="actions">
+          <button :disabled="!options.length || busy" @click="editing = !editing">
+            {{ editing ? '收起关联表单' : '设置同款关联' }}
+          </button>
+          <button v-if="view.link.group_code && editing" :disabled="busy" @click="act('clear')">
+            解除本站关联
+          </button>
+        </div>
+        <form class="form-stack" v-if="editing" @submit.prevent="act('save')">
+          <small>
+            仅将同一实物规格填成相同的同款编码。共用数量的仓库填写相同库存池，独立库存请使用不同编码。编码用字母、数字、短横线或下划线。各站点草案单独维护和送审。
+          </small>
+          <label>
+            同款编码
+            <input v-model.trim="code" maxlength="64" required />
+          </label>
+          <label>
+            平台商品
+            <select v-model="target" @change="pools = {}" required>
+              <option v-for="w in options" :value="key(w)" :key="key(w)">
+                {{ w.source_mode }} · {{ w.remote_id }} · {{ w.sku_id }}
+              </option>
+            </select>
+          </label>
+          <label v-for="w in selected" :key="w.warehouse_id">
+            {{ w.warehouse_id }} 实物库存池
+            <input v-model.trim="pools[w.warehouse_id]" required maxlength="64" />
+          </label>
+          <button class="primary" :disabled="busy || !selected.length">保存本站关联</button>
+        </form>
+      </template>
+    </template>
+  </section>
+</template>
+<style scoped>
+.sites {
+  overflow-wrap: anywhere;
+}
+.sites small {
+  display: block;
+}
+.sites .inset {
+  margin: 12px 0;
+}
+.sites select {
+  width: 100%;
+}
+</style>

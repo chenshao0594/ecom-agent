@@ -192,7 +192,14 @@ export interface Detail extends Task {
   evidence_id: string | null
   use_page: boolean
   controller: string | null
-  report: { items: Item[]; gaps: string[]; method: string; version: string; generatedAt: string } | null
+  report: {
+    items: Item[]
+    gaps: string[]
+    method: string
+    analysisRevision?: number
+    version: string
+    generatedAt: string
+  } | null
   events: { seq: number; code: string; message: string; created_at: string }[]
 }
 export interface Metric {

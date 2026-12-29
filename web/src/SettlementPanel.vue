@@ -5,6 +5,7 @@ import { api, time, type Material } from './api'
 type Batch = {
   id: string
   business_date: string
+  previous_id?: string
   book_id: string | null
   state: string
   actor: string
@@ -16,6 +17,11 @@ type Batch = {
 type Review = { revision: number; state: string; note: string; created_at: string; actor: string }
 type Line = {
   order_id: string
+  change_kind?: string
+  previous_net: number | null
+  previous_currency: string
+  previous_request?: string
+  adjustment: number | null
   order_state: string
   book_line: number
   payment: number | null
@@ -38,11 +44,14 @@ type Line = {
 }
 type Detail = {
   batch: Batch
+  watch?: { enabled: boolean; expires_at: string; next_at: string; message: string }
+  changes?: { change_kind: string; n: number }[]
   rows: Line[]
   total: number
   counts: { result: string; n: number }[]
   totals: { currency: string; settled: number; net: number; costed: number; contribution: number | null }[]
 }
+const emit = defineEmits<{ changed: [] }>()
 const p = defineProps<{
   base: string
   endpoint: string
@@ -65,6 +74,12 @@ const labels: Record<string, string> = {
   PLATFORM_ONLY: '仅平台',
   BOOK_ONLY: '仅台账',
   CURRENCY: '币种不符',
+  ADJUSTED: '净额调整',
+  POSTED: '新增结算',
+  REVALUED: '结算币种变化',
+  MISSING: '原结算待核实',
+  DETAIL_CHANGED: '结算明细变化',
+  UNCHANGED: '结算未变',
 }
 const day = ref(p.yesterday),
   book = ref(''),
@@ -115,6 +130,19 @@ async function start() {
     })
     key.value = crypto.randomUUID()
     await load(r.id)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+async function track(enabled: boolean) {
+  busy.value = true
+  error.value = ''
+  try {
+    const r = await api<{ id: string }>(p.endpoint + '/' + selected.value + '/watch', 'PUT', { enabled })
+    await load(r.id)
+    emit('changed')
   } catch (e) {
     error.value = (e as Error).message
   } finally {
@@ -195,7 +223,26 @@ onUnmounted(() => {
           下载本批结算台账
         </a>
       </p>
+      <div v-if="info.watch?.enabled" class="inset">
+        <strong>跟踪中 · 截至 {{ time(info.watch.expires_at) }}</strong>
+        <p>下一次检查 {{ time(info.watch.next_at) }} · 本批由 {{ info.batch.actor }} 开启</p>
+        <button v-if="can('ecom:sync:track')" :disabled="busy" @click="track(false)">停止跟踪</button>
+      </div>
+      <p v-else-if="info.watch?.message">{{ info.watch.message }}</p>
+      <div class="actions" v-if="info.batch.previous_id">
+        <button :disabled="busy" @click="load(info.batch.previous_id)">查看上次结算</button>
+        <span v-for="c in info.changes" :key="c.change_kind" class="tag">
+          {{ labels[c.change_kind] }} {{ c.n }} 单
+        </span>
+      </div>
       <template v-if="info.batch.state === 'SUCCEEDED'">
+        <div
+          v-if="!info.watch?.enabled && enabled && can('ecom:sync:track') && info.batch.total"
+          class="inset"
+        >
+          <p>按原订单清单和台账立即复查一次，此后每 24 小时只读检查。每次保留独立批次，可随时停止。</p>
+          <button :disabled="busy" @click="track(true)">跟踪结算 30 天</button>
+        </div>
         <div class="actions">
           <span class="tag" v-for="c of info.counts" :key="c.result">{{ labels[c.result] }} {{ c.n }}</span>
         </div>
@@ -212,10 +259,17 @@ onUnmounted(() => {
         <p>差额为平台净额减同币种台账金额。贡献小计仅含已填齐外部成本的订单，未写入经营报表。</p>
         <details v-for="r of info.rows" :key="selected + '/' + r.order_id" class="settlement-line">
           <summary>
-            {{ r.order_id }} · {{ labels[r.result] }} · 平台 {{ value(r.net, r.currency) }} · 台账
+            {{ r.order_id }} ·
+            <strong v-if="r.change_kind">{{ labels[r.change_kind] }} ·</strong>
+            {{ labels[r.result] }} · 平台 {{ value(r.net, r.currency) }} · 台账
             {{ value(r.book_amount, r.book_currency) }} · 差额 {{ value(r.difference, r.currency) }}
             {{ r.reviews[0]?.state === 'REVIEWED' ? ' · 已复查' : '' }}
           </summary>
+          <p v-if="r.change_kind">
+            上次净额 {{ value(r.previous_net, r.previous_currency) }}
+            <template v-if="r.adjustment != null">· 本次变动 {{ value(r.adjustment, r.currency) }}</template>
+            <small v-if="r.previous_request">· 上次请求 {{ r.previous_request }}</small>
+          </p>
           <p v-if="r.order_state">
             {{ r.order_state }} · 买家支付 {{ value(r.payment, r.payment_currency) }} · 收入
             {{ value(r.revenue, r.currency) }} · 税费 {{ value(r.fee_tax, r.currency) }} · 物流

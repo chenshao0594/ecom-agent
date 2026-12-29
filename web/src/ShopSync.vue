@@ -30,6 +30,9 @@ type Run = {
   since_sec: number
   until_sec: number
 }
+type Tracked = { id: string; run_id: string; business_date: string; expires_at: string }
+const tracking = ref<Tracked[]>([])
+const focus = ref<Tracked>()
 type Report = { id: string; run_id: string; business_date: string; created_at: string }
 type Fact = {
   order_id?: string
@@ -141,6 +144,8 @@ async function refresh(reset = false) {
     runs.value = []
     moreRuns.value = false
     reports.value = []
+    tracking.value = []
+    focus.value = undefined
     rows.value = []
     total.value = 0
     published.value = ''
@@ -148,6 +153,7 @@ async function refresh(reset = false) {
   }
   if (!selected.value) return
   const data = await api<{
+    watches: Tracked[]
     runs: Run[]
     reports: Report[]
     published: string
@@ -160,6 +166,7 @@ async function refresh(reset = false) {
   const retained = runs.value.filter((r) => r.seq < oldest && r.state === 'SUCCEEDED')
   if (reset || !runs.value.length) moreRuns.value = data.runs.length === 100
   runs.value = [...data.runs, ...retained]
+  tracking.value = data.watches
   reports.value = data.reports
   if (connection.value) {
     connection.value.follow_report = data.follow || null
@@ -242,6 +249,11 @@ async function sync() {
     await refresh()
     notice.value = '已提交同步'
   })
+}
+function viewTracked(w: Tracked) {
+  focus.value = w
+  chosen.value = w.run_id
+  selectFacts()
 }
 function selectFacts() {
   offset.value = 0
@@ -387,6 +399,16 @@ onUnmounted(() => {
       </div>
       <p v-if="!runs.length" class="empty">暂无同步批次</p>
     </section>
+    <section v-if="tracking.length" class="panel">
+      <h2>正在跟踪的结算</h2>
+      <div v-for="w of tracking" :key="w.id" class="record">
+        <div class="grow">
+          <strong>下单日 {{ w.business_date }}</strong>
+          <small>跟踪至 {{ time(w.expires_at) }}</small>
+        </div>
+        <button @click="viewTracked(w)">查看最新结算</button>
+      </div>
+    </section>
     <section v-if="published" class="panel">
       <div class="section-head">
         <h2>平台明细</h2>
@@ -461,10 +483,17 @@ onUnmounted(() => {
     />
     <SettlementPanel
       v-if="chosen"
-      :key="'finance/' + connection.id + '/' + chosen"
+      :key="'finance/' + connection.id + '/' + chosen + '/' + focus?.id"
       :base="base"
       :endpoint="url + '/' + connection.id + '/runs/' + chosen + '/settlements'"
-      :initial="chosen === linkedRun && connection.id === connectionId ? linkedBatch : ''"
+      @changed="refresh().catch(fail)"
+      :initial="
+        chosen === focus?.run_id
+          ? focus.id
+          : chosen === linkedRun && connection.id === connectionId
+            ? linkedBatch
+            : ''
+      "
       :books="materials.filter((m) => m.shop_id === shop.id && m.kind === 'SETTLEMENT_BOOK')"
       :writable="writable"
       :enabled="connection.enabled && can('ecom:sync:run') && shop.enabled"

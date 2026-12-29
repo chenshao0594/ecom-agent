@@ -24,6 +24,7 @@ class PlatformSyncTest {
     @Autowired Materials materials;
     @Autowired PlatformAutoCheck automatic;
     @Autowired SellerSettlements finance;
+    @Autowired SettlementWatches watches;
     @Autowired DailyBriefs briefs;
 
     @Test void aPatrolReadsOnlyTheChosenWarehouseAndRefreshesWhenFactsChange() {
@@ -143,6 +144,59 @@ class PlatformSyncTest {
         assertThat(stopped.at("/batch/state").asText()).isEqualTo("STOPPED");
         assertThat(stopped.at("/batch/processed").asInt()).isZero();
         assertThat(stopped.has("totals")).isFalse();
+    }
+
+    private String follow(String run,String batch,boolean enabled) {
+        return s.scoped(tenant,()->watches.set(sync.connection("us",conn),run,batch,tenant,enabled));
+    }
+    private void due(String batch) {
+        s.db.update("update settlement_watch set next_at=current_timestamp(6) where tenant=? and last_batch=?",tenant,batch);
+        s.scoped(tenant,()->{ watches.repeat(batch); return null; });
+    }
+    @Test void watchFollowsFrozenOrdersOnlyAndGuardsAgainstStaleJobs() {
+        var run=enqueue("watch");
+        orderPage(null,null,List.of(order("1",10,"32"),order("2",11,"25"),order("3",12,"0"),order("4",13,"9")));
+        stockPage(List.of());
+        finish(run);
+        var batch=startSettlement(run,Store.id(),null);
+        when(client.settlement(demo,"cipher","1")).thenReturn(net("USD","22"));
+        when(client.settlement(demo,"cipher","2")).thenReturn(net("USD","18"));
+        when(client.settlement(demo,"cipher","3")).thenReturn(net("USD",null));
+        when(client.settlement(demo,"cipher","4")).thenReturn(net("USD","9"));
+        for(int i=0;i<4;i++) finance.advance(tenant,batch);
+        s.scoped(tenant,()->{ finance.review(run,batch,"1",tenant,0,"REVIEWED","原始记录"); return null; });
+        var next=follow(run,batch,true);
+        assertThat(follow(run,batch,true)).isEqualTo(next);
+        assertThatThrownBy(()->follow(run,batch,false)).hasMessageContaining("批次已更新");
+        when(client.settlement(demo,"cipher","1",true)).thenReturn(net("USD","20"));
+        when(client.settlement(demo,"cipher","2",true)).thenReturn(net("EUR","18"));
+        when(client.settlement(demo,"cipher","3",true)).thenReturn(net("USD","-1"));
+        when(client.settlement(demo,"cipher","4",true)).thenReturn(net("USD",null));
+        for(int i=0;i<4;i++) finance.advance(tenant,next);
+        var result=detail(run,next);
+        assertThat(result.at("/batch/previous_id").asText()).isEqualTo(batch);
+        assertThat(result.at("/rows/0/change_kind").asText()).isEqualTo("ADJUSTED");
+        assertThat(result.at("/rows/0/adjustment").decimalValue()).isEqualByComparingTo("-2");
+        assertThat(result.at("/rows/0/reviews").size()).isZero();
+        assertThat(result.at("/rows/1/change_kind").asText()).isEqualTo("REVALUED");
+        assertThat(result.at("/rows/1/adjustment").isNull()).isTrue();
+        assertThat(result.at("/rows/2/change_kind").asText()).isEqualTo("POSTED");
+        assertThat(result.at("/rows/3/change_kind").asText()).isEqualTo("MISSING");
+        assertThat(detail(run,batch).at("/rows/0/reviews").size()).isOne();
+        due(next);
+        due(next);
+        var third=(String)s.scoped(tenant,()->watches.active(conn)).getFirst().get("id");
+        assertThat(detail(run,third).at("/batch/previous_id").asText()).isEqualTo(next);
+        assertThat(s.scoped(tenant,()->finance.history(run))).hasSize(3);
+        follow(run,third,false);
+        finance.advance(tenant,third);
+        assertThat(detail(run,third).at("/batch/state").asText()).isEqualTo("STOPPED");
+        assertThat(s.scoped(tenant,()->watches.active(conn))).isEmpty();
+        var last=follow(run,next,true);
+        s.db.update("update membership set active=false where tenant=?",tenant);
+        finance.advance(tenant,last);
+        assertThat(detail(run,last).at("/batch/state").asText()).isEqualTo("STOPPED");
+        assertThat(s.scoped(tenant,()->watches.active(conn))).isEmpty();
     }
 
     @Test void financeProtocolDistinguishesMissingZeroNegativeAndMalformedResponses() {

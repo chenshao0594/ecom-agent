@@ -21,7 +21,9 @@ class PlatformSyncApi {
     private final PlatformSync sync;
     private final PlatformReconciliation recon;
     private final SellerSettlements finance;
-    PlatformSyncApi(Store s,PlatformSync sync,PlatformReconciliation recon,SellerSettlements finance) {
+    private final SettlementWatches watches;
+    PlatformSyncApi(Store s,PlatformSync sync,PlatformReconciliation recon,SellerSettlements finance,SettlementWatches watches) {
+        this.watches=watches;
         this.s=s; this.sync=sync; this.recon=recon; this.finance=finance;
     }
     private <T> T access(String tenant,String shop,Principal user,boolean write,Supplier<T> body) {
@@ -53,7 +55,7 @@ class PlatformSyncApi {
                 """,tenant,connection);
             var runs=s.db.queryForList("select "+PlatformSync.RUN_FIELDS+" from platform_sync where tenant=? and connection_id=? order by seq desc limit 100",tenant,connection);
             var latest=s.db.queryForList("select id from platform_sync where tenant=? and connection_id=? and state='SUCCEEDED' order by seq desc limit 1",String.class,tenant,connection);
-            return Map.of("runs",runs,"reports",reports,"published",latest.isEmpty()?"":latest.getFirst(),
+            return Map.of("watches",watches.active(connection),"runs",runs,"reports",reports,"published",latest.isEmpty()?"":latest.getFirst(),
                     "follow",Objects.toString(source.get("follow_report"),""),"checked",Objects.toString(source.get("checked_run"),""),
                     "checkError",Objects.toString(source.get("check_error"),""));
         });
@@ -79,6 +81,13 @@ class PlatformSyncApi {
     @GetMapping("/{connection}/runs/{run}/{kind}") Object facts(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,@PathVariable String run,
                           @PathVariable String kind,Principal user,@RequestParam(defaultValue="0") int offset,@RequestParam(defaultValue="25") int size) {
         return access(tenant,shop,user,false,()->{ sync.connection(shop,connection); bounds(offset,size); return recon.facts(connection,run,kind,offset,size); });
+    }
+    record Watch(@NotNull Boolean enabled) {}
+    @PreAuthorize("@ss.hasPermission('ecom:sync:track')")
+    @PutMapping(SETTLEMENTS+"/{batch}/watch")
+    Object watch(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,@PathVariable String run,
+                 @PathVariable String batch,Principal user,@Valid @RequestBody Watch in) {
+        return access(tenant,shop,user,true,()->Map.of("id",watches.set(sync.connection(shop,connection),run,batch,user.getName(),in.enabled)));
     }
     record SettlementStart(@NotNull UUID requestId,@NotNull LocalDate day,@Size(max=64) String bookId) {}
     private static final String SETTLEMENTS="/{connection}/runs/{run}/settlements";

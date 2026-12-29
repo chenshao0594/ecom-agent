@@ -1,0 +1,4 @@
+order_id,sku,market,currency,order_date,revision_at,net_sales,product_cost,logistics,fees,ads,after_sale,quantity,refunded,returned,return_reason
+RETURN-001,TR-REVIEW,US,USD,2025-10-20,2025-10-21T08:00:00Z,30,8,6,5,5,2,1,0,0,
+RETURN-001,TR-REVIEW,US,USD,2025-10-20,2025-10-24T08:00:00Z,0,8,6,5,5,3,1,1,1,尺寸不符
+RETURN-002,TR-REVIEW,US,USD,2025-10-21,2025-10-22T08:00:00Z,22,7,4,4,4,2,1,1,0,

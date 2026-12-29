@@ -162,8 +162,12 @@ class TikTokShop {
     record Settlement(String request,String currency,BigDecimal revenue,BigDecimal fees,BigDecimal shipping,
                       BigDecimal net,List<String> statements) {}
     Settlement settlement(Account a,String cipher,String order) {
+        return settlement(a,cipher,order,false);
+    }
+    Settlement settlement(Account a,String cipher,String order,boolean followUp) {
         if (!order.matches("[A-Za-z0-9_-]{1,80}")) throw invalid("平台订单号格式异常");
-        var reply=call(a,"/finance/202501/orders/"+order+"/statement_transactions",Map.of("shop_cipher",cipher),null);
+        var params=a.demo && followUp ? Map.of("shop_cipher",cipher,"demo_revision","2") : Map.of("shop_cipher",cipher);
+        var reply=call(a,"/finance/202501/orders/"+order+"/statement_transactions",params,null);
         return parseSettlement(order,reply);
     }
     static Settlement parseSettlement(String order,Reply reply) {

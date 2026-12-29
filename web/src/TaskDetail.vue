@@ -263,7 +263,12 @@ function scroll(direction: string) {
         </h2>
         <small>{{ task.report.items.length }} 款候选 · {{ task.report.version }}</small>
       </div>
-      <small>分析方法 · {{ task.report.method }}</small>
+      <small>
+        分析方法 · {{ task.report.method }}
+        <span v-if="task.report.analysisRevision != null">
+          · 分析版本 v{{ task.report.analysisRevision }}
+        </span>
+      </small>
       <div v-if="task.strategy_snapshot" class="inputs">
         <strong>店铺选品策略 · 第 {{ task.strategy_snapshot.revision }} 版</strong>
         <p>{{ task.strategy_snapshot.positioning }}</p>

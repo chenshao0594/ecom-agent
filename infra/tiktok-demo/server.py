@@ -90,8 +90,13 @@ class Partner(BaseHTTPRequestHandler):
                 order = finance.group(1)
                 index = int(finance.group(2))
                 payload = {"order_id": order, "currency": "USD", "sku_transactions": []}
-                if index != 3:
+                follow_up = q.get("demo_revision") == "2"
+                if index != 3 or follow_up:
                     revenue, fees, shipping, net = (30, 3, 5, 22) if index == 1 else (24, 2, 4, 18)
+                    if follow_up and index == 1:
+                        fees, net = 5, 20
+                    elif follow_up and index == 3:
+                        revenue, fees, shipping, net = 0, 1, 0, -1
                     payload.update(revenue_amount=str(revenue), fee_and_tax_amount=str(fees),
                                    shipping_cost_amount=str(shipping), settlement_amount=str(net),
                                    sku_transactions=[{"statement_id": "S"+order, "sku_id": str(8100+index),

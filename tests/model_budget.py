@@ -1,0 +1,56 @@
+"""Exercise policy versions, independent per-tenant budgets, usage and rollback without a provider key."""
+import os
+from playwright.sync_api import sync_playwright, expect
+from pilot import BASE, User, setting, provision
+from workspace_ui import sign_in
+
+def main():
+    password = setting("PLATFORM_PASSWORD") or setting("DEMO_PASSWORD")
+    platform = User("platform", password)
+    member, tenant = provision(platform, "qa-cost")
+    path = "/api/platform/usage/" + tenant + "/research"
+    member.call("GET", path, status=403)
+    assert platform.call("GET", path)["cards"][0]["revision"] == 0
+    data = {"quoteId": member.upload("QUOTE", "quotes.csv")["id"],
+            "evidenceId": member.upload("EVIDENCE", "evidence.csv")["id"]}
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None)
+        page = browser.new_page(locale="zh-CN")
+        page.set_default_timeout(7000)
+        page.goto(BASE + "/platform")
+        sign_in(page, "platform", password)
+        page.get_by_role("button", name="资源用量").click()
+        page.locator(".record").filter(has_text=tenant).get_by_role("button", name="模型预算与评测").click()
+        area = page.get_by_role("region", name="选品模型预算")
+        area.get_by_label("分析方式").select_option("REPLAY")
+        area.get_by_label("每月上限 USD").fill("0.01")
+        area.get_by_role("button", name="发布新版本").click()
+        expect(area).to_contain_text("当前 v1")
+        task = member.task(**data)["id"]
+        hold = member.wait(task, "PAUSED")
+        assert "模型预算" in hold["message"] and hold["reserved"] == hold["billed"] == 0
+        area.get_by_label("每月上限 USD").fill("0.1")
+        area.get_by_role("button", name="发布新版本").click()
+        expect(area).to_contain_text("当前 v2")
+        member.api("POST", "/tasks/" + task + "/resume")
+        report = member.wait(task, "DELIVERED")["report"]
+        assert report["analysisRevision"] == 2 and "模拟" in report["method"]
+        state = platform.call("GET", path)
+        assert 0 < state["used"] < state["reserve"] and state["stats"][0]["held"] == 0
+        usage = next(r for r in platform.call("GET", "/api/platform/usage") if r["id"] == tenant)
+        assert usage["model_input"] == usage["model_output"] == 0
+        area.get_by_role("button", name="刷新用量").click()
+        expect(area).to_contain_text("交付率 100.0%")
+        area.get_by_role("button", name="回退至 v0").click()
+        expect(area).to_contain_text("当前 v3")
+        page.set_viewport_size({"width": 390, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+        browser.close()
+    clean = member.wait(member.task(**data)["id"], "DELIVERED")
+    assert clean["report"]["analysisRevision"] == 3 and "模拟" not in clean["report"]["method"]
+    assert member.api("GET","/tasks/" + task)["report"] == report
+    platform.call("POST", path, json={"expectedRevision": 1, "restore": 0}, status=409)
+    print("通过模型上限暂停、释放额度、模拟计量、按版本评测、回退、权限与历史报告核验")
+
+if __name__ == "__main__":
+    main()

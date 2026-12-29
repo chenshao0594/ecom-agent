@@ -72,6 +72,8 @@ class PlatformSync {
         if ("LIVE".equals(source.get("source_mode")))
             s.db.update("update seller_grant set encrypted_token=null where tenant=? and shop_id=? and remote_id=?",
                     s.tenant(),source.get("shop_id"),source.get("remote_id"));
+        s.db.update("update settlement_watch set enabled=false,message='连接已停用' where tenant=? and connection_id=? and enabled",
+                s.tenant(),id);
         s.db.update("""
             update platform_settlement set state='STOPPED',finished_at=current_timestamp(6),lease_id=null,lease_until=null,message='连接已停用'
             where tenant=? and state in ('QUEUED','RUNNING') and run_id in

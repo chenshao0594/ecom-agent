@@ -70,7 +70,8 @@ const roleLabels: Record<string, string> = {
 }
 const shopId = ref('')
 const shop = computed(() => data.value?.shops.find((s) => s.id === shopId.value) || data.value?.shops[0])
-function go(page: string, id = '') {
+function go(page: string, id = '', targetShop?: string) {
+  if (targetShop) shopId.value = targetShop
   const target = props.menus.find((n) => n.path === page) ?? props.menus.find((n) => n.component === page)
   if (target) location.hash = '/' + props.org.id + '/' + target.path + (id ? '/' + id : '')
 }

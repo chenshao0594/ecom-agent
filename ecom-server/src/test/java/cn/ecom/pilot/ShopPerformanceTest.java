@@ -30,6 +30,28 @@ class ShopPerformanceTest {
         var file=new MockMultipartFile("file","performance.csv","text/csv",(header+rows).getBytes(StandardCharsets.UTF_8));
         return (String)s.scoped(tenant,()->materials.upload(tenant,"us","PERFORMANCE",file)).get("id");
     }
+    @Test void evidenceIsRequiredForMeasuredGainsAndMissingDaysAreNotExtrapolated() {
+        String columns="market,business_date,currency,revision_at,manual_minutes,assisted_minutes,rework_count,"
+                +"reviewed_actions,effective_actions,missed_alerts,estimated_gain,verified_gain,gain_evidence\n";
+        String row1="US,2025-10-20,USD,2025-10-22T08:00:00Z,30,55,2,3,1,1,25,-3.50,台账 A";
+        String row2="US,2025-10-21,USD,2025-10-22T08:00:00Z,40,30,0,1,1,0,20,,";
+        java.util.function.Consumer<String> save=data->s.scoped(tenant,()->materials.upload(tenant,"us","PERFORMANCE",
+                new MockMultipartFile("file","impact.csv","text/csv",(columns+data).getBytes(StandardCharsets.UTF_8))));
+        assertThatThrownBy(()->save.accept(row1.replace("台账 A",""))).hasMessageContaining("填齐");
+        assertThatThrownBy(()->save.accept(row1.replace(",3,1,1,",",3,4,1,"))).hasMessageContaining("有效建议");
+        assertThatThrownBy(()->save.accept(row2.replace("40,30","-1,30"))).hasMessageContaining("不能为负");
+        save.accept(row1+"\n"+row2);
+        var impact=s.json.valueToTree(performance.calculate(tenant,"us",from,to,Instant.now())).at("/0/impact");
+        assertThat(impact.path("effectiveRate").decimalValue()).isEqualByComparingTo("50");
+        assertThat(impact.path("missed").asInt()).isOne();
+        assertThat(impact.path("savedMinutes").asLong()).isEqualTo(-15);
+        assertThat(impact.path("estimated").decimalValue()).isEqualByComparingTo("45");
+        assertThat(impact.path("verified").decimalValue()).isEqualByComparingTo("-3.50");
+        assertThat(impact.path("verifiedDays").asInt()).isOne();
+        var secondDay=s.json.valueToTree(performance.calculate(tenant,"us",to,to,Instant.now())).at("/0/impact");
+        assertThat(secondDay.path("verifiedDays").asInt()).isZero();
+        assertThat(secondDay.hasNonNull("verified")).isFalse();
+    }
     @Test void usesWeightedSessionsDailyInventoryAndRevisionsKnownAtQueryTime() {
         String batch=upload(first+"\n"+second);
         Instant initial=Instant.now();

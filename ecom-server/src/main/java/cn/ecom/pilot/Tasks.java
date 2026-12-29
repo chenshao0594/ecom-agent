@@ -29,7 +29,8 @@ class Tasks {
     private final Store s;
     private final Materials materials;
     private final Research research;
-    Tasks(Store s,Materials materials,Research research) { this.s=s; this.materials=materials; this.research=research; }
+    private final ResearchBudget budget;
+    Tasks(Store s,Materials materials,Research research,ResearchBudget budget) { this.budget=budget; this.s=s; this.materials=materials; this.research=research; }
     private Map<String,Object> locked(String id) { return s.one("select * from task where tenant=? and id=? for update",s.tenant(),id); }
     void event(String tenant,String task,String code,String message) {
         s.db.update("insert into task_event(tenant,task_id,code,message) values (?,?,?,?)",tenant,task,code,message);
@@ -134,6 +135,7 @@ class Tasks {
         return snapshot(task);
     }
     void hold(String tenant,String task,String status,String reason) {
+        budget.end(tenant,task,status,null);
         s.db.update("""
             update task set status=?,message=?,run_id=null,expires_at=null,controller=null,reserved=0,
             updated_at=current_timestamp(6) where tenant=? and id=?
@@ -182,6 +184,7 @@ class Tasks {
                 }
                 if (!(status.equals("RUNNING") && expired) && !(status.equals("QUEUED") &&
                         !((Timestamp)t.get("next_at")).toInstant().isAfter(Instant.now()))) continue;
+                if (expired) budget.end(tenant,task,"EXPIRED",null);
                 if ((int)t.get("attempts")>=3) { hold(tenant,task,"FAILED","步骤达到三次尝试上限，请核查执行记录"); continue; }
                 String run=id();
                 boolean browser=Boolean.TRUE.equals(t.get("use_page")) && t.get("page_evidence")==null;
@@ -191,9 +194,13 @@ class Tasks {
                     expires_at=timestampadd(second,120,current_timestamp(6)),updated_at=current_timestamp(6) where tenant=? and id=?
                     """,run,msg,tenant,task);
                 s.db.update("insert into attempt values (?,?,?)",tenant,task,run);
+                var dossier=browser?null:research.dossier(t);
+                if (!browser) {
+                    var blocked=budget.reserve(tenant,task,run,dossier.candidates().isEmpty());
+                    if (blocked!=null) { hold(tenant,task,"PAUSED",blocked); continue; }
+                }
                 event(tenant,task,"RUNNING",msg);
-                return new Job(tenant,task,run,browser?"collect":"analyze",(String)t.get("goal"),(int)t.get("wanted"),
-                        browser?null:research.dossier(t));
+                return new Job(tenant,task,run,browser?"collect":"analyze",(String)t.get("goal"),(int)t.get("wanted"),dossier);
             }
             return null;
         });
@@ -208,6 +215,7 @@ class Tasks {
     }
     void retry(String tenant,String task,String run,String reason) {
         grant(tenant,task,run,"agent",Set.of("RUNNING"));
+        budget.end(tenant,task,"RETRY",null);
         s.db.update("""
             update task set status='QUEUED',run_id=null,expires_at=null,message=?,next_at=timestampadd(second,3,current_timestamp(6)),
             updated_at=current_timestamp(6) where tenant=? and id=?""",reason,tenant,task);
@@ -240,7 +248,8 @@ class Tasks {
         }
         var gaps=new ArrayList<>(dossier.gaps());
         if (selected.size()<wanted) gaps.add("计划筛选 "+wanted+" 款，本次可交付 "+selected.size()+" 款，请补充同规格报价和市场样本再评估");
-        var report=Map.of("items",selected,"gaps",gaps,"method",result.method,"version","选品预测 v2",
+        int revision=budget.delivery(tenant,task,run,selected.size());
+        var report=Map.of("analysisRevision",revision,"items",selected,"gaps",gaps,"method",result.method,"version","选品预测 v2",
                 "generatedAt",Instant.now().toString());
         String msg="选品报告已交付，"+selected.size()+" 款候选商品已归档";
         s.db.update("""
