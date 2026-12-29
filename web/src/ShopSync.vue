@@ -3,6 +3,7 @@ import { can } from './access'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
+import ShopAnalytics from './ShopAnalytics.vue'
 import FinanceCycles from './FinanceCycles.vue'
 import CampaignPanel from './CampaignPanel.vue'
 import PayoutPanel from './PayoutPanel.vue'
@@ -491,6 +492,22 @@ onUnmounted(() => {
       :key="'ads-' + connection.id"
       :path="url + '/' + connection.id + '/ads'"
       :enabled="shop.enabled && connection.enabled"
+    />
+    <ShopAnalytics
+      v-if="can('ecom:sync:performance')"
+      :key="'products-' + connection.id"
+      kind="PRODUCTS"
+      :path="url + '/' + connection.id"
+      :enabled="shop.enabled && connection.enabled"
+      :yesterday="regionDay(1)"
+    />
+    <ShopAnalytics
+      v-if="can('ecom:sync:creators')"
+      :key="'videos-' + connection.id"
+      kind="VIDEOS"
+      :path="url + '/' + connection.id"
+      :enabled="shop.enabled && connection.enabled"
+      :yesterday="regionDay(1)"
     />
     <FinanceCycles
       v-if="can('ecom:sync:payout')"

@@ -56,7 +56,7 @@ def seller(method, shop, path, body):
         state = read(shop)
         if path == "/product/202309/products" and method == "POST":
             sku = body["skus"][0]
-            if body["save_mode"] != "AS_DRAFT" or sku["inventory"][0]["quantity"] != 0:
+            if body["save_mode"] != "AS_DRAFT" or any(x["inventory"][0]["quantity"] != 0 for x in body["skus"]):
                 return 400, {}
             lost = body["main_images"][0]["uri"] == "demo/lost-draft"
             key = "799500" if lost else "79" + str(1000000000 + len(state["products"]))
@@ -66,8 +66,10 @@ def seller(method, shop, path, body):
             item.update(title=body["title"], description=body["description"], external_product_id=body["external_product_id"],
                         main_images=body["main_images"], category_chains=[{"id": body["category_id"]}],
                         product_attributes=[], certifications=[], package_dimensions={}, package_weight=body["package_weight"])
-            item["skus"][0].update(seller_sku=sku["seller_sku"], inventory=sku["inventory"],
-                                    price={"currency": sku["price"]["currency"], "sale_price": sku["price"]["amount"]})
+            item["skus"] = [{"id":str(int("8"+key[1:])*100+i), "seller_sku":x["seller_sku"],
+                             "inventory":x["inventory"], "sales_attributes":x.get("sales_attributes", []),
+                             "price":{"currency":x["price"]["currency"],"sale_price":x["price"]["amount"]}}
+                            for i,x in reversed(list(enumerate(body["skus"])))]
             state["products"][key] = item
             save(shop, state)
             return (503, {}) if lost else (200, {"product_id": key})

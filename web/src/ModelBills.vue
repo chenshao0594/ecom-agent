@@ -3,7 +3,16 @@ import { ref, computed } from 'vue'
 import { api, time } from './api'
 const p = defineProps<{ path: string; month: string; demo: boolean }>()
 type Entry = { reference: string; input?: number; output?: number; usd: number; state?: string }
+type Review = {
+  ref_key: string
+  revision: number
+  actor: string
+  reviewed: boolean
+  note: string
+  created_at: string
+}
 type Snapshot = {
+  reviews?: Review[]
   id?: string
   ledger: Entry[]
   history: { id: string; actor: string; checked_at: string }[]
@@ -17,7 +26,37 @@ const month = ref(p.month),
   state = ref<Snapshot>(),
   only = ref(true)
 const rows = computed(() => state.value?.rows?.filter((x) => !only.value || x.status !== '一致') ?? [])
+const notes = ref(new Map<string, string>())
+const history = computed(() => {
+  const map = new Map<string, Review[]>()
+  for (const r of state.value?.reviews || []) {
+    if (!map.has(r.ref_key)) map.set(r.ref_key, [])
+    map.get(r.ref_key)!.push(r)
+  }
+  return map
+})
+const last = (key: string) => history.value.get(key)?.[0]
+async function review(reference: string) {
+  const id = state.value?.id
+  const old = last(reference)
+  if (!id || busy.value) return
+  busy.value = true
+  try {
+    await api(p.path + '/bills/' + id + '/review', 'PUT', {
+      reference,
+      revision: old?.revision || 0,
+      reviewed: !old?.reviewed,
+      note: notes.value.get(reference),
+    })
+    await read(id)
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 function clear() {
+  notes.value.clear()
   state.value = undefined
   sheet.value = ''
   error.value = ''
@@ -44,6 +83,7 @@ async function read(id = '', save = false) {
       })
       id = (await api<{ id: string }>(url, 'POST', { entries })).id
     }
+    notes.value.clear()
     state.value = await api<Snapshot>(url + (id ? '&id=' + id : ''))
   } catch (e) {
     error.value = (e as Error).message
@@ -108,7 +148,8 @@ const summary = (e?: Entry) =>
           </option>
         </select>
         <p>
-          {{ state.rows.length }} 笔中 {{ state.rows.filter((r) => r.status !== '一致').length }} 笔待核查
+          {{ state.rows.length }} 笔中
+          {{ state.rows.filter((r) => r.status !== '一致' && !last(r.reference)?.reviewed).length }} 笔待核查
         </p>
         <label>
           <input v-model="only" type="checkbox" />
@@ -117,6 +158,20 @@ const summary = (e?: Entry) =>
         <article v-for="r in rows" :key="r.reference">
           <strong>{{ r.reference }} · {{ r.status }}</strong>
           <p>系统 {{ summary(r.local) }} · 供应商 {{ summary(r.provider) }}</p>
+          <template v-if="r.status !== '一致'">
+            <p v-for="v in history.get(r.reference)" :key="v.revision">
+              {{ time(v.created_at) }} · {{ v.actor }} · {{ v.reviewed ? '已复核' : '已重开' }} · {{ v.note }}
+            </p>
+            <input
+              aria-label="模型费用复核依据"
+              :value="notes.get(r.reference)"
+              maxlength="500"
+              @input="notes.set(r.reference, ($event.target as HTMLInputElement).value)"
+            />
+            <button :disabled="busy || !notes.get(r.reference)?.trim()" @click="review(r.reference)">
+              {{ last(r.reference)?.reviewed ? '重新打开差异' : '复核费用差异' }}
+            </button>
+          </template>
         </article>
       </template>
     </template>

@@ -5,6 +5,12 @@ import org.junit.jupiter.api.Test;
 import static org.assertj.core.api.Assertions.*;
 
 class ListingRulesTest {
+    @Test void marketCurrencyRequiresExplicitSupport() {
+        assertThat(ListingRules.draftCurrency("GB")).isEqualTo("GBP");
+        assertThat(ListingRules.draftCurrency("FR")).isEqualTo("EUR");
+        assertThat(ListingRules.draftCurrency("US")).isEqualTo("USD");
+        assertThat(ListingRules.draftCurrency("ZZ")).isEmpty();
+    }
     final ObjectMapper json=new ObjectMapper();
     @Test void checksConditionalProofAndEveryVariation() throws Exception {
         var p=json.readTree("""

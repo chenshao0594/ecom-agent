@@ -1,5 +1,6 @@
 """Exercise policy versions, independent per-tenant budgets, usage and rollback without a provider key."""
 import os
+from uuid import uuid4
 from playwright.sync_api import sync_playwright, expect
 from pilot import BASE, User, setting, provision
 from workspace_ui import sign_in
@@ -29,6 +30,9 @@ def main():
         area.get_by_label("每月上限 USD").fill("0.01")
         area.get_by_role("button", name="发布新版本").click()
         expect(area).to_contain_text("当前 v1")
+        trial = {"engine":"REPLAY","revision":1,"requestId":str(uuid4())}
+        member.call("POST",path+"/trials",json=trial,status=403)
+        platform.call("POST",path+"/trials",json=trial,status=409)
         task = member.task(**data)["id"]
         hold = member.wait(task, "PAUSED")
         assert "模型预算" in hold["message"] and hold["reserved"] == hold["billed"] == 0
@@ -48,9 +52,38 @@ def main():
         result = platform.call("POST", bill, json={"entries": [entry]})
         assert platform.call("POST", bill, json={"entries": [entry]}) == result
         platform.call("POST", bill, json={"entries": [{**entry, "usd": 0}]})
-        assert platform.call("GET", bill)["rows"][0]["status"] == "费用不符"
+        diff = platform.call("GET", bill)
+        assert diff["rows"][0]["status"] == "费用不符"
+        note = {"reference":entry["reference"], "revision":0, "reviewed":True, "note":"核实供应商赠送额度"}
+        review = path+"/bills/"+diff["id"]+"/review"
+        member.call("PUT",review,json=note,status=403)
+        platform.call("PUT",path+"/bills/"+result["id"]+"/review",json=note,status=400)
+        platform.call("PUT",review,json=note)
+        platform.call("PUT",review,json=note,status=409)
+        platform.call("PUT",review,json={**note,"revision":1,"reviewed":False})
+        assert len(platform.call("GET",bill)["reviews"])==2
+        assert platform.call("GET",path)["used"]==state["used"]
         assert platform.call("GET", bill+"&id="+result["id"])["rows"][0]["status"] == "一致"
         assert platform.call("GET", bill.replace("REPLAY","LIVE"))["history"] == []
+        platform.call("POST",path+"/trials",json=trial,status=409)
+        trial["revision"] = 2
+        first = platform.call("POST", path+"/trials", json=trial)
+        assert first[0]["meter_state"] == "SETTLED" and len(first)==1
+        assert platform.call("POST",path+"/trials",json=trial)==first
+        assert platform.call("GET",path)["used"] > state["used"]
+        assert len(platform.call("GET",bill)["ledger"]) == 2
+        area.get_by_text("版本评测与费用").click()
+        area.get_by_role("button", name="运行模拟计量评测").click()
+        expect(area.locator("summary").filter(has_text="通过 8 / 8")).to_have_count(2)
+        area.get_by_text("核对模型供应商账单",exact=True).click()
+        area.get_by_role("button",name="读取用量明细").click()
+        expect(area).to_contain_text("1 笔待核查")
+        area.get_by_label("模型费用复核依据").fill("按请求号复查账单")
+        area.get_by_role("button",name="复核费用差异").click()
+        expect(area).to_contain_text("0 笔待核查")
+        area.get_by_label("模型费用复核依据").fill("等待供应商新账单")
+        area.get_by_role("button",name="重新打开差异").click()
+        expect(area).to_contain_text("1 笔待核查")
         usage = next(r for r in platform.call("GET", "/api/platform/usage") if r["id"] == tenant)
         assert usage["model_input"] == usage["model_output"] == 0
         line = report["items"][0]["candidate"]["line"]

@@ -8,6 +8,14 @@ import static cn.ecom.pilot.Store.conflict;
 
 /** Validate the existing seller draft. Listing requests update copy only. */
 final class ListingRules {
+    static String draftCurrency(String market) {
+        return switch (market) {
+            case "US" -> "USD";
+            case "GB" -> "GBP";
+            case "DE","FR","ES","IT","IE" -> "EUR";
+            default -> "";
+        };
+    }
     static String tree(String market) {
         return Set.of("US","DE","FR","IT","ES","IE","PL","NL","BE","AT","SG","MY","TH","VN","PH","ID").contains(market)?"v2":"v1";
     }

@@ -25,6 +25,17 @@ class DesktopTest(unittest.TestCase):
         with patch.dict("os.environ", {"CHROMIUM_SANDBOX": "tru"}), self.assertRaises(ValueError):
             sandbox_enabled()
 
+    def test_mixed_browser_capacity(self):
+        from isolation import saturated
+        from types import SimpleNamespace
+        research = {"a": SimpleNamespace(ref=SimpleNamespace(tenant="one"))}
+        desks = {"b": SimpleNamespace(job={"tenant":"two"})}
+        self.assertEqual([], saturated(research, desks))
+        desks["c"] = SimpleNamespace(job={"tenant":"one"})
+        self.assertEqual(["one"], saturated(research, desks))
+        del research["a"]
+        self.assertEqual([], saturated(research, desks))
+
     def gate(self, viewer=False):
         gate = KioskInput(viewer)
         self.assertEqual(b"", gate.feed(b"RFB 003."))

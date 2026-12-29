@@ -1,5 +1,7 @@
 """Isolated, deterministic seller API fixture. No seller credentials or external calls."""
 import actions
+from email.parser import BytesParser
+from email.policy import default
 import hashlib
 import hmac
 import json
@@ -61,15 +63,18 @@ class Partner(BaseHTTPRequestHandler):
         is_action = actions.supports(self.command, url.path)
         finance = self.command == "GET" and re.fullmatch(r"/finance/202501/orders/(T[0-9]{8}([123]))/statement_transactions", url.path)
         category = self.command == "GET" and re.fullmatch(r"/product/202309/categories/5001/(rules|attributes)", url.path)
+        upload = self.command=="POST" and url.path=="/product/202309/images/upload"
+        performance = self.command=="GET" and url.path in ("/analytics/202605/shop_products/performance","/analytics/202605/shop_videos/performance")
         payments = self.command == "GET" and url.path == "/finance/202605/payments"
         statements = self.command == "GET" and url.path == "/finance/202309/statements"
-        if not (is_ads or is_action or finance or category or statements or payments) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
+        if not (is_ads or is_action or finance or category or statements or payments or upload or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
             return self.reply(404, code=404)
         try:
             length = int(self.headers.get("Content-Length", 0))
-            if length > 65536 or length < 0:
+            if length > (530000 if upload else 65536) or length < 0:
                 return self.reply(400, code=400)
-            raw = self.rfile.read(length).decode()
+            binary = self.rfile.read(length)
+            raw = "" if upload else binary.decode()
             q = {k: v[0] for k, v in parse_qs(url.query).items()}
             body = json.loads(raw) if raw else {}
             purchase = actions.PURCHASE.fullmatch(url.path)
@@ -102,8 +107,44 @@ class Partner(BaseHTTPRequestHandler):
             cipher = "demo-" + remote
             if url.path == SHOPS:
                 return self.reply(200, {"shops": [{"cipher": cipher, "id": remote, "region": market, "name": "TikTok Shop 合成店铺"}]})
+            if upload:
+                parts = BytesParser(policy=default).parsebytes(
+                    ("Content-Type: "+self.headers["Content-Type"]+"\r\n\r\n").encode()+binary)
+                fields = {x.get_param("name", header="content-disposition"): x.get_payload(decode=True)
+                          for x in parts.iter_parts()}
+                if fields.get("use_case")!=b"MAIN_IMAGE" or not fields.get("data",b"").startswith((b"\x89PNG",b"\xff\xd8")):
+                    return self.reply(400,code=400)
+                return self.reply(200,{"uri":"demo/"+remote+"/"+hashlib.sha256(fields["data"]).hexdigest(),"use_case":"MAIN_IMAGE"})
             if q.get("shop_cipher") != cipher:
                 return self.reply(403, code=403)
+            if performance:
+                if q["currency"]!="LOCAL" or q["sort_field"]!="gmv" or q["sort_order"]!="DESC":
+                    return self.reply(400,code=400)
+                until = datetime.fromisoformat(q["end_date_lt"])-timedelta(days=1)
+                unit = {"GB":"GBP","US":"USD"}.get(market,"EUR")
+                def metrics(v,n,k,c):
+                    return {"gmv":{"amount":str(v),"currency":unit},"sku_orders":n,"items_sold":n,
+                            "product_impressions":k,"product_clicks":c,"add_cart_count":n*2}
+                if "shop_videos" in url.path:
+                    if q["account_type"]!="ALL":
+                        return self.reply(400,code=400)
+                    def video(i,title,author,value,n,k,c,products):
+                        return {"id":str(i),"title":title,"views":2*k,
+                                "products":[{"id":str(x)} for x in products],
+                                "creator":{"creator_id":author,"author_type":"AFFILIATE" if author=="C1" else "OFFICIAL"},
+                                **metrics(value,n,k,c)}
+                    rows=[video(6001,"行李箱空间实测","C1",180,6,800,54,[7001,7002]),
+                          video(6002,"压缩袋收纳步骤","C1",90,3,500,36,[7001]),
+                          video(6003,"旅行洗漱包开箱","C2",25,1,300,16,[7002])]
+                    part,token=page(rows,q)
+                    return self.reply(200,{"videos":part,"next_page_token":token,"total_count":len(rows),
+                                           "latest_available_date":until.date().isoformat()})
+                rows = [{"id":"7001","total_performance":metrics(360,12,12000,1000)},
+                        {"id":"7002","total_performance":metrics(50,2,1600,92)},
+                        {"id":"7003","total_performance":metrics(0,0,0,0)}]
+                part, token = page(rows,q)
+                return self.reply(200,{"products":part,"next_page_token":token,"total_count":len(rows),
+                                      "latest_available_date":until.date().isoformat()})
             if payments:
                 if q["sort_field"] != "create_time" or q["sort_order"] != "ASC":
                     return self.reply(400, code=400)

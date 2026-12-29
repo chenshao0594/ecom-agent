@@ -50,7 +50,7 @@ class SellerLoginApi {
         });
     }
     @PostMapping(INTERNAL+"/claim")
-    Object claim() { return login.claim(); }
+    Object claim(@RequestBody(required=false) List<String> full) { return login.claim(full==null?List.of():full); }
     @PostMapping(JOB+"/{event:opened|scope|ready|blocked|denied}")
     Object event(@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@PathVariable String event) {
         return login.desktop(new SellerLogin.Ref(tenant,id,run),event);

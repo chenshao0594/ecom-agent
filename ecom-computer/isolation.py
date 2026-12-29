@@ -1,5 +1,6 @@
 """Each browser gets its own scratch space and only the environment it needs."""
 import os
+from collections import Counter
 
 
 def sandbox_enabled():
@@ -15,3 +16,10 @@ def environment(home, display=None):
     if display:
         env.update(DISPLAY=display, XAUTHORITY=home + "/.Xauthority")
     return env
+
+
+def saturated(research, desks):
+    """Keep two of four slots available to other tenants, across both browser types."""
+    counts = Counter(session.ref.tenant for session in research.values())
+    counts.update(desk.job["tenant"] for desk in desks.values())
+    return sorted(tenant for tenant, count in counts.items() if count >= 2)

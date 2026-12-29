@@ -1,0 +1,174 @@
+<script setup lang="ts">
+import { ref, computed, onMounted } from 'vue'
+import { api, time } from './api'
+import { can } from './access'
+const p = defineProps<{ path: string; enabled: boolean; yesterday: string; kind: 'PRODUCTS' | 'VIDEOS' }>()
+const url = p.path + '/analytics/' + p.kind
+const video = p.kind === 'VIDEOS'
+type Creator = {
+  id: string
+  views: number
+  gmv: number
+  currency: string
+  videos: number
+  orders: number
+  clicks: number
+}
+type Metric = {
+  title?: string
+  creator?: string
+  authorType?: string
+  products?: string[]
+  views?: number
+  id: string
+  gmv: number
+  currency: string
+  impressions: number
+  clicks: number
+  ctr?: number
+  cart?: number
+  orders: number
+  items: number
+}
+type Response = {
+  history: { id: string; begins: string; ends: string; actor: string; checked_at: string; revision: number }[]
+  id?: string
+  requests?: string[]
+  data?: { creators: Creator[]; zone: string; start: string; end: string; rows: Metric[] }
+}
+const start = ref(p.yesterday),
+  end = ref(p.yesterday),
+  error = ref(''),
+  busy = ref(false),
+  search = ref(''),
+  report = ref<Response>()
+const creator = ref('')
+const rows = computed(() =>
+  (report.value?.data?.rows || [])
+    .filter(
+      (r) =>
+        (!creator.value || r.creator === creator.value) &&
+        (r.id.includes(search.value) ||
+          r.title?.includes(search.value) ||
+          r.products?.some((id) => id.includes(search.value))),
+    )
+    .sort((a, b) => b.gmv - a.gmv),
+)
+async function load(id = '', pull = false) {
+  if (busy.value) return
+  error.value = ''
+  busy.value = true
+  try {
+    if (pull) id = (await api<{ id: string }>(url + '?start=' + start.value + '&end=' + end.value, 'POST')).id
+    report.value = await api<Response>(url + (id ? '?id=' + id : ''))
+    search.value = ''
+    creator.value = ''
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+onMounted(() => load())
+</script>
+<template>
+  <section class="panel analytics" :aria-label="video ? '视频与达人表现' : '商品表现'">
+    <h2>{{ video ? '视频与达人表现' : '商品表现' }}</h2>
+    <p>
+      使用店铺时区已经结束的 1 至 31 天。GMV
+      为平台交易额，含义与卖家净结算额不同。不同维度存在重叠，请分开分析。
+    </p>
+    <form v-if="enabled && can('ecom:sync:run')" class="fields" @submit.prevent="load('', true)">
+      <label>
+        开始日
+        <input type="date" required v-model="start" :max="end" />
+      </label>
+      <label>
+        结束日
+        <input type="date" required v-model="end" :min="start" :max="yesterday" />
+      </label>
+      <button :disabled="busy">读取{{ video ? '视频与达人' : '商品' }}表现</button>
+    </form>
+    <p class="alert" v-if="error">{{ error }}</p>
+    <template v-if="report?.data">
+      <label>
+        版本历史
+        <select
+          :value="report.id"
+          :disabled="busy"
+          @change="load(($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="h in report.history" :key="h.id" :value="h.id">
+            {{ h.begins }} 至 {{ h.ends }} · v{{ h.revision }} · {{ h.actor }} · {{ time(h.checked_at) }}
+          </option>
+        </select>
+      </label>
+      <div class="fields">
+        <label v-if="video">
+          按达人筛选
+          <select v-model="creator">
+            <option value="">全部账号</option>
+            <option v-for="c in report.data.creators" :key="c.id" :value="c.id">{{ c.id }}</option>
+          </select>
+        </label>
+        <label>
+          {{ video ? '搜索视频、标题或关联商品' : '筛选商品编号' }}
+          <input v-model.trim="search" type="search" />
+        </label>
+      </div>
+      <details v-if="video">
+        <summary>按达人汇总 · {{ report.data.creators.length }} 个账号</summary>
+        <p>汇总全期有账号编号的视频。每条视频的金额计一次，关联多款商品也不拆分。此处不计算净利润。</p>
+        <p v-for="c in report.data.creators" :key="c.id">
+          {{ c.id }} · {{ c.videos }} 条视频 · 播放 {{ c.views }} · 点击 {{ c.clicks }} · SKU 订单
+          {{ c.orders }} · GMV {{ c.gmv }} {{ c.currency }}
+        </p>
+      </details>
+      <p>{{ report.data.zone }} · {{ rows.length }} / {{ report.data.rows.length }} 条 · 按 GMV 降序</p>
+      <div class="reports">
+        <article v-for="r in rows" :key="r.id">
+          <strong>{{ video ? '视频' : '商品' }} {{ r.id }} {{ r.title }}</strong>
+          <template v-if="video">
+            <p>达人 {{ r.creator || '未提供' }} · {{ r.authorType }} · 播放 {{ r.views }}</p>
+            <p>关联商品 {{ r.products?.join('、') || '未提供' }}</p>
+          </template>
+          <p>GMV {{ r.gmv }} {{ r.currency }} · SKU 订单 {{ r.orders }} · 售出 {{ r.items }} 件</p>
+          <p>
+            商品曝光 {{ r.impressions }} · 点击 {{ r.clicks }} · 点击率
+            {{ r.ctr == null ? '—' : r.ctr + '%' }}
+          </p>
+          <p v-if="r.cart != null">加购 {{ r.cart }} 次</p>
+        </article>
+      </div>
+      <details>
+        <summary>查看平台请求记录 · {{ report.requests?.length }} 页</summary>
+        <p v-for="id in report.requests" :key="id">{{ id }}</p>
+      </details>
+    </template>
+    <p v-else-if="!busy && !error">尚未读取报表。</p>
+  </section>
+</template>
+<style scoped>
+.analytics {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.analytics select,
+.analytics input {
+  min-width: 0;
+  max-width: 100%;
+}
+.reports {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 268px), 1fr));
+}
+article {
+  border: 1px solid #dce6e7;
+  padding: 14px;
+  border-radius: 10px;
+}
+article p {
+  margin: 6px 0;
+}
+</style>

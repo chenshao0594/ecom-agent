@@ -18,6 +18,7 @@ const endpoint = p.base + '/shops/' + p.shop.id + '/actions'
 type Index = {
   rows: ActionRow[]
   more: boolean
+  draftCurrency: string
   modes: Partial<Record<ActionKind, ActionMode[]>>
   products: { id: string; sku: string; spec: string; draft_version: number }[]
 }
@@ -35,6 +36,36 @@ const form = ref(!!newProduct),
   product = ref(newProduct),
   object = ref(''),
   sku = ref('')
+const attribute = ref(''),
+  variants = ref<{ sku: string; value: string; price: string }[]>([])
+function addVariants() {
+  const base = data.value?.products.find((v) => v.id === product.value)?.sku || ''
+  const demo = mode.value === 'DEMO'
+  attribute.value = demo ? '9' : ''
+  variants.value = [
+    { sku: base, value: demo ? 'Blue' : '', price: amount.value },
+    { sku: demo ? base + '-R' : '', value: demo ? 'Red' : '', price: amount.value },
+  ]
+}
+watch(product, () => {
+  variants.value = []
+})
+const file = ref<File>()
+function pickImage(e: Event) {
+  const input = e.target as HTMLInputElement
+  file.value = input.files?.[0]
+  if (file.value && file.value.size > 524288) {
+    error.value = '主图不能超过 512 KiB'
+    input.value = ''
+    file.value = undefined
+  }
+}
+async function imageData(f: File) {
+  const bytes = new Uint8Array(await f.arrayBuffer())
+  let raw = ''
+  for (let i = 0; i < bytes.length; i += 8192) raw += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(raw)
+}
 const draftSpec = ref({ category: '', warehouse: '', kilograms: '', imageUri: '' })
 const amount = ref(''),
   currency = ref('USD'),
@@ -55,6 +86,8 @@ async function load() {
   if (!data.value.rows.length && !detailId) form.value = true
 }
 function defaults() {
+  variants.value = []
+  file.value = undefined
   object.value = ''
   sku.value = ''
   amount.value = ''
@@ -62,10 +95,10 @@ function defaults() {
   supplier.value = ''
   if (kind.value === 'PURCHASE') object.value = 'PO-' + crypto.randomUUID().slice(0, 8).toUpperCase()
   draftSpec.value = { category: '', warehouse: '', kilograms: '', imageUri: '' }
+  currency.value = kind.value === 'CREATE_DRAFT' ? data.value?.draftCurrency || '' : 'USD'
   if (mode.value !== 'DEMO') return
   if (kind.value === 'CREATE_DRAFT') {
-    amount.value = '30'
-    currency.value = 'USD'
+    amount.value = p.shop.market === 'GB' ? '24' : '30'
     draftSpec.value = { category: '5001', warehouse: '701', kilograms: '0.5', imageUri: 'demo/packing-cubes' }
   }
   if (kind.value === 'PRICE') {
@@ -134,7 +167,16 @@ async function propose() {
       kind: kind.value,
       mode: mode.value,
       objectId: kind.value === 'CREATE_DRAFT' ? product.value : object.value.trim(),
-      draftSpec: kind.value === 'CREATE_DRAFT' ? draftSpec.value : undefined,
+      draftSpec:
+        kind.value === 'CREATE_DRAFT'
+          ? {
+              ...draftSpec.value,
+              ...(file.value ? { imageUri: 'local-upload', imageData: await imageData(file.value) } : {}),
+              variants: variants.value.length
+                ? { attribute: attribute.value, rows: variants.value }
+                : undefined,
+            }
+          : undefined,
       skuId: seller.value ? sku.value.trim() : null,
       productId: kind.value === 'AD_BUDGET' ? null : product.value,
       amount: money ? amount.value : null,
@@ -229,8 +271,9 @@ onMounted(async () => {
           <div class="fields">
             <template v-if="kind === 'CREATE_DRAFT'">
               <p>
-                美国站单规格 · 只保存草稿，库存固定为
-                0。请先在商品档案保存标题与描述。正式建稿需提供已获授权的平台图片 URI。
+                {{ shop.market }} 站 · {{ data.draftCurrency }} · 只保存草稿，库存固定为
+                0。请先在商品档案保存标题与描述。可填授权主图
+                URI，或选择本机图片随审批提交，批准并执行后才上传平台。
               </p>
               <label>
                 末级类目 ID
@@ -238,7 +281,17 @@ onMounted(async () => {
               </label>
               <label>
                 平台主图 URI
-                <input required maxlength="250" v-model.trim="draftSpec.imageUri" />
+                <input
+                  :disabled="!!file"
+                  :required="!file"
+                  maxlength="250"
+                  v-model.trim="draftSpec.imageUri"
+                />
+              </label>
+              <label :key="mode">
+                本机授权主图 · PNG/JPEG ≤ 512 KiB
+                <input type="file" accept="image/png,image/jpeg" @change="pickImage" />
+                <small>宽高 300 至 4000 像素，总计最多 800 万像素。上传会去除图片元数据。</small>
               </label>
               <label>
                 仓库 ID
@@ -248,6 +301,39 @@ onMounted(async () => {
                 包裹重量 kg
                 <input type="number" min="0.001" step="0.001" v-model="draftSpec.kilograms" required />
               </label>
+              <button type="button" v-if="!variants.length" @click="addVariants">增加商品规格</button>
+              <div v-else class="form-stack">
+                <label>
+                  销售属性 ID
+                  <input required v-model.trim="attribute" pattern="[0-9]{1,40}" />
+                </label>
+                <p>填写 2 至 20 个规格，需包含档案 SKU 及其原草稿售价。每个规格单独定价、初始库存均为零。</p>
+                <div v-for="(row, i) in variants" :key="i" class="fields">
+                  <label>
+                    商家 SKU
+                    <input required maxlength="50" v-model.trim="row.sku" />
+                  </label>
+                  <label>
+                    规格值
+                    <input required maxlength="50" v-model.trim="row.value" />
+                  </label>
+                  <label>
+                    规格售价
+                    <input required type="number" step="0.01" min="0.01" v-model="row.price" />
+                  </label>
+                  <button type="button" v-if="variants.length > 2" @click="variants.splice(i, 1)">
+                    删除此规格
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  v-if="variants.length < 20"
+                  @click="variants.push({ sku: '', value: '', price: amount })"
+                >
+                  追加规格
+                </button>
+                <button type="button" @click="variants = []">使用单规格</button>
+              </div>
             </template>
             <label v-else>
               {{ kind === 'PURCHASE' ? '采购单编号' : kind === 'AD_BUDGET' ? '广告活动 ID' : '平台商品 ID' }}
@@ -266,7 +352,7 @@ onMounted(async () => {
                 币种
                 <input
                   v-model.trim="currency"
-                  :readonly="!!experimentId"
+                  :readonly="!!experimentId || kind === 'CREATE_DRAFT'"
                   pattern="[A-Z]{3}"
                   maxlength="3"
                   required

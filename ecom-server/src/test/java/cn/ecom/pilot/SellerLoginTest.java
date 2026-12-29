@@ -55,7 +55,8 @@ class SellerLoginTest {
         job=start(key);
         assertThat(start(key)).isEqualTo(job);
         assertThatThrownBy(()->start(id())).hasMessageContaining("已有登录任务");
-        var claim=login.claim();
+        assertThat(login.claim(java.util.List.of(tenant))).isEmpty();
+        var claim=login.claim(java.util.List.of("other"));
         assertThat(claim.get("id")).isEqualTo(job);
         nonce=(String)claim.get("nonce");
         ref=new SellerLogin.Ref(tenant,job,(String)claim.get("run"));

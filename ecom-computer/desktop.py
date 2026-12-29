@@ -16,7 +16,7 @@ import httpx
 from fastapi import APIRouter, WebSocket
 from pydantic import BaseModel, ConfigDict, Field
 
-from isolation import environment
+from isolation import environment, saturated
 from rfb import relay, terminate
 
 log = logging.getLogger("uvicorn.error")
@@ -222,16 +222,17 @@ class Desk:
 async def worker(app, research):
     try:
         while True:
-            if len(desks) < 2 and len(desks) + len(research) < 4:
-                try:
-                    job = await post(app, "claim")
-                    if job:
-                        display = next(i for i in (81, 82) if all(d.display != i for d in desks.values()))
-                        desk = Desk(app, job, display)
-                        desks[job["run"]] = desk
-                        desk.task = asyncio.create_task(desk.run())
-                except httpx.HTTPError:
-                    pass
+            async with app.state.allocation:
+                if len(desks) < 2 and len(desks) + len(research) < 4:
+                    try:
+                        job = await post(app, "claim", saturated(research, desks))
+                        if job:
+                            display = next(i for i in (81, 82) if all(d.display != i for d in desks.values()))
+                            desk = Desk(app, job, display)
+                            desks[job["run"]] = desk
+                            desk.task = asyncio.create_task(desk.run())
+                    except httpx.HTTPError:
+                        pass
             await asyncio.sleep(1)
     finally:
         tasks = [d.task for d in desks.values()]

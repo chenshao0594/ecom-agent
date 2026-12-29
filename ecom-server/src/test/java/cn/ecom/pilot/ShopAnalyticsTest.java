@@ -1,0 +1,33 @@
+package cn.ecom.pilot;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+import static org.assertj.core.api.Assertions.*;
+import static cn.ecom.pilot.ShopAnalytics.*;
+
+class ShopAnalyticsTest {
+    @Test void aVideoLinkedToTwoProductsCountsOnceWithoutExposingCreatorContact() throws Exception {
+        var item=new ObjectMapper().readTree("""
+            {"id":"V1","views":123,"gmv":{"amount":"125.50","currency":"USD"},"product_impressions":100,
+             "product_clicks":10,"items_sold":4,"sku_orders":3,"products":[{"id":"1"},{"id":"2"}],
+             "creator":{"creator_id":"A","open_id":"hidden","nick_name":"private"}}""");
+        var row=metric(item,Kind.VIDEOS);
+        assertThat(row.toString()).doesNotContain("hidden","private");
+        assertThat(creators(java.util.List.of(row)).getFirst().gmv()).isEqualByComparingTo("125.50");
+        row.remove("creator");
+        assertThat(creators(java.util.List.of(row))).isEmpty();
+    }
+    @Test void numbersMustBePresentAndNoImaginaryClickRate() throws Exception {
+        var item=new ObjectMapper().readTree("""
+            {"id":"7001","total_performance":{"gmv":{"amount":"27.5","currency":"USD"},"product_impressions":0,
+                "product_clicks":0,"sku_orders":0,"items_sold":0,"add_cart_count":0}}""");
+        assertThat(metric(item,Kind.PRODUCTS)).doesNotContainKey("ctr");
+        var n=(com.fasterxml.jackson.databind.node.ObjectNode)item.get("total_performance");
+        n.put("product_impressions",3).put("product_clicks",1);
+        assertThat(metric(item,Kind.PRODUCTS).get("ctr").toString()).isEqualTo("33.33");
+        n.put("product_clicks",-1);
+        assertThatThrownBy(()->metric(item,Kind.PRODUCTS)).hasMessageContaining("product_clicks");
+        n.remove("product_clicks");
+        assertThatThrownBy(()->metric(item,Kind.PRODUCTS)).hasMessageContaining("product_clicks");
+    }
+}

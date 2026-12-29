@@ -140,6 +140,20 @@ class ActionGateway {
         return new Observation(values,references);
     }
 
+    void requireUpload(Target t) {
+        if (t.kind!=Kind.CREATE_DRAFT) throw conflict("仅建稿可上传主图");
+        if (t.mode==Mode.DEMO) return;
+        for (var item:shops.writeConfig(t.tenant,t.shop).path("actions"))
+            if ("UPLOAD_IMAGE".equals(item.asText())) return;
+        throw conflict("店铺未授权上传主图");
+    }
+    TikTokShop.Reply upload(Target t,DraftImage image) {
+        requireUpload(t);
+        assertBinding(t);
+        var a=seller(t);
+        shops.authorize(a,t.market);
+        return shops.call(a,"/product/202309/images/upload",Map.of(),image);
+    }
     String submit(Target t,Map<String,String> desired,String operationId) {
         assertBinding(t);
         if (t.mode==Mode.DOCUMENT) return "PO-"+t.object;
@@ -164,14 +178,12 @@ class ActionGateway {
         };
     }
     static Map<String,Object> draftBody(Map<String,String> d,String operation,String market) {
-        var sku=Map.of("seller_sku",d.get("sellerSku"),"inventory",List.of(Map.of("warehouse_id",d.get("warehouse"),"quantity",0)),
-                "price",Map.of("amount",d.get("amount"),"currency",d.get("currency")));
         return Map.of("save_mode","AS_DRAFT","external_product_id",operation,"title",d.get("title"),"description",d.get("description"),
                 "category_id",d.get("category"),"category_version",ListingRules.tree(market),
-                "main_images",List.of(Map.of("uri",d.get("imageUri"))),"skus",List.of(sku),
+                "main_images",List.of(Map.of("uri",d.get("imageUri"))),"skus",DraftVariants.items(d),
                 "package_weight",Map.of("value",d.get("kilograms"),"unit","KILOGRAM"));
     }
-    Observation readDraft(Target t,String receipt) {
+    Observation readDraft(Target t,String receipt,Map<String,String> desired) {
         assertBinding(t);
         if (receipt==null) throw conflict("缺少草稿回执，请核对平台记录");
         String id=receipt.split(":",2)[0];
@@ -180,10 +192,9 @@ class ActionGateway {
         var response=shops.call(account,"/product/202309/products/"+id,
                 Map.of("shop_cipher",shops.authorize(account,t.market),"return_draft_version","true"),null);
         var product=response.data();
-        if (!id.equals(field(product,"id")) || !product.path("skus").isArray() || product.path("skus").size()!=1)
-            throw conflict("草稿或规格不符");
-        var sku=product.path("skus").get(0);
+        if (!id.equals(field(product,"id"))) throw conflict("草稿商品不符");
         var fields=new TreeMap<String,String>();
+        var sku=DraftVariants.read(product.path("skus"),desired,fields);
         fields.put("productId",id);fields.put("skuId",field(sku,"id"));
         fields.put("operationId",field(product,"external_product_id"));fields.put("status",field(product,"status"));
         fields.put("title",field(product,"title"));fields.put("sellerSku",field(sku,"seller_sku"));

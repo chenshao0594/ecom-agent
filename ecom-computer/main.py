@@ -50,6 +50,12 @@ async def lifespan(app):
     async with httpx.AsyncClient(timeout=8, follow_redirects=False, trust_env=False) as client, async_playwright() as pw:
         app.state.client = client
         app.state.sandbox = isolation.sandbox_enabled()
+        app.state.allocation = asyncio.Lock()
+        if app.state.sandbox:
+            # Do not advertise a healthy sandboxed executor if the host blocks process launch.
+            with TemporaryDirectory(prefix="probe-") as directory:
+                browser = await pw.chromium.launch(chromium_sandbox=True, env=isolation.environment(directory))
+                await browser.close()
         app.state.pw = pw
         seller = asyncio.create_task(desktop.worker(app, sessions))
         yield
@@ -209,12 +215,15 @@ async def collect(ref: Run):
         scope = await server(ref, "scope")
     except httpx.HTTPError:
         raise HTTPException(403, "会话授权无效")
-    if ref.run not in sessions:
-        if scope["status"] != "RUNNING" or len(sessions) + len(desktop.desks) >= 4:
-            raise HTTPException(409, "当前不能分配会话")
-        session = Session(ref)
-        sessions[ref.run] = session
-        session.worker = asyncio.create_task(run_session(session, scope))
+    async with app.state.allocation:
+        if ref.run not in sessions:
+            if ref.tenant in isolation.saturated(sessions, desktop.desks):
+                raise HTTPException(409, "企业并发会话已满")
+            if scope["status"] != "RUNNING" or len(sessions) + len(desktop.desks) >= 4:
+                raise HTTPException(409, "当前不能分配会话")
+            session = Session(ref)
+            sessions[ref.run] = session
+            session.worker = asyncio.create_task(run_session(session, scope))
     return {"run": ref.run}
 
 

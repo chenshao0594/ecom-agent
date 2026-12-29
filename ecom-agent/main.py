@@ -202,6 +202,54 @@ def benchmark():
     return {"suite": "selection-v1", "passed": sum(r["passed"] for r in rows), "rows": rows}
 
 
+class Trial(BaseModel):
+    engine: str
+    model: str
+    run: UUID
+
+
+def score_cases(answers):
+    report = benchmark()
+    rows = report["rows"]
+    if not isinstance(answers, list) or len(answers) != len(rows):
+        answers = [None] * len(rows)
+    for row, answer in zip(rows, answers):
+        if not isinstance(answer, list) or len(answer) > 3 or any(type(n) is not int for n in answer):
+            answer = []
+        row.update(actual=answer, passed=answer == row["expected"])
+    report["passed"] = sum(r["passed"] for r in rows)
+    return report
+
+
+@app.post("/benchmark", dependencies=[Depends(authenticated)])
+async def trial(req: Trial):
+    suite = json.loads(Path(__file__).with_name("selection-v1.json").read_text(encoding="utf8"))
+    # Only features and the requested length are visible to the deployed model.
+    examples = [{"options": c["options"], "wanted": len(c["expected"])} for c in suite]
+    prompt = ("每题按报价行号从1开始，选前wanted个。每行是售价、保守贡献利润、可选预算状态。"
+              "按预算内(含未设置)、可能超出预算、待补、超出预算分组，再按利润率降序。缺失成本和零售价排在有效值后，同率按行号升序。"
+              "只返回 JSON 对象，answers 为按题目顺序的行号数组的数组。") + json.dumps(examples, ensure_ascii=False)
+    size = len(prompt.encode())
+    if size > 48000:
+        raise HTTPException(400)
+    if req.engine == "REPLAY":
+        report = benchmark()
+        return {"input": (size+2)//3, "output": 64, "reference": "trial-"+str(req.run), "report": report}
+    if req.engine != "LIVE" or not os.getenv("OPENAI_API_KEY") or req.model != os.getenv("OPENAI_MODEL","").strip():
+        return {"unavailable": True}
+    async with AsyncOpenAI(timeout=42, max_retries=0) as sdk:
+        answer = await sdk.chat.completions.create(model=req.model, max_completion_tokens=800,
+            response_format={"type": "json_object"}, messages=[{"role":"user","content":prompt}])
+    if not answer.usage:
+        raise HTTPException(502)
+    try:
+        answers = json.loads(answer.choices[0].message.content).get("answers")
+    except (TypeError, ValueError, AttributeError, IndexError):
+        answers = None
+    return {"input": answer.usage.prompt_tokens, "output": answer.usage.completion_tokens,
+            "reference": answer.id, "report": score_cases(answers)}
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}

@@ -13,7 +13,6 @@ import static cn.ecom.pilot.ActionGateway.field;
 
 @RestController
 @RequestMapping("/api/w/{tenant}/shops/{shop}/tiktok/{connection}/cycles")
-@PreAuthorize("@ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:payout')")
 class FinanceCycles {
     private final Store s;
     private final PlatformSync sync;
@@ -26,7 +25,7 @@ class FinanceCycles {
     record Payment(String id,LocalDate day,String status,String currency,BigDecimal paid,String originalCurrency,BigDecimal original) {}
     record Cycle(LocalDate start,LocalDate end,List<Statement> statements,List<Payment> payments) {}
     private static final TypeReference<Cycle> CYCLE=new TypeReference<>(){};
-    private Binding binding(String shop,String connection,String actor) {
+    Binding binding(String shop,String connection,String actor) {
         s.checkShop(actor,shop);
         var c=sync.connection(shop,connection);
         if (!s.rbac.has(s.tenant(),actor,"ecom:sync:run")) throw s.denied(s.tenant(),actor,shop,"缺少执行同步权限");
@@ -35,6 +34,7 @@ class FinanceCycles {
         return new Binding(s.tenant(),shop,connection,(String)c.get("market"),(String)c.get("source_mode"),
                 (String)c.get("remote_id"),(String)c.get("owner_login"));
     }
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:payout')")
     @GetMapping Object history(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                                Principal user,@RequestParam(required=false) String id) {
         return s.feature(tenant,user.getName(),shop,false,"diagnosis",()->{
@@ -85,14 +85,14 @@ class FinanceCycles {
                 original.isObject()?currency(original):null,original.isObject()?amount(original,"value"):null);
     }
     private List<JsonNode> pages(Binding b,String actor,LocalDate start,LocalDate end,List<String> requests,
-                                 String path,String list,String time) {
+                                 String path,String list,String time,Runnable active) {
         var args=new TreeMap<String,String>();
         args.put("page_size","DEMO".equals(b.mode)?"1":"100");args.put("sort_field",time);args.put("sort_order","ASC");
         args.put(time+"_ge",Long.toString(epoch(start)));args.put(time+"_lt",Long.toString(epoch(end.plusDays(1))));
         var seen=new HashSet<String>();
         var rows=new TreeMap<String,JsonNode>();
         while (true) {
-            var current=s.feature(b.tenant,actor,b.shop,true,"diagnosis",()->binding(b.shop,b.connection,actor));
+            var current=s.feature(b.tenant,actor,b.shop,true,"diagnosis",()->{active.run();return binding(b.shop,b.connection,actor);});
             if (!b.equals(current)) throw conflict("读取中途授权变更");
             var account=client.account(b.tenant,b.shop,b.market,b.mode);
             if (!account.remoteId().equals(b.remote)) throw conflict("授权店铺不匹配");
@@ -110,35 +110,40 @@ class FinanceCycles {
             args.put("page_token",next.asText());
         }
     }
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:payout')")
     @PostMapping Object pull(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                             @RequestParam LocalDate start,@RequestParam LocalDate end,
                             @RequestParam(defaultValue="false") boolean includePayments,Principal user) {
-        String actor=user.getName();
+        return Map.of("id",fetch(tenant,shop,connection,user.getName(),start,end,includePayments,()->{}));
+    }
+    String fetch(String tenant,String shop,String connection,String actor,LocalDate start,LocalDate end,
+                 boolean includePayments,Runnable active) {
         if (start.isBefore(LocalDate.of(1970,1,1)) || end.isBefore(start) || !end.isBefore(LocalDate.now(ZoneOffset.UTC))
                 || end.toEpochDay()-start.toEpochDay()>=31) throw bad("只可读取 UTC 已结束的连续 1 至 31 天");
         var b=s.feature(tenant,actor,shop,true,"diagnosis",()->binding(shop,connection,actor));
         var requests=new ArrayList<String>();
         Cycle cycle;
         try {
-            var statements=pages(b,actor,start,end,requests,"/finance/202309/statements","statements","statement_time")
+            var statements=pages(b,actor,start,end,requests,"/finance/202309/statements","statements","statement_time",active)
                     .stream().map(r->statement(r,start,end)).toList();
-            var payments=includePayments?pages(b,actor,start,end,requests,"/finance/202605/payments","payments","create_time")
+            var payments=includePayments?pages(b,actor,start,end,requests,"/finance/202605/payments","payments","create_time",active)
                     .stream().map(r->payment(r,start,end)).toList():null;
             cycle=new Cycle(start,end,statements,payments);
         } catch (TikTokShop.Failure failure) {throw conflict("账期读取失败，请检查店铺财务授权、限流和日期范围");}
         return s.feature(tenant,actor,shop,true,"diagnosis",()->{
+            active.run();
             if (!b.equals(binding(shop,connection,actor))) throw conflict("财务授权变化，未保存账期");
             var past=s.db.queryForList("""
                 select id,revision,payload from finance_cycle where tenant=? and connection_id=? and begins=? and ends=?
                 order by revision desc limit 1""",tenant,connection,start,end);
             String payload=s.encode(cycle);
-            if (!past.isEmpty() && payload.equals(past.getFirst().get("payload"))) return Map.of("id",past.getFirst().get("id"));
+            if (!past.isEmpty() && payload.equals(past.getFirst().get("payload"))) return (String)past.getFirst().get("id");
             String id=id();
             s.db.update("""
                 insert into finance_cycle(tenant,connection_id,id,begins,ends,actor,revision,payload,requests)
                 values(?,?,?,?,?,?,?,?,?)""",tenant,connection,id,start,end,actor,past.isEmpty()?1:(int)past.getFirst().get("revision")+1,
                     payload,s.encode(requests));
-            return Map.of("id",id);
+            return id;
         });
     }
 }

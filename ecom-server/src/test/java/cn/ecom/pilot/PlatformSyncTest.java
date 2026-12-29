@@ -19,6 +19,26 @@ import static org.mockito.Mockito.*;
 @ActiveProfiles("test")
 class PlatformSyncTest {
     @Autowired Store s;
+    @Autowired FinanceJobs jobs;
+    @Test void financeRecoversOnlyPendingSegmentsAndDropsRevokedResults() throws Exception {
+        String id=Store.id();
+        s.db.update("""
+            insert into finance_job(tenant,id,connection_id,actor,shop_id,slot_key,kind,state,lease_id,next_at,begins,cursor_day,ends)
+            values(?,?,?,?,'us','HISTORY','HISTORY','RUNNING','old',current_timestamp(6),?,?,?)""",
+            tenant,id,conn,tenant,day.minusDays(34),day.minusDays(34),day);
+        var reply=new TikTokShop.Reply(s.json.readTree("{\"statements\":[],\"payments\":[]}"),"trace");
+        when(client.call(eq(demo),anyString(),anyMap(),isNull())).thenReturn(reply);
+        jobs.process(tenant,id);
+        assertThat(s.one("select * from finance_job where tenant=?",tenant)).containsEntry("finished",1)
+                .containsEntry("cursor_day",java.sql.Date.valueOf(day.minusDays(3)));
+        when(client.call(eq(demo),anyString(),anyMap(),isNull())).thenAnswer(invocation->{
+            s.scoped(tenant,()->{sync.disable("us",conn,tenant);return null;});
+            return reply;
+        });
+        jobs.process(tenant,id);
+        assertThat(s.one("select * from finance_job where tenant=?",tenant)).containsEntry("state","STOPPED");
+        assertThat(s.db.queryForList("select * from finance_cycle where tenant=?",tenant)).hasSize(1);
+    }
     @Autowired PlatformSync sync;
     @Autowired PlatformReconciliation recon;
     @Autowired Materials materials;

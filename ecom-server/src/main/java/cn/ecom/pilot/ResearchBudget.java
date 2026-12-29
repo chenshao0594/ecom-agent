@@ -41,7 +41,7 @@ class ResearchBudget {
     ResearchBudget(Store s,@Value("${OPENAI_MODEL:}") String model,@Value("${ecom.demo-password:}") String sample) {
         this.s=s; this.model=model.trim(); this.demo=!sample.isBlank();
     }
-    private List<Policy> cards(String tenant) {
+    List<Policy> cards(String tenant) {
         var list=s.db.query("select * from research_policy where tenant=? order by revision desc",
                 (r,i)->new Policy(r.getInt("revision"),r.getString("engine"),r.getString("model_name"),
                         r.getBigDecimal("input_rate"),r.getBigDecimal("output_rate"),r.getBigDecimal("month_limit"),
@@ -50,9 +50,11 @@ class ResearchBudget {
         return list;
     }
     private static String month() { return YearMonth.now(ZoneOffset.UTC).toString(); }
-    private BigDecimal used(String tenant,String engine,String month) {
+    BigDecimal used(String tenant,String engine,String month) {
         return s.db.queryForObject("select coalesce(sum(cost),0) from research_run where tenant=? and engine=? and month_key=?",
-                BigDecimal.class,tenant,engine,month);
+                BigDecimal.class,tenant,engine,month).add(s.db.queryForObject(
+                   "select coalesce(sum(cost),0) from model_trial where tenant=? and engine=? and month_key=?",
+                   BigDecimal.class,tenant,engine,month));
     }
     private String identifier(String engine) {
         if ("RULES".equals(engine)) return DEFAULT.model;

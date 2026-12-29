@@ -57,6 +57,17 @@ class Dispatch {
         catch (java.io.IOException e) { log.warn("选品回归服务不可用"); }
         throw Store.conflict("选品回归服务不可用，请稍后重试");
     }
+    com.fasterxml.jackson.databind.JsonNode trial(ResearchBudget.Policy policy,String id) {
+        try {
+            var payload=s.encode(java.util.Map.of("engine",policy.engine(),"model",policy.model(),"run",id));
+            var req=request("/benchmark").timeout(Duration.ofSeconds(48)).header("Content-Type","application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(payload)).build();
+            var reply=client.send(req,HttpResponse.BodyHandlers.ofString());
+            if (reply.statusCode()==200) return s.json.readTree(reply.body());
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        catch (java.io.IOException e) { log.warn("模型标注集评测回执缺失"); }
+        throw Store.conflict("评测回执不明，保留预算，请核对账单");
+    }
     private HttpRequest.Builder request(String path) {
         return HttpRequest.newBuilder(URI.create(url+path)).timeout(Duration.ofSeconds(4)).header("Authorization","Bearer "+key);
     }

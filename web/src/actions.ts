@@ -27,6 +27,11 @@ export const actionStates: Record<string, string> = {
   NO_EFFECT: '已核实未生效',
 }
 export const fieldNames: Record<string, string> = {
+  attribute: '销售属性 ID',
+  variants: '商家 SKU | 规格值 | 售价',
+  imageDigest: '主图指纹',
+  imageType: '主图类型',
+  localImage: '素材处理',
   category: '末级类目',
   imageUri: '平台主图 URI',
   warehouse: '仓库 ID',
@@ -94,6 +99,7 @@ export type ActionRow = {
 export type ActionDetail = ActionRow & {
   account_id: string
   sku_id: string
+  image?: { content: string; remote_uri?: string; upload_ref?: string }
   submit_ref: string | null
   product_id: string | null
   before_data: { values: Record<string, string>; reference: string }

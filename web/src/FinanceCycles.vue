@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { api, time, type Material } from './api'
 import { can } from './access'
 const p = defineProps<{ path: string; enabled: boolean; books: Material[] }>()
@@ -68,7 +68,67 @@ async function load(id = '', pull = false) {
     busy.value = false
   }
 }
-onMounted(() => load())
+type Job = {
+  id: string
+  kind: string
+  actor: string
+  state: string
+  finished: number
+  last_cycle?: string
+  next_at?: string
+  message?: string
+  begins?: string
+  ends?: string
+  cursor_day?: string
+}
+const jobs = ref<Job[]>([])
+const statesJob: Record<string, string> = {
+  QUEUED: '等待运行',
+  RUNNING: '读取中',
+  STOPPED: '已停止',
+  PAUSED: '已暂停',
+  DONE: '已完成',
+}
+let timer: number | undefined,
+  stopped = false,
+  request = 0
+async function listJobs() {
+  const seq = ++request
+  try {
+    const list = await api<Job[]>(p.path + '/cycles/jobs')
+    if (seq !== request || stopped) return
+    jobs.value = list
+    window.clearTimeout(timer)
+    if (
+      list.some(
+        (j) => j.state === 'RUNNING' || (j.state === 'QUEUED' && (!j.finished || j.kind === 'HISTORY')),
+      )
+    )
+      timer = window.setTimeout(listJobs, 4000)
+  } catch (e) {
+    error.value = (e as Error).message
+  }
+}
+async function job(id = '', resume = false, query = '') {
+  busy.value = true
+  error.value = ''
+  try {
+    await api(p.path + '/cycles/jobs' + (id ? '/' + id + '?resume=' + resume : query), id ? 'PUT' : 'POST')
+    await listJobs()
+  } catch (e) {
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+onMounted(() => {
+  load()
+  listJobs()
+})
+onUnmounted(() => {
+  stopped = true
+  window.clearTimeout(timer)
+})
 </script>
 <template>
   <section class="panel cycles" aria-label="平台财务账期">
@@ -89,6 +149,58 @@ onMounted(() => load())
       </label>
       <button :disabled="busy">读取平台账期</button>
     </form>
+    <details>
+      <summary>定时同步和任务记录</summary>
+      <p>
+        每 6 小时读取最近 7 个已结束的 UTC
+        自然日，包含结算与打款。首次运行立即排队。失去授权或读取异常后暂停。
+      </p>
+      <p>历史补拉最长 366 天，按 31 天分段。可分别查看每段的账期快照，失败后从未完成段继续。</p>
+      <div class="actions">
+        <button
+          v-if="enabled && can('ecom:sync:run')"
+          :disabled="
+            busy ||
+            !start ||
+            !end ||
+            jobs.some((j) => j.kind === 'HISTORY' && !['STOPPED', 'DONE'].includes(j.state))
+          "
+          @click="job('', false, '?start=' + start + '&end=' + end)"
+        >
+          按上方日期补拉结算和打款
+        </button>
+        <button :disabled="busy" @click="listJobs">刷新任务</button>
+        <button
+          v-if="enabled && can('ecom:sync:run')"
+          :disabled="busy || jobs.some((j) => j.kind === 'ROLLING' && j.state !== 'STOPPED')"
+          @click="job()"
+        >
+          开启财务定时同步
+        </button>
+      </div>
+      <article v-for="j in jobs" :key="j.id">
+        <p>
+          {{ j.kind === 'ROLLING' ? '近七日滚动' : '历史补拉' }} · {{ statesJob[j.state] }} · {{ j.actor }} ·
+          完成 {{ j.finished }} 次 {{ j.message }}
+        </p>
+        <p v-if="j.begins">
+          {{ j.begins }} 至 {{ j.ends }}
+          <span v-if="j.cursor_day && j.state !== 'STOPPED'">· 下一段从 {{ j.cursor_day }} 开始</span>
+        </p>
+        <p v-if="j.next_at && j.state === 'QUEUED'">下次运行 {{ time(j.next_at) }}</p>
+        <div class="actions">
+          <button v-if="j.last_cycle" :disabled="busy" @click="load(j.last_cycle)">查看最近账期</button>
+          <template v-if="can('ecom:sync:run')">
+            <button v-if="j.state === 'PAUSED' && enabled" :disabled="busy" @click="job(j.id, true)">
+              继续任务
+            </button>
+            <button v-if="!['STOPPED', 'DONE'].includes(j.state)" :disabled="busy" @click="job(j.id)">
+              停止任务
+            </button>
+          </template>
+        </div>
+      </article>
+    </details>
     <p v-if="error" class="alert">{{ error }}</p>
     <template v-if="report?.cycle">
       <select

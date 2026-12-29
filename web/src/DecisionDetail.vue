@@ -125,6 +125,16 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
         </div>
         <div class="inputs">
           <h3>拟执行内容</h3>
+          <template v-if="record.image">
+            <img
+              alt="待核对的商品主图"
+              style="max-width: 100%; max-height: 300px"
+              :src="'data:image/' + record.proposed.imageType + ';base64,' + record.image.content"
+            />
+            <p v-if="record.image.remote_uri">
+              平台主图 {{ record.image.remote_uri }} · 请求 {{ record.image.upload_ref }}
+            </p>
+          </template>
           <p v-for="(v, k) in record.proposed" :key="k">
             <strong>{{ fieldNames[k] || k }}</strong>
             <a
@@ -133,6 +143,7 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
             >
               下载原始报价
             </a>
+            <span v-else-if="k === 'variants'" style="white-space: pre-line">{{ v }}</span>
             <span v-else>{{ k === 'quoteBatch' ? '无原件下载权限' : v }}</span>
           </p>
         </div>

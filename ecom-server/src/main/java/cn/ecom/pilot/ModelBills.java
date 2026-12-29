@@ -39,13 +39,20 @@ class ModelBills {
     private List<Local> ledger(String tenant,String engine,String month) {
         if (!Set.of("REPLAY","LIVE").contains(engine)||!month.matches("[0-9]{4}-(0[1-9]|1[0-2])")) throw bad("期次或计量方式无效");
         s.one("select id from workspace where id=?",tenant);
-        return s.db.query("""
-            select run_id,provider_ref,meter_state,input_units,output_units,cost from research_run
-            where tenant=? and engine=? and month_key=? and meter_state in ('SETTLED','UNKNOWN','STARTED')
-            order by run_id limit 5001""",(r,i)->new Local(Objects.toString(r.getString("provider_ref"),
+        var rows=new ArrayList<Local>();
+        // Existing installations can have different column collations across migration generations.
+        for (String source:List.of("research_run","model_trial")) {
+            rows.addAll(s.db.query("""
+                select run_id,provider_ref,meter_state,input_units,output_units,cost from %s
+                where tenant=? and engine=? and month_key=? and meter_state in ('SETTLED','UNKNOWN','STARTED')
+                order by run_id limit 5001""".formatted(source),(r,i)->new Local(Objects.toString(r.getString("provider_ref"),
                 ("REPLAY".equals(engine)?"demo-":"local-")+r.getString("run_id")),
                 (Integer)r.getObject("input_units"),(Integer)r.getObject("output_units"),
-                r.getBigDecimal("cost"),r.getString("meter_state")),tenant,engine,month);
+                r.getBigDecimal("cost"),r.getString("meter_state")),tenant,engine,month));
+        }
+        var refs=new HashSet<String>();
+        if (rows.stream().anyMatch(r->!refs.add(r.reference))) throw conflict("系统用量存在重复请求号，请核查账单来源");
+        return rows;
     }
     @GetMapping Object get(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,
                            @RequestParam(required=false) String id) {
@@ -58,10 +65,35 @@ class ModelBills {
         if (id!=null || !history.isEmpty()) {
             var row=s.one("select id,result from model_bill where tenant=? and engine=? and month_key=? and id=?",
                     tenant,engine,month,id==null?history.getFirst().get("id"):id);
+            out.put("reviews",s.db.queryForList("""
+                select ref_key,revision,actor,note,reviewed,created_at from model_bill_review
+                where tenant=? and bill_id=? order by revision desc""",tenant,row.get("id")));
             out.put("id",row.get("id"));
             out.put("rows",s.decode(row.get("result"),new TypeReference<List<Difference>>(){}));
         }
         return out;
+    }
+    record Decision(@NotBlank String reference,@Min(0) int revision,boolean reviewed,@NotBlank @Size(max=500) String note) {}
+    @PutMapping("/{id}/review")
+    void review(@PathVariable String tenant,@PathVariable String id,Principal actor,@Valid @RequestBody Decision decision) {
+        s.scoped(tenant,()->{
+            s.lockWorkspace(tenant);
+            var bill=s.one("select result from model_bill where tenant=? and id=?",tenant,id);
+            List<Difference> rows=s.decode(bill.get("result"),new TypeReference<List<Difference>>(){});
+            if (rows.stream().noneMatch(r->r.reference.equals(decision.reference) && !"一致".equals(r.status)))
+                throw bad("只可复查该版账单中的差异");
+            var latest=s.db.queryForList("""
+                select revision,reviewed from model_bill_review where tenant=? and bill_id=? and ref_key=?
+                order by revision desc limit 1""",tenant,id,decision.reference);
+            int version=latest.isEmpty()?0:(int)latest.getFirst().get("revision");
+            boolean reviewed=!latest.isEmpty() && Boolean.TRUE.equals(latest.getFirst().get("reviewed"));
+            if (version!=decision.revision || reviewed==decision.reviewed) throw conflict("处理状态变化，请刷新");
+            s.db.update("""
+                insert into model_bill_review(tenant,bill_id,ref_key,revision,actor,note,reviewed)
+                values(?,?,?,?,?,?,?)""",tenant,id,decision.reference,version+1,actor.getName(),decision.note.strip(),decision.reviewed);
+            s.record(tenant,actor.getName(),id,decision.reviewed?"复核账单差异":"重开账单差异");
+            return null;
+        });
     }
     @PostMapping Object reconcile(@PathVariable String tenant,@RequestParam String engine,@RequestParam String month,
                       Principal actor,@Valid @RequestBody Invoice invoice) {

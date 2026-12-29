@@ -211,14 +211,24 @@ class TikTokShop {
     }
     Reply call(Account a,String path,Map<String,String> params,Object body) {
         var query=new TreeMap<>(params); query.put("app_key",a.appKey); query.put("timestamp",Long.toString(Instant.now().getEpochSecond()));
-        String raw=body==null?"":encode(body);
+        String raw=body==null || body instanceof DraftImage?"":encode(body);
         var base=new StringBuilder(path); query.forEach((k,v)->base.append(k).append(v)); base.append(raw);
         query.put("sign",hmac(a.secret,a.secret+base+a.secret));
         var qs=new StringJoiner("&");
         query.forEach((k,v)->qs.add(k+"="+URLEncoder.encode(v,StandardCharsets.UTF_8).replace("+","%20")));
         var builder=HttpRequest.newBuilder(a.origin.resolve(path+"?"+qs)).timeout(Duration.ofSeconds(15))
-                .header("x-tts-access-token",a.token).header("Content-Type","application/json");
-        var request=body==null?builder.GET().build():builder.POST(HttpRequest.BodyPublishers.ofString(raw)).build();
+                .header("x-tts-access-token",a.token);
+        if (body instanceof DraftImage image) {
+            String boundary="ecom"+UUID.randomUUID();
+            var part=image.multipart(boundary);
+            builder.header("Content-Type","multipart/form-data; boundary="+boundary).POST(HttpRequest.BodyPublishers.concat(
+                    HttpRequest.BodyPublishers.ofString(part.prefix()),HttpRequest.BodyPublishers.ofByteArray(part.file()),
+                    HttpRequest.BodyPublishers.ofString(part.suffix())));
+        } else {
+            builder.header("Content-Type","application/json");
+            if (body!=null) builder.POST(HttpRequest.BodyPublishers.ofString(raw));
+        }
+        var request=builder.build();
         try {
             var response=http.send(request,HttpResponse.BodyHandlers.ofInputStream());
             try (var stream=response.body()) {

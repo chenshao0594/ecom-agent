@@ -1,7 +1,11 @@
 import importlib.util
 from pathlib import Path
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+from types import SimpleNamespace
+from uuid import uuid4
+import asyncio
+import json
 
 spec = importlib.util.spec_from_file_location("selection_agent", Path(__file__).parents[1] / "ecom-agent/main.py")
 agent = importlib.util.module_from_spec(spec)
@@ -16,3 +20,34 @@ class SelectionBenchmark(TestCase):
     def test_bad_ranking_is_detected(self):
         with patch.object(agent, "rules", return_value=[]):
             self.assertEqual(0, agent.benchmark()["passed"])
+
+    def test_untrusted_answers(self):
+        for bad in (None, [], "x", [[True]]*8, [[1.0]]*8):
+            self.assertEqual(0, agent.score_cases(bad)["passed"])
+        answers = [case["expected"] for case in agent.benchmark()["rows"]]
+        answers[0] = []
+        self.assertEqual(7, agent.score_cases(answers)["passed"])
+
+    def test_live_adapter_does_not_send_labels_and_keeps_usage_on_invalid_output(self):
+        req = agent.Trial(run=uuid4(),engine="LIVE",model="fixture")
+        client = AsyncMock()
+        response = SimpleNamespace(usage=SimpleNamespace(prompt_tokens=150,completion_tokens=47),
+                                   id="receipt-1",choices=[SimpleNamespace(message=SimpleNamespace(content="incomplete"))])
+        client.chat.completions.create.return_value = response
+        with patch.dict("os.environ", {"OPENAI_API_KEY":"test-only","OPENAI_MODEL":"fixture"}), \
+                patch.object(agent,"AsyncOpenAI") as factory:
+            factory.return_value.__aenter__.return_value=client
+            result = asyncio.run(agent.trial(req))
+            self.assertEqual((150,47,"receipt-1",0),
+                (result["input"],result["output"],result["reference"],result["report"]["passed"]))
+            factory.assert_called_once_with(timeout=42,max_retries=0)
+            client.chat.completions.create.assert_awaited_once()
+            prompt = json.dumps(client.chat.completions.create.await_args.kwargs["messages"],ensure_ascii=False)
+            self.assertNotIn("expected",prompt)
+            self.assertNotIn("利润率优先于利润额",prompt)
+
+    def test_deployment_mismatch_performs_no_request(self):
+        req = agent.Trial(run=uuid4(),engine="LIVE",model="old-version")
+        with patch.dict("os.environ", {"OPENAI_MODEL":"new-version"}),patch.object(agent,"AsyncOpenAI") as factory:
+            self.assertEqual({"unavailable":True},asyncio.run(agent.trial(req)))
+            factory.assert_not_called()
