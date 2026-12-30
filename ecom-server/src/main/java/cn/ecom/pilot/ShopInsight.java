@@ -24,9 +24,13 @@ class ShopInsight {
         this.s=s;this.shops=shops;this.analytics=analytics;
     }
 
-    private record Scope(String tenant,String shop,String connection,Kind kind,String item,String report,String actor) {}
+    private record Scope(String tenant,String shop,String connection,Kind kind,String item,String report,String actor,
+                         ProductDiagnosis.Metric metric) {
+        String series() {return kind.name()+(metric==null?"":"_"+metric.name());}
+    }
     private record Start(Bound bound,int revision) {}
     private Bound authorize(Scope q,boolean write) {
+        if (q.metric!=null && q.kind==Kind.VIDEOS) throw bad("视频不支持商品诊断");
         if ((q.kind!=Kind.PRODUCTS && q.kind!=Kind.SCORES && q.kind!=Kind.VIDEOS) || !q.item.matches("[0-9]{1,40}"))
             throw bad("请选择报表中的平台商品或视频编号");
         if (q.kind!=Kind.VIDEOS) {
@@ -56,23 +60,27 @@ class ShopInsight {
     @PreAuthorize("@ss.hasPermission('ecom:sync:query')")
     Object history(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                    @PathVariable Kind kind,@PathVariable String item,@RequestParam String report,
-                   @RequestParam(required=false) Integer revision,Principal actor) {
-        var q=new Scope(tenant,shop,connection,kind,item,report,actor.getName());
+                   @RequestParam(required=false) Integer revision,@RequestParam(required=false) ProductDiagnosis.Metric metric,Principal actor) {
+        var q=new Scope(tenant,shop,connection,kind,item,report,actor.getName(),metric);
         return s.feature(tenant,q.actor,shop,false,"diagnosis",()->{
             var bound=authorize(q,false);
             checkItem(q);
             var history=s.db.queryForList("""
                 select revision,checked_at,actor from shop_insight
                 where tenant=? and connection_id=? and kind=? and entity_id=? order by revision desc limit 50
-                """,tenant,connection,kind.name(),item);
+                """,tenant,connection,q.series(),item);
             if (revision==null && history.isEmpty()) return Map.of("history",history,"mode",bound.mode());
             var row=s.one("""
-                select revision,checked_at,actor,request_id,report_id,payload from shop_insight
+                select revision,checked_at,actor,request_id,report_id,payload,page_requests from shop_insight
                 where tenant=? and connection_id=? and kind=? and entity_id=? and revision=?
-                """,tenant,connection,kind.name(),item,revision==null?history.getFirst().get("revision"):revision);
+                """,tenant,connection,q.series(),item,revision==null?history.getFirst().get("revision"):revision);
             var data=s.decode(row.remove("payload"),JSON);
             if (history.stream().noneMatch(h->h.get("revision").equals(row.get("revision"))))
                 history.add(Map.of("revision",row.get("revision"),"checked_at",row.get("checked_at"),"actor",row.get("actor")));
+            var requests=row.remove("page_requests");
+            if (requests!=null) row.put("requests",s.decode(requests,JSON));
+            if (metric!=null) return Map.of("history",history,"mode",bound.mode(),"detail",row,"data",data,
+                    "evidence",ProductDiagnosis.evidence(s,connection,item,data));
             return Map.of("history",history,"mode",bound.mode(),"detail",row,"data",data);
         });
     }
@@ -80,14 +88,14 @@ class ShopInsight {
     private int latest(Scope q) {
         return s.db.queryForObject("""
             select coalesce(max(revision),0) from shop_insight where tenant=? and connection_id=? and kind=? and entity_id=?
-            """,Integer.class,q.tenant,q.connection,q.kind.name(),q.item);
+            """,Integer.class,q.tenant,q.connection,q.series(),q.item);
     }
 
     @PostMapping
     @PreAuthorize("@ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:run')")
     Object read(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
-                @PathVariable Kind kind,@PathVariable String item,@RequestParam String report,Principal actor) {
-        var q=new Scope(tenant,shop,connection,kind,item,report,actor.getName());
+                @PathVariable Kind kind,@PathVariable String item,@RequestParam String report,@RequestParam(required=false) ProductDiagnosis.Metric metric,Principal actor) {
+        var q=new Scope(tenant,shop,connection,kind,item,report,actor.getName(),metric);
         var read=new AnalyticsRead();
         var start=s.feature(tenant,q.actor,shop,false,"diagnosis",()->{
             var bound=authorize(q,true);
@@ -95,41 +103,57 @@ class ShopInsight {
             return new Start(bound,latest(q));
         });
         var bound=start.bound;
-        TikTokShop.Reply response;
+        var traces=new ArrayList<String>();
+        String payload;
         try {
             var account=shops.account(tenant,shop,bound.market(),bound.mode());
             if (!bound.remote().equals(account.remoteId())) throw conflict("平台店铺与连接不一致");
             String cipher=shops.authorize(account,bound.market());
-            s.feature(tenant,q.actor,shop,false,"diagnosis",()->{
+            Runnable guard=()->s.feature(tenant,q.actor,shop,false,"diagnosis",()->{
                 if (!bound.equals(authorize(q,true))) throw conflict("店铺授权已变更，取消读取");
                 return null;
             });
             String path=kind==Kind.VIDEOS?"/product/202611/search_videos/"+item+"/keywords":"/analytics/202611/product_scores/"+item;
-            response=shops.call(account,path,Map.of("shop_cipher",cipher),null);
+            if (metric==null) {
+                guard.run();
+                var response=shops.call(account,path,Map.of("shop_cipher",cipher),null);
+                traces.add(response.request());
+                payload=kind==Kind.VIDEOS?s.encode(keywords(response.data(),item)):s.encode(scores(response.data(),item));
+            } else {
+                int size="DEMO".equals(bound.mode())?1:50;
+                payload=s.encode(ProductDiagnosis.collect(metric,item,size,token->{
+                    guard.run();
+                    var args=new TreeMap<>(Map.of("shop_cipher",cipher,"page_size",String.valueOf(size)));
+                    if (token!=null) args.put("page_token",token);
+                    var response=shops.call(account,path+"/metrics/"+metric+"/diagnosis",args,null);
+                    traces.add(response.request());
+                    return response.data();
+                }));
+            }
         } catch (TikTokShop.Failure e) {
             if (kind==Kind.VIDEOS) throw conflict("读取看后搜关键词失败，请核对美国站视频归属、最近 90 天可用范围、商品优化授权和平台限流");
             throw conflict("读取商品评分失败，请核对市场、商品归属、店铺分析授权和平台限流");
         }
-        String payload=kind==Kind.VIDEOS?s.encode(keywords(response.data(),item)):s.encode(scores(response.data(),item));
+        String request=traces.getFirst();
         return s.feature(tenant,q.actor,shop,true,"diagnosis",()->{
             if (!bound.equals(authorize(q,true))) throw conflict("店铺授权已变更，取消保存");
             checkItem(q);
             var last=s.db.queryForList("""
                 select revision,payload from shop_insight
                 where tenant=? and connection_id=? and kind=? and entity_id=? order by revision desc limit 1
-                """,tenant,connection,kind.name(),item);
+                """,tenant,connection,q.series(),item);
             int revision=last.isEmpty()?0:(int)last.getFirst().get("revision");
             boolean reused=revision>0 && payload.equals(last.getFirst().get("payload"));
             if (!reused) {
                 if (revision!=start.revision) throw conflict("所选编号已有新版，请刷新后重试");
                 revision++;
                 s.db.update("""
-                    insert into shop_insight(tenant,connection_id,kind,entity_id,revision,report_id,actor,request_id,payload)
-                    values(?,?,?,?,?,?,?,?,?)""",tenant,connection,kind.name(),item,revision,report,q.actor,response.request(),payload);
+                    insert into shop_insight(tenant,connection_id,kind,entity_id,revision,report_id,actor,request_id,payload,page_requests)
+                    values(?,?,?,?,?,?,?,?,?,?)""",tenant,connection,q.series(),item,revision,report,q.actor,request,payload,s.encode(traces));
             }
-            s.record(tenant,q.actor,report,(reused?"复用":"保存")+" "+kind+" "+item+" v"+revision+" 请求 "+response.request());
-            read.save(s,q.actor,report,reused,item,revision);
-            return Map.of("revision",revision,"reused",reused,"request",response.request());
+            s.record(tenant,q.actor,report,(reused?"复用":"保存")+" "+q.series()+" "+item+" v"+revision+" 请求 "+request);
+            read.save(s,q.actor,report,reused,item,revision,metric==null?null:metric.name());
+            return Map.of("revision",revision,"reused",reused,"request",request,"requests",traces);
         });
     }
 

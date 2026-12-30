@@ -15,6 +15,8 @@ def main():
     policy = ops.call("POST", path, json={"expectedRevision": 0, "engine": "REPLAY",
                       "inputRate": 1, "outputRate": 2, "monthLimit": 1, "callLimit": 0.1})
     month = ops.call("GET", path)["month"]
+    rule={"tenant":tenant,"category":"METER_TEST","enabled":True,"handler":"platform","revision":0,"minutes":1}
+    ops.call("POST", alerts + "/duty", json=rule)
     trial = ops.call("POST", path + "/trials", json={"engine": "REPLAY", "revision": policy["revision"],
                      "requestId": str(uuid4()), "simulateMissing": True})
 
@@ -36,10 +38,12 @@ def main():
         ops.call("POST", alerts + "/scan")
         first = delivered(1)
         target = alerts + "/" + first["id"]
-        ops.call("POST", target + "/assign", json={"assignee": "platform", "minutes": 1, "version": 0})
+        assert first["assignee"]=="platform" and first["duty_state"]=="AUTO" and first["duty_revision"]==1
+        ops.call("POST", alerts + "/duty", json={**rule,"enabled":False,"revision":1})
         print("已分派，等待实际超时及定时扫描")
         second = delivered(2)
         assert second["escalated_version"] == 1 and second["assignee"] == "platform"
+        assert second["duty_state"]=="NOTIFIED" and second["duty_revision"]==1
         assert second["respond_by"] and second["id"] != first["id"]
         ops.call("POST", alerts + "/scan")
         assert delivered(2)["id"] == second["id"]

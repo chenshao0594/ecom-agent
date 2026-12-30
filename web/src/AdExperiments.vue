@@ -299,6 +299,7 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
             i.control?.randomized
           "
           :key="id"
+          :experiment="id"
           :url="endpoint + '/' + id + '/contribution'"
           :base="base"
           :writable="writable"

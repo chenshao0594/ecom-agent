@@ -321,6 +321,9 @@ onMounted(() => refresh(p.focus))
               ((p.kind === 'PRODUCTS' && can('ecom:sync:reviews')) ||
                 (video && p.market === 'US' && can('ecom:sync:keywords')))
             "
+            :initial-metric="
+              p.focus?.report === report.id && p.focus.item === r.id ? p.focus.metric : undefined
+            "
             :initial-revision="
               p.focus?.report === report.id && p.focus.item === r.id ? p.focus.revision : undefined
             "

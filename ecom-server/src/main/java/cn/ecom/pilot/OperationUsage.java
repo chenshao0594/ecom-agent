@@ -63,9 +63,9 @@ class OperationUsage {
             return page("""
                 select r.id as run_id,a.kind as step,r.started_at,r.elapsed_ms,r.actor as owner_login,
                     case when r.reused then 'REUSED' else 'SUCCEEDED' end as outcome,
-                    coalesce(r.insight_revision,a.revision) as revision,r.entity_id,
+                    coalesce(r.insight_revision,a.revision) as revision,r.entity_id,r.metric,
                     concat(c.id,'~',a.kind,'~',a.id,case when r.entity_id is null then ''
-                           else concat('~',r.entity_id,'~',r.insight_revision) end) as target,
+                           else concat('~',r.entity_id,'~',r.insight_revision,case when r.metric is null then '' else concat('~',r.metric) end) end) as target,
                     concat(c.source_mode,' · ',a.begins,case when a.begins=a.ends then '' else concat(' 至 ',a.ends) end) as goal
                 from shop_analytics_read r join shop_analytics a on a.tenant=r.tenant and a.id=r.report_id
                 join platform_connection c on c.tenant=a.tenant and c.id=a.connection_id

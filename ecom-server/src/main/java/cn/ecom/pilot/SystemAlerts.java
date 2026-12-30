@@ -21,7 +21,8 @@ class SystemAlerts {
     private final Store s;
     private final OpsEndpoints ops;
 
-    SystemAlerts(Store s,OpsEndpoints ops) {this.s=s;this.ops=ops;}
+    private final AlertDuty duty;
+    SystemAlerts(Store s,OpsEndpoints ops,AlertDuty duty) {this.s=s;this.ops=ops;this.duty=duty;}
 
     // The model trial reserves funds as UNKNOWN before dispatch. Never report a call still holding a slot.
     private static final String CONDITIONS="""
@@ -69,16 +70,13 @@ class SystemAlerts {
     @PreAuthorize(MANAGE)
     void refresh(Principal actor) {scan(actor.getName());}
 
-    private void lockScan() {
-        s.one("select id from alert_scan where id=1 for update");
-    }
     int scan(String actor) {
         return s.scoped("",()->{
-            lockScan();
+            duty.lockScan();
             Map<Key,Map<String,Object>> latest=new HashMap<>();
             Map<Key,Members> groups=new HashMap<>();
             for (var row:s.db.queryForList("""
-                    select id,tenant,category,revision,amount,members_digest,assignee,assigned_by,respond_by,assignment_version,
+                    select id,tenant,category,revision,amount,members_digest,assignee,assigned_by,respond_by,assignment_version,duty_revision,duty_state,
                     case when ack_at is null and respond_by<=current_timestamp(6)
                          and assignment_version>coalesce(escalated_version,0) then 1 else 0 end overdue
                     from system_alert where is_current=true""")) {
@@ -111,14 +109,18 @@ class SystemAlerts {
                         delivery=case when delivery in ('PENDING','SENDING') then 'SUPERSEDED' else delivery end
                         where id=?""",before.get("id"));
                 }
+                var route=duty.route(key.tenant,key.category,escalate,before,entry.getValue().count);
+                boolean retain=escalate && route.assignee()==null;
                 s.db.update("""
                     insert into system_alert(id,tenant,category,revision,amount,members_digest,is_current,destination,delivery,due_at,
-                        assignee,assigned_by,respond_by,assignment_version,escalated_version)
-                    values(?,?,?,?,?,?,true,?,?,case when ?='PENDING' then current_timestamp(6) else null end,?,?,?,?,?)""",
+                        assignee,assigned_by,respond_by,assignment_version,escalated_version,duty_revision,duty_state)
+                    values(?,?,?,?,?,?,true,?,?,case when ?='PENDING' then current_timestamp(6) else null end,?,?,
+                        case when ?>0 then timestampadd(minute,?,current_timestamp(6)) else ? end,?,?,?,?)""",
                         id(),key.tenant,key.category,revision,entry.getValue().count,digest,identity,state,state,
-                        escalate?before.get("assignee"):null,escalate?before.get("assigned_by"):null,
-                        escalate?before.get("respond_by"):null,escalate?before.get("assignment_version"):0,
-                        escalate?before.get("assignment_version"):null);
+                        retain?before.get("assignee"):route.assignee(),retain?before.get("assigned_by"):route.assignedBy(),
+                        route.minutes(),route.minutes(),escalate?before.get("respond_by"):null,
+                        escalate?before.get("assignment_version"):route.assignee()==null?0:1,
+                        escalate?before.get("assignment_version"):null,route.revision(),route.state());
                 changed++;
             }
             s.db.update("update alert_scan set scanned_at=current_timestamp(6) where id=1");
@@ -137,7 +139,7 @@ class SystemAlerts {
             String filter=history?"":"and a.is_current=true and (a.amount>0 or a.delivery in ('FAILED','PENDING','SENDING'))";
             var rows=s.db.queryForList("""
                 select a.id,a.tenant,w.name,coalesce(t.login_name,w.id) as login_name,a.category,a.revision,a.amount,a.is_current,a.created_at,
-                a.assignee,a.assigned_by,a.respond_by,a.assignment_version,a.escalated_version,
+                a.duty_revision,a.duty_state,a.assignee,a.assigned_by,a.respond_by,a.assignment_version,a.escalated_version,
                 a.actor,a.note,a.ack_at,a.delivery,a.attempts,a.due_at,a.status_code,a.sent_at
                 from system_alert a join workspace w on a.tenant=w.id
                 left join system_tenant t on w.id=t.workspace_id
@@ -156,15 +158,11 @@ class SystemAlerts {
     @PostMapping("/{event}/assign")
     @PreAuthorize(MANAGE)
     void assign(@PathVariable String event,@RequestBody Assignment input,Principal actor) {
-        String login=input.assignee==null?"":input.assignee.strip();
-        if (login.isEmpty() || login.length()>64 || input.minutes<1 || input.minutes>1440 || input.version<0)
+        if (input.minutes<1 || input.minutes>1440 || input.version<0)
             throw bad("请填写值班平台账号和 1 至 1440 分钟的响应时限");
         s.scoped("",()->{
-            lockScan();
-            var target=s.rbac.access(null,login);
-            if (target==null || !login.equals(target.identity().username())
-                    || !target.has("system:usage:query") || !target.has("system:usage:configure"))
-                throw bad("请使用有运行告警处理权限的在用平台账号");
+            duty.lockScan();
+            String login=duty.requireHandler(input.assignee).username();
             if (s.db.update("""
                 update system_alert set assignee=?,assigned_by=?,assignment_version=assignment_version+1,
                     respond_by=timestampadd(minute,?,current_timestamp(6))
@@ -184,7 +182,7 @@ class SystemAlerts {
     void acknowledge(@PathVariable String event,@RequestBody Ack input,Principal actor) {
         if (input.note==null || input.note.isBlank() || input.note.length()>240) throw bad("请填写 1 至 240 字的跟进说明");
         s.scoped("",()->{
-            lockScan();
+            duty.lockScan();
             if (s.db.update("""
                 update system_alert set ack_at=current_timestamp(6),actor=?,note=?
                 where id=? and is_current=true and amount>0 and ack_at is null and assignment_version=?

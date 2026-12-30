@@ -46,13 +46,62 @@ class ShopInsightTest {
         when(client.authorize(seller,"US")).thenReturn("cipher");
     }
 
+    private JsonNode issues(String order,String rating,String next,int total) {
+        var result=s.json.createObjectNode().put("metric_code","ONRR").put("product_id","7001")
+                .put("next_page_token",next).put("total_count",total);
+        var table=result.putObject("table");
+        var headers=table.putArray("headers");
+        for (String key:List.of("order_id","sku_id","review_rating","other")) headers.addObject().put("header_key",key);
+        var row=table.putArray("rows").addArray();
+        row.addObject().put("header_key","other").put("value","buyer-hidden");
+        row.addObject().put("header_key","review_rating").put("value",rating);
+        row.addObject().put("header_key","sku_id").put("value","8101");
+        row.addObject().put("header_key","order_id").put("value",order);
+        return result;
+    }
+    @Test void diagnosisPagesHaveIndependentHistoryAndOnlyMatchTheSameOrderLine() {
+        var metric=ProductDiagnosis.Metric.ONRR;
+        String url=path+"/metrics/ONRR/diagnosis";
+        when(client.call(eq(seller),eq(url),anyMap(),isNull())).thenReturn(
+                new TikTokShop.Reply(issues("A","1","cursor-2",2),"first"),
+                new TikTokShop.Reply(issues("B","2","",2),"last"));
+        insights.read(tenant,"us",conn,kind,"7001","report",metric,()->tenant);
+        verify(client).call(eq(seller),eq(url),argThat(q->"cursor-2".equals(q.get("page_token"))),isNull());
+        s.db.update("""
+            insert into platform_sync(tenant,id,connection_id,request_key,actor,state,phase,since_sec,until_sec,finished_at)
+            values(?,'ok',?,'entry',?,'SUCCEEDED','STOCK',1,2,current_timestamp(6))""",tenant,conn,tenant);
+        s.db.update("""
+            insert into platform_order(tenant,run_id,order_id,updated_sec,business_date,state,items,request_id)
+            values(?,'ok','A',1,?,'COMPLETED','[{"sku_id":"8101","product_id":"7001"}]','a'),
+                  (?,'ok','B',1,?,'COMPLETED','[{"sku_id":"8101","product_id":"7002"},{"sku_id":"8102","product_id":"7001"}]','b')
+            """,tenant,day,tenant,day);
+        JsonNode data=s.json.valueToTree(insights.history(tenant,"us",conn,kind,"7001","report",1,metric,()->tenant));
+        assertThat(data.at("/data/issues/0/value").asText()).isEqualTo("1");
+        assertThat(data.at("/detail/requests/1").asText()).isEqualTo("last");
+        assertThat(data.toString()).doesNotContain("buyer-hidden");
+        assertThat(data.at("/evidence/A~18101/state").asText()).isEqualTo("COMPLETED");
+        assertThat(data.get("evidence").size()).isOne();
+        assertThatThrownBy(()->insights.history(tenant,"us",conn,kind,"7001","report",1,null,()->tenant))
+                .hasMessageContaining("404");
+        var log=s.json.valueToTree(new OperationUsage(s).analytics(tenant,()->tenant,"us",0));
+        assertThat(log.at("/rows/0/target").asText()).endsWith("~7001~1~ONRR");
+    }
+    @Test void diagnosisRejectsRepeatsOutOfRangeAndIncompleteData() {
+        var metric=ProductDiagnosis.Metric.ONRR;
+        assertThatThrownBy(()->ProductDiagnosis.collect(metric,"7001",1,t->issues("A","1","next",2))).hasMessageContaining("重复");
+        assertThatThrownBy(()->ProductDiagnosis.collect(metric,"7001",1,t->issues("A","6","",1))).hasMessageContaining("星级");
+        assertThatThrownBy(()->ProductDiagnosis.collect(metric,"7001",1,t->issues("A","1","",2))).hasMessageContaining("不完整");
+        assertThatThrownBy(()->ProductDiagnosis.collect(metric,"7002",1,t->issues("A","1","",1))).hasMessageContaining("不一致");
+        assertThat(ProductDiagnosis.collect(metric,"7001",1,t->s.json.createObjectNode().put("status","NO_DATA")).noData()).isTrue();
+    }
+
     private void clips() {
         s.db.update("""
              insert into shop_analytics(tenant,connection_id,kind,id,begins,ends,actor,revision,payload,requests)
              values(?,?,'VIDEOS','clips',?,?,?,1,'{"rows":[{"id":"6001"}]}','[]')""",tenant,conn,day,day,tenant);
     }
     private JsonNode readWords() {
-        return s.json.valueToTree(insights.read(tenant,"us",conn,Kind.VIDEOS,"6001","clips",()->tenant));
+        return s.json.valueToTree(insights.read(tenant,"us",conn,Kind.VIDEOS,"6001","clips",null,()->tenant));
     }
     private TikTokShop.Reply words(String trace,String... values) {
         var data=s.json.createObjectNode().put("video_id","6001");
@@ -69,18 +118,18 @@ class ShopInsightTest {
         assertThat(readWords().path("reused").asBoolean()).isTrue();
         assertThat(readWords().path("revision").asInt()).isEqualTo(2);
         verify(client,times(3)).call(seller,url,Map.of("shop_cipher","cipher"),null);
-        JsonNode before=s.json.valueToTree(insights.history(tenant,"us",conn,Kind.VIDEOS,"6001","clips",1,()->tenant));
+        JsonNode before=s.json.valueToTree(insights.history(tenant,"us",conn,Kind.VIDEOS,"6001","clips",1,null,()->tenant));
         assertThat(before.at("/data/0").asText()).isEqualTo("packing cubes");
         assertThat(before.at("/data/1").asText()).isEqualTo("收纳袋");
         assertThat(before.at("/detail/request_id").asText()).isEqualTo("A");
-        JsonNode latest=s.json.valueToTree(insights.history(tenant,"us",conn,Kind.VIDEOS,"6001","clips",null,()->tenant));
+        JsonNode latest=s.json.valueToTree(insights.history(tenant,"us",conn,Kind.VIDEOS,"6001","clips",null,null,()->tenant));
         assertThat(latest.path("data").isArray()).isTrue();
         assertThat(latest.path("data").size()).isZero();
         assertThat(latest.at("/detail/request_id").asText()).isEqualTo("C");
     }
     @Test void onlyUsVideosFromTheSelectedReportAreEligible() {
         clips();
-        assertThatThrownBy(()->insights.read(tenant,"us",conn,Kind.VIDEOS,"6002","clips",()->tenant))
+        assertThatThrownBy(()->insights.read(tenant,"us",conn,Kind.VIDEOS,"6002","clips",null,()->tenant))
                 .hasMessageContaining("编号");
         s.db.update("update shop set market='GB' where tenant=? and id='us'",tenant);
         assertThatThrownBy(this::readWords).hasMessageContaining("美国站");
@@ -90,7 +139,7 @@ class ShopInsightTest {
         clips();
         s.db.update("update system_menu set status=1 where permission='ecom:sync:keywords'");
         assertThatThrownBy(this::readWords).hasMessageContaining("权限");
-        assertThatThrownBy(()->insights.history(tenant,"us",conn,Kind.VIDEOS,"6001","clips",null,()->tenant))
+        assertThatThrownBy(()->insights.history(tenant,"us",conn,Kind.VIDEOS,"6001","clips",null,null,()->tenant))
                 .hasMessageContaining("权限");
         verifyNoInteractions(client);
     }
@@ -105,10 +154,10 @@ class ShopInsightTest {
     }
 
     private JsonNode read() {
-        return s.json.valueToTree(insights.read(tenant,"us",conn,kind,"7001","report",()->tenant));
+        return s.json.valueToTree(insights.read(tenant,"us",conn,kind,"7001","report",null,()->tenant));
     }
     private JsonNode history(Integer revision) {
-        return s.json.valueToTree(insights.history(tenant,"us",conn,kind,"7001","report",revision,()->tenant));
+        return s.json.valueToTree(insights.history(tenant,"us",conn,kind,"7001","report",revision,null,()->tenant));
     }
 
     private TikTokShop.Reply score(String value,String trace) {
@@ -130,12 +179,12 @@ class ShopInsightTest {
     }
     @Test void rejectInventedEntitiesAndIllFormedResponses() {
         for (String unknown:List.of("7002","../7001","7001?x")) {
-            assertThatThrownBy(()->insights.read(tenant,"us",conn,kind,unknown,"report",()->tenant))
+            assertThatThrownBy(()->insights.read(tenant,"us",conn,kind,unknown,"report",null,()->tenant))
                     .hasMessageContaining("编号");
         }
-        assertThatThrownBy(()->insights.read(tenant,"us",conn,kind,"0","report",()->tenant))
+        assertThatThrownBy(()->insights.read(tenant,"us",conn,kind,"0","report",null,()->tenant))
                 .hasMessageContaining("正整数");
-        assertThatThrownBy(()->insights.read(tenant,"us",conn,kind,"9223372036854775808","report",()->tenant))
+        assertThatThrownBy(()->insights.read(tenant,"us",conn,kind,"9223372036854775808","report",null,()->tenant))
                 .hasMessageContaining("超出平台范围");
         verifyNoInteractions(client);
         for (String invalid:List.of("", "1e5", "NaN", "100.01", "-5", "1.2%")) {

@@ -63,7 +63,7 @@ class SellerLoginApi {
             var response=health.send(request,HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode()!=200 || response.body().length>4096) return OFFLINE;
             var result=s.json.readTree(response.body());
-            if (result==null || !result.path("workspace").asText("").equalsIgnoreCase(routes.dedicated(tenant)?routes.assigned():""))
+            if (result==null || !result.path("workspace").asText("").equalsIgnoreCase(routes.dedicated(tenant)?tenant:""))
                 return OFFLINE;
             return decodeReadiness(result);
         } catch (InterruptedException interrupted) {
@@ -99,7 +99,7 @@ class SellerLoginApi {
     }
     @PostMapping(INTERNAL+"/claim")
     Object claim(@RequestBody(required=false) List<String> full,Principal worker) {
-        return login.claim(full==null?List.of():full,routes.assigned(),routes.privateWorker(worker));
+        return login.claim(full==null?List.of():full,routes.queue(worker));
     }
     @PostMapping(JOB+"/{event:opened|scope|recover|ready|blocked|denied|invalid|unsupported|unavailable|configuration|throttled|restricted}")
     Object event(Principal worker,@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@PathVariable String event) {

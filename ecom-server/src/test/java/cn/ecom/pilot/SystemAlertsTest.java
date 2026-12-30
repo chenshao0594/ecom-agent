@@ -17,11 +17,14 @@ import static org.assertj.core.api.Assertions.*;
 @ActiveProfiles("test")
 class SystemAlertsTest {
     @Autowired Store s;
+    @Autowired AdminAuthService auth;
+    AlertDuty duty;
     @Autowired TenantService tenants;
     @TempDir Path directory;
     final String tenant=Store.id();
     private SystemAlerts alerts;
     @BeforeEach void init() {
+        duty=new AlertDuty(s,auth);
         s.db.update("insert into workspace(id,name) values (?,?)",tenant,tenant);
         s.db.update("""
             insert into research_policy(tenant,revision,engine,model_name,input_rate,output_rate,month_limit,call_limit,actor)
@@ -29,7 +32,7 @@ class SystemAlertsTest {
         s.db.update("""
             insert into model_trial(tenant,run_id,revision,engine,month_key,actor,cost,meter_state)
             values(?,'trial',1,'REPLAY','2026-01','tester',0.1,'UNKNOWN')""",tenant);
-        alerts=new SystemAlerts(s,new OpsEndpoints(s,directory.toString(),"",""));
+        alerts=new SystemAlerts(s,new OpsEndpoints(s,directory.toString(),"",""),duty);
     }
     @SuppressWarnings("unchecked")
     List<Map<String,Object>> events(boolean history) {
@@ -80,9 +83,61 @@ class SystemAlertsTest {
         recover();
         alerts.tick();
         s.db.update("update model_trial set meter_state='UNKNOWN' where tenant=?",tenant);
-        alerts=new SystemAlerts(s,demo);
+        alerts=new SystemAlerts(s,demo,duty);
         alerts.tick();
         return new AlertDelivery(s,demo);
+    }
+
+    private String handler(String prefix) {
+        String name=prefix+tenant.substring(0,8);
+        tenants.createUser(TenantService.PLATFORM,name,"disabled-in-test",false,"PLATFORM");
+        return name;
+    }
+
+    @Test void newIncidentsUseLatestPolicyButEscalationKeepsOriginalResponders() {
+        String a=handler("a"),b=handler("b");
+        var category=AlertDuty.Category.METER_TEST;
+        var change=new AlertDuty.Change(tenant,category,0,true,a,b,5);
+        duty.publish(change,()->"boss");
+        assertThatThrownBy(()->duty.publish(change,()->"other")).hasMessageContaining("变更");
+        alerts.tick();
+        var first=events(false).getFirst();
+        assertThat(first).containsEntry("assignee",a).containsEntry("duty_state","AUTO").containsEntry("duty_revision",1);
+        duty.publish(new AlertDuty.Change(tenant,category,1,false,null,null,0),()->"other");
+        s.db.update("update system_alert set respond_by=current_timestamp(6) where id=?",first.get("id"));
+        alerts.tick();
+        alerts.tick();
+        var transferred=events(false).getFirst();
+        assertThat(transferred).containsEntry("assignee",b).containsEntry("duty_state","TRANSFERRED")
+                .containsEntry("duty_revision",1).containsEntry("escalated_version",1).containsEntry("revision",2);
+        alerts.acknowledge((String)transferred.get("id"),new SystemAlerts.Ack("接手",1),()->b);
+        recover();
+        alerts.tick();
+        s.db.update("update model_trial set meter_state='UNKNOWN' where tenant=?",tenant);
+        alerts.tick();
+        assertThat(events(false).getFirst()).containsEntry("assignee",null).containsEntry("duty_revision",null);
+        recover();
+        alerts.tick();
+    }
+
+    @Test void disabledHandlersNeverReceiveNewIncidentsOrHandoffs() {
+        String a=handler("first"),b=handler("second");
+        var category=AlertDuty.Category.METER_TEST;
+        assertThatThrownBy(()->duty.publish(new AlertDuty.Change(tenant,category,0,true,a,a,5),()->"boss"))
+                .hasMessageContaining("同一个人");
+        duty.publish(new AlertDuty.Change(tenant,category,0,true,a,b,5),()->"boss");
+        alerts.tick();
+        s.db.update("update system_users set status=1 where tenant_id=1 and username in (?,?)",a,b);
+        s.db.update("update system_alert set respond_by=current_timestamp(6) where tenant=?",tenant);
+        alerts.tick();
+        assertThat(events(false).getFirst()).containsEntry("duty_state","BACKUP_UNAVAILABLE").containsEntry("assignee",a);
+        recover();
+        alerts.tick();
+        s.db.update("update model_trial set meter_state='UNKNOWN' where tenant=?",tenant);
+        alerts.tick();
+        assertThat(events(false).getFirst()).containsEntry("duty_state","UNAVAILABLE").containsEntry("assignee",null);
+        recover();
+        alerts.tick();
     }
 
     @Test void assignedIncidentEscalatesOnceAndFencesOldAcknowledgementAndDelivery() {
@@ -163,7 +218,7 @@ class SystemAlertsTest {
         s.db.update("update system_alert set destination=? where id=?","a".repeat(64),lease.event().id());
         assertThatThrownBy(()->sender.retry(lease.event().id(),()->"tester")).isInstanceOf(ResponseStatusException.class);
         recover();
-        new SystemAlerts(s,new OpsEndpoints(s,directory.toString(),"","")).tick();
+        new SystemAlerts(s,new OpsEndpoints(s,directory.toString(),"",""),duty).tick();
     }
 
     @Test void replacingOneMissingReceiptClearsOldAcknowledgementAndPermitsFirstDelivery() {

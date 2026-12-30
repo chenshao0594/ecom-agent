@@ -112,6 +112,19 @@ def main(show):
         expect(page.get_by_text("台账对照估计 US$20.00")).to_be_visible()
         page.get_by_role("button", name="查看最新复算记录").click()
         expect(page.get_by_text("台账对照估计 -US$80.00")).to_be_visible()
+        page.get_by_text("从匿名分组表核对", exact=True).click()
+        rows = [f"{experiment},anon_{i},{'EXPOSED' if i<100 else 'HOLDOUT'},{ {0:'P1',1:'P2',100:'C1'}.get(i,'') }"
+                for i in range(150)]
+        csv = "experiment_id,participant_key,group,order_id\n" + "\n".join(rows)
+        page.get_by_label("匿名分组 CSV").set_input_files({"name":"roster.csv","mimeType":"text/csv","buffer":csv.encode()})
+        expect(checkbox).not_to_be_checked()
+        checkbox.check()
+        page.get_by_role("button", name="核对订单并复算").click()
+        expect(page.get_by_text("已核对完整分组表", exact=False)).to_be_visible()
+        page.get_by_role("button", name="保存复算记录").click()
+        expect(page.get_by_text("已保存 v3 / 3")).to_be_visible()
+        archived=user.api("GET",endpoint)
+        assert archived["report"]["rosterDigest"] and "anon_" not in str(archived)
         page.get_by_text("订单与花费依据", exact=False).click()
         expect(page.get_by_text("已退款", exact=False)).to_be_visible()
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "商品页溢出"

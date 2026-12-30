@@ -164,12 +164,18 @@ class SellerLogin {
             throw conflict("登录配置已变更");
         return p;
     }
-    Map<String,?> claim(List<String> full,String assigned,boolean dedicated) {
+    Map<String,?> claim(List<String> full,DesktopRouting.Queue queue) {
         if (full.size()>2 || full.stream().anyMatch(Objects::isNull)) throw bad("执行器容量参数异常");
-        var pending=s.db.queryForList("""
-            select tenant,id from seller_login where active and state='QUEUED'
-            and tenant not in (?,?) and lower(tenant) %s lower(?) order by seq limit 1""".formatted(dedicated?"=":"<>"),
-                full.isEmpty()?"":full.getFirst(),full.size()<2?"":full.getLast(),assigned);
+        if (queue.dedicated() && queue.tenants().isEmpty()) return Map.of();
+        var args=new ArrayList<String>(full);
+        String filter=full.isEmpty()?"":" and tenant not in ("+String.join(",",Collections.nCopies(full.size(),"?"))+")";
+        if (!queue.tenants().isEmpty()) {
+            args.addAll(queue.tenants());
+            filter+=" and lower(tenant) "+(queue.dedicated()?"in":"not in")
+                    +" ("+String.join(",",Collections.nCopies(queue.tenants().size(),"?"))+")";
+        }
+        var pending=s.db.queryForList("select tenant,id from seller_login where active and state='QUEUED'"
+                +filter+" order by seq limit 1",args.toArray());
         if (pending.isEmpty()) return Map.of();
         var row=pending.getFirst();
         String tenant=(String)row.get("tenant"), id=(String)row.get("id");

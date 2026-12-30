@@ -73,6 +73,24 @@ assert inspect("SCORES","7001")==score
 assert score["ONRR"]["value"] == 1.2 and score["PRR"]["target"] == 95
 assert score["NBFR"].get("value") is None
 assert inspect("PRODUCTS", "7003") == {}
+def diagnosis(item,metric):
+    link=url+"PRODUCTS/"+item+"/insights?report="+reports["PRODUCTS"]["id"]+"&metric="+metric
+    reader.api("GET",link,status=403)
+    other.api("POST",link,status=404)
+    run=user.api("POST",link)
+    retry=user.api("POST",link)
+    assert retry["reused"] and retry["requests"]!=run["requests"]
+    snapshot=user.api("GET",link+"&revision="+str(retry["revision"]))
+    assert "omitted" not in str(snapshot)
+    return snapshot
+
+negative=diagnosis("7001","ONRR")
+assert [i["value"] for i in negative["data"]["issues"]]==["2","1"]
+assert len(negative["detail"]["requests"])==2 and len(negative["evidence"])==1
+assert diagnosis("7001","NBFR")["data"]["issues"][0]["value"]=="商品破损"
+assert diagnosis("7002","ONRR")["data"]=={"issues":[],"noData":False}
+assert diagnosis("7003","NBFR")["data"]["noData"]
+user.api("POST",url+"VIDEOS/6001/insights?report="+reports["VIDEOS"]["id"]+"&metric=NBFR",status=400)
 user.api("POST", url+"PRODUCTS/7001/insights?report="+reports["VIDEOS"]["id"], status=404)
 
 assert inspect("VIDEOS", "6001") == ["packing cubes", "旅行收纳"]
@@ -142,6 +160,16 @@ with sync_playwright() as pwctx:
     expect(products).to_contain_text("权重 35%")
     expect(products).to_contain_text("非买家原因退货退款率 未提供")
     expect(products).to_contain_text("数据未变，复用历史版本")
+    products.get_by_label("商品诊断类型").select_option("ONRR")
+    products.get_by_role("button",name="读取差评诊断").click()
+    expect(products).to_contain_text("星级 2")
+    expect(products).to_contain_text("已匹配")
+    products.get_by_label("只看未匹配").check()
+    expect(products).to_contain_text("显示 1 / 2 条")
+    expect(products).to_contain_text("T-NotSynced")
+    products.get_by_label("商品诊断类型").select_option("NBFR")
+    products.get_by_role("button",name="读取退货退款诊断").click()
+    expect(products).to_contain_text("退货退款原因 商品破损")
     videos=page.get_by_role("region",name="视频与达人表现")
     videos.get_by_text("按达人汇总",exact=False).first.click()
     expect(videos).to_contain_text("GMV 270 USD")
@@ -195,6 +223,9 @@ with sync_playwright() as pwctx:
     records().get_by_role("button",name="单品评分 7001").first.click()
     expect(products).to_contain_text("订单差评率 1.2%")
     expect(products.get_by_label("筛选商品编号")).to_have_value("7001")
+    records().get_by_role("button",name="差评诊断 7001").first.click()
+    expect(products).to_contain_text("星级 2")
+    expect(products.get_by_label("商品诊断类型")).to_have_value("ONRR")
     records().get_by_role("button",name="联盟达人直播表现").first.click()
     expect(affiliate.get_by_label("直播账号类型")).to_have_value("LIVE_AFFILIATE")
     expect(affiliate).to_contain_text("联盟达人 · 打包技巧直播")

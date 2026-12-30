@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 import { api, time } from './api'
 import { can } from './access'
+import AlertDuty from './AlertDuty.vue'
 type EventRow = {
   id: string
   tenant: string
@@ -19,6 +20,8 @@ type EventRow = {
   attempts: number
   assignee?: string
   assigned_by?: string
+  duty_revision?: number
+  duty_state?: string
   assignment_version: number
   escalated_version?: number
   respond_by?: string
@@ -34,6 +37,26 @@ const labels: Record<string, string> = {
   QUEUE: '模型排队超过 60 秒',
   DAILY: 'TikTok Shop 日报已暂停',
   ARCHIVE: '原件待归档超过 60 秒',
+}
+const routing: Record<string, string> = {
+  AUTO: '已自动分派',
+  TRANSFERRED: '首接超时，已转交升级处理人',
+  UNAVAILABLE: '首接时账号不可用',
+  BACKUP_UNAVAILABLE: '升级时处理人不可用',
+  NOTIFIED: '超时升级，保留原处理人',
+}
+function dutyMessage(row: EventRow) {
+  const state = row.duty_state
+  if (!state) return ''
+  const initialFailure = state === 'UNAVAILABLE'
+  // A failed first assignment leaves version 0. The first manual assignment becomes version 1.
+  if (row.assignment_version > (initialFailure ? 0 : 1)) {
+    return routing[state] + (initialFailure ? ' · 已人工分派' : ' · 已人工转派')
+  }
+  if (row.is_current && !row.ack_at && (initialFailure || state === 'BACKUP_UNAVAILABLE')) {
+    return routing[state] + (initialFailure ? '，请人工分派' : '，请人工转派')
+  }
+  return routing[state]
 }
 const states: Record<string, string> = {
   PENDING: '等待投递',
@@ -140,6 +163,7 @@ onMounted(() => load())
       </label>
       <button :disabled="busy" @click="load()">刷新告警</button>
     </div>
+    <AlertDuty v-if="can('system:usage:configure')" :labels="labels" :tenant="tenant" />
     <p role="status" v-if="message">{{ message }}</p>
     <p class="alert" v-if="error">{{ error }}</p>
     <template v-else-if="view">
@@ -167,8 +191,11 @@ onMounted(() => load())
           </template>
           <template v-if="r.sent_at">· {{ time(r.sent_at) }}</template>
         </p>
+        <p v-if="r.duty_state">值班规则 v{{ r.duty_revision }} · {{ dutyMessage(r) }}</p>
         <p v-if="r.respond_by">
-          {{ r.assigned_by }} 分派给 {{ r.assignee }} · 响应截止 {{ time(r.respond_by) }}
+          {{ r.assigned_by }} 分派给 {{ r.assignee }} ·
+          {{ r.duty_state === 'TRANSFERRED' && r.assignment_version === 1 ? '首接截止' : '响应截止' }}
+          {{ time(r.respond_by) }}
         </p>
         <p v-if="r.escalated_version" class="alert">第 {{ r.escalated_version }} 次分派超时，已升级</p>
         <form

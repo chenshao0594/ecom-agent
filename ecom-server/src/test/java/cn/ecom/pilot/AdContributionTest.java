@@ -94,6 +94,32 @@ class AdContributionTest {
         return (AdContribution.Archive)reports.history(tenant,"us",id,revision,()->tenant);
     }
 
+    private AdContribution.Assignment roster(String csv) {
+        return new AdContribution.Assignment(List.of(),List.of(),true,csv);
+    }
+    @Test void rosterIncludesNonBuyersAndOnlyItsDigestAndSalesSurvive() {
+        List<String> rows=new ArrayList<>();
+        for (int i=0;i<150;i++) rows.add(original+",anonymous_"+i+","+(i<100?"EXPOSED":"HOLDOUT")+","
+                +switch(i){case 0->"P1";case 1->"P2";case 100->"C1";default->"";});
+        String csv=AdRoster.HEADER+"\n"+String.join("\n",rows);
+        var input=roster(csv);
+        var draft=pending(original,input);
+        assertThat(s.encode(draft)).doesNotContain("anonymous_");
+        Collections.reverse(rows);
+        var reverse=roster(AdRoster.HEADER+"\r\n"+String.join("\r\n",rows));
+        assertThat(preview(reverse)).isEqualTo(draft.report());
+        assertThatThrownBy(()->preview(roster(csv.replace("anonymous_100,","anonymous_0,")))).hasMessageContaining("重复");
+        assertThatThrownBy(()->preview(roster(csv.replace(original,"another")))).hasMessageContaining("实验编号");
+        assertThatThrownBy(()->preview(roster(csv.replace("anonymous_5,EXPOSED","anonymous_5,HOLDOUT")))).hasMessageContaining("人数");
+        assertThatThrownBy(()->preview(roster(csv.replace(",C1",",P2")))).hasMessageContaining("重复");
+        assertThatThrownBy(()->save(original,roster(csv.replace("anonymous_5,","renamed,")),draft)).hasMessageContaining("变更");
+        var saved=save(original,input,draft);
+        assertThat(saved.report().rosterDigest()).hasSize(64);
+        assertThat(preview(valid)).isEqualTo(saved.report());
+        var swapped=new AdContribution.Assignment(List.of("C1","P2"),List.of("P1"),true);
+        assertThatThrownBy(()->preview(swapped)).hasMessageContaining("重新导入");
+    }
+
     @Test void comparesAudienceScaledActualsAndDeductsPlatformSpendOnce() {
         var result=preview(valid);
         assertThat(result.exposed().allocatedAds()).isEqualByComparingTo("40");

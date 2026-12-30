@@ -5,6 +5,7 @@ import hashlib
 import html
 import logging
 import os
+import re
 import secrets
 from contextlib import suppress
 from pathlib import Path
@@ -23,6 +24,10 @@ from rfb import probe, relay, terminate
 log = logging.getLogger("uvicorn.error")
 router = APIRouter()
 PRIVATE_WORKSPACE = os.getenv("SELLER_PRIVATE_WORKSPACE", "")
+SLOT = os.getenv("SELLER_DESKTOP_SLOT", "")
+if SLOT and (not PRIVATE_WORKSPACE or not re.fullmatch("[a-f0-9]{16}", SLOT)):
+    raise ValueError("专用桌面缺少有效绑定")
+PREFIX = f"/private-desktop-{SLOT}/" if SLOT else "/private-desktop/" if PRIVATE_WORKSPACE else "/desktop/"
 desks = {}
 SELLER = ("tiktokshop.com", "tiktok-shops.com", "tiktokglobalshop.com", "tiktok.com")
 ASSETS = SELLER + ("tiktokcdn.com", "tiktokcdn-us.com", "tiktokv.com", "byteoversea.com",
@@ -307,7 +312,7 @@ async def worker(app, research):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-@router.websocket(("/private-desktop/" if PRIVATE_WORKSPACE else "/desktop/") + "{channel}")
+@router.websocket(PREFIX + "{channel}")
 async def connect(ws: WebSocket, channel: str):
     host = ws.headers.get("host", "")
     origin = ws.headers.get("origin", "")

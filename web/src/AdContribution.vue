@@ -2,7 +2,14 @@
 import { computed, ref } from 'vue'
 import { api, money, time } from './api'
 
-const p = defineProps<{ base: string; url: string; exposed: number; holdout: number; writable: boolean }>()
+const p = defineProps<{
+  base: string
+  experiment: string
+  url: string
+  exposed: number
+  holdout: number
+  writable: boolean
+}>()
 type Group = {
   audience: number
   orders: number
@@ -24,6 +31,7 @@ type Order = {
   allocatedAds: number
 }
 type Report = {
+  rosterDigest?: string
   currency: string
   zone: string
   demo: boolean
@@ -60,11 +68,52 @@ const split = (s: string) =>
     .split(/\r?\n/)
     .map((v) => v.trim())
     .filter(Boolean)
-const assignment = () => ({
-  exposed: split(testOrders.value),
-  holdout: split(controlOrders.value),
-  certified: certified.value,
-})
+const roster = ref(''),
+  filename = ref('')
+const template =
+  'data:text/csv;charset=utf-8,' +
+  encodeURIComponent(
+    'experiment_id,participant_key,group,order_id\n' +
+      p.experiment +
+      ',anon_1,EXPOSED,order_1\n' +
+      p.experiment +
+      ',anon_2,HOLDOUT,\n',
+  )
+function manual() {
+  unbind()
+  edit()
+}
+function unbind() {
+  roster.value = ''
+  filename.value = ''
+}
+async function pick(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file || busy.value) return
+  input.value = ''
+  edit()
+  busy.value = true
+  try {
+    if (!file.size || file.size > 500000) throw new Error('分组表请使用非空、500 KB 以内的 CSV')
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+    if (!text.trim()) throw new Error('分组表内容为空')
+    roster.value = text
+    filename.value = file.name
+  } catch (e) {
+    error.value = e instanceof TypeError ? '分组表请使用 UTF-8 编码' : (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+const assignment = () =>
+  roster.value
+    ? { exposed: [], holdout: [], certified: certified.value, roster: roster.value }
+    : {
+        exposed: split(testOrders.value),
+        holdout: split(controlOrders.value),
+        certified: certified.value,
+      }
 function clear() {
   pending.value = undefined
   saved.value = undefined
@@ -77,6 +126,7 @@ function edit() {
 function restore() {
   const orders = saved.value?.report?.orders
   if (!orders) return
+  unbind()
   testOrders.value = orders
     .filter((o) => o.exposed)
     .map((o) => o.order)
@@ -101,6 +151,12 @@ async function run(kind: 'preview' | 'history' | 'save', revision?: number) {
         digest: current.digest,
         revision: current.revision,
       })
+      if (roster.value) {
+        unbind()
+        certified.value = false
+        testOrders.value = ''
+        controlOrders.value = ''
+      }
     } else {
       saved.value = await api<Archive>(p.url + (revision ? '?revision=' + revision : ''))
     }
@@ -118,7 +174,26 @@ async function run(kind: 'preview' | 'history' | 'save', revision?: number) {
       先导入含件数和退款标记的销售台账，读齐实验期间的 TikTok Shop
       广告日报。按原分组每行填写一个订单号，两组合计最多 500 笔，无需客户资料。
     </p>
-    <div class="fields">
+    <details>
+      <summary>从匿名分组表核对</summary>
+      <p>
+        实验编号 {{ experiment }}。每位成员一行，组别用 EXPOSED 或
+        HOLDOUT。未下单的订单号留空。请使用实验内唯一的匿名编号，勿上传买家个人信息。
+      </p>
+      <a :href="template" download="experiment.csv">下载本实验分组表模板</a>
+      <p>
+        按实际分组替换模板示例。服务器核对人数、订单数和重复成员，只保留分组摘要及订单依据。分组随机性仍需人工核实。
+      </p>
+      <label v-if="!roster">
+        匿名分组 CSV
+        <input type="file" accept=".csv" :disabled="busy" @change="pick" />
+      </label>
+    </details>
+    <p v-if="roster">
+      {{ filename }} · 本次使用分组表
+      <button :disabled="busy" @click="manual">改为手填</button>
+    </p>
+    <div v-else class="fields">
       <label>
         投放组订单号（{{ exposed }} 笔）
         <textarea v-model="testOrders" :disabled="busy" maxlength="81000" rows="3" @input="edit" />
@@ -150,6 +225,9 @@ async function run(kind: 'preview' | 'history' | 'save', revision?: number) {
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
     <template v-if="report">
       <p class="alert" v-if="report.demo">演示活动使用模拟广告花费，结果仅供演练。</p>
+      <p v-if="report.rosterDigest" style="overflow-wrap: anywhere">
+        已核对完整分组表 · 摘要 {{ report.rosterDigest }}
+      </p>
       <p>店铺时区 {{ report.zone }} · {{ report.currency }}</p>
       <article v-for="(label, group) in groups" :key="group">
         <strong>

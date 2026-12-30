@@ -119,6 +119,9 @@ onMounted(async () => {
             :report="report.id"
             :key="report.id + '-' + r.id"
             :enabled="enabled && can('ecom:sync:run')"
+            :initial-metric="
+              p.focus?.report === report.id && p.focus.item === r.id ? p.focus.metric : undefined
+            "
             :initial-revision="
               p.focus?.report === report.id && p.focus.item === r.id ? p.focus.revision : undefined
             "

@@ -51,17 +51,39 @@ class SellerLoginTest {
     }
     String status() { return (String)s.one("select state from seller_login where tenant=? and id=?",tenant,job).get("state"); }
     @Test void reservedWorkspaceCannotFallBackToASharedDesktop() {
-        var routes=new DesktopRouting(tenant,"http://shared","http://dedicated");
+        var routes=new DesktopRouting(tenant,"http://shared","http://dedicated","x".repeat(32),"");
         job=start(id());
-        assertThat(login.claim(List.of(),routes.assigned(),false)).isEmpty();
-        assertThat(login.claim(List.of(),"other",true)).isEmpty();
+        assertThat(login.claim(List.of(),routes.queue(()->DesktopRouting.SHARED))).isEmpty();
+        assertThat(login.claim(List.of(),new DesktopRouting.Queue(true,List.of("other")))).isEmpty();
         assertThat(status()).isEqualTo("QUEUED");
         assertThatThrownBy(()->routes.check(()->DesktopRouting.SHARED,tenant)).hasMessageContaining("403");
         assertThatThrownBy(()->routes.check(()->DesktopRouting.PRIVATE,"other")).hasMessageContaining("403");
         routes.check(()->DesktopRouting.PRIVATE,tenant);
         assertThat(routes.path(tenant,"/desktop/channel")).isEqualTo("/private-desktop/channel");
         assertThat(routes.path("other","/desktop/channel")).isEqualTo("/desktop/channel");
-        assertThat(login.claim(List.of(),routes.assigned(),true).get("id")).isEqualTo(job);
+        assertThat(login.claim(List.of(),routes.queue(()->DesktopRouting.PRIVATE)).get("id")).isEqualTo(job);
+        action("stop");
+    }
+    @Test void twoPrivateWorkersCannotClaimOrCompleteEachOthersJobs() {
+        String slot="0123456789abcdef",a="a".repeat(32),b="b".repeat(32);
+        String spec=slot+":"+tenant+":"+a+",aaaaaaaaaaaaaaaa:other:"+b;
+        var routes=new DesktopRouting("","http://shared","http://private","",spec);
+        var first=routes.authenticate("Bearer "+a);
+        var second=routes.authenticate("Bearer "+b);
+        assertThat(routes.authenticate("Bearer missing")).isNull();
+        assertThat(routes.url(tenant)).isEqualTo("http://seller-private-"+slot+":8102");
+        assertThat(routes.path(tenant,"/desktop/id")).isEqualTo("/private-desktop-"+slot+"/id");
+        assertThatThrownBy(()->routes.validateKeys(b)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->new DesktopRouting("","shared","private","",spec.replace("other",tenant.toUpperCase())))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(()->new DesktopRouting("","shared","private","",spec.replace(b,a)))
+                .isInstanceOf(IllegalArgumentException.class);
+        job=start(id());
+        assertThat(login.claim(List.of(),routes.queue(()->DesktopRouting.SHARED))).isEmpty();
+        assertThat(login.claim(List.of(),routes.queue(()->second))).isEmpty();
+        assertThatThrownBy(()->routes.check(()->second,tenant)).hasMessageContaining("403");
+        routes.check(()->first,tenant);
+        assertThat(login.claim(List.of(),routes.queue(()->first)).get("id")).isEqualTo(job);
         action("stop");
     }
     @Test void queuedDesktopHasNoWorkerHeartbeatUntilClaim() {
@@ -69,7 +91,7 @@ class SellerLoginTest {
         s.db.update("update seller_login set heartbeat=timestampadd(second,-1,current_timestamp) where tenant=?",tenant);
         login.reap();
         assertThat(status()).isEqualTo("QUEUED");
-        assertThat(login.claim(java.util.List.of(),"",false).get("id")).isEqualTo(job);
+        assertThat(login.claim(java.util.List.of(),new DesktopRouting.Queue(false,List.of())).get("id")).isEqualTo(job);
         s.db.update("update seller_login set heartbeat=timestampadd(second,-1,current_timestamp) where tenant=?",tenant);
         login.reap();
         assertThat(status()).isEqualTo("STOPPED");
@@ -108,7 +130,7 @@ class SellerLoginTest {
         settings.put("locale","fr-BE");
         Files.writeString(file,s.encode(settings));
         job=s.scoped(tenant,()->service.start("us",tenant,session,"LIVE",id())).get("id");
-        var claim=service.claim(List.of(),"",false);
+        var claim=service.claim(List.of(),new DesktopRouting.Queue(false,List.of()));
         assertThat(claim.get("id")).isEqualTo(job);
         assertThat(claim.get("region")).isEqualTo(Map.of("locale","fr-BE","zone","Europe/Brussels"));
         s.scoped(tenant,()->service.action("us",tenant,session,job,"stop"));
@@ -126,8 +148,8 @@ class SellerLoginTest {
         job=start(key);
         assertThat(start(key)).isEqualTo(job);
         assertThatThrownBy(()->start(id())).hasMessageContaining("已有登录任务");
-        assertThat(login.claim(java.util.List.of(tenant),"",false)).isEmpty();
-        var claim=login.claim(java.util.List.of("other"),"",false);
+        assertThat(login.claim(java.util.List.of(tenant),new DesktopRouting.Queue(false,List.of()))).isEmpty();
+        var claim=login.claim(java.util.List.of("other"),new DesktopRouting.Queue(false,List.of()));
         assertThat(claim.get("id")).isEqualTo(job);
         assertThat(claim.get("region")).isEqualTo(Map.of("locale","en-US","zone","UTC"));
         nonce=(String)claim.get("nonce");

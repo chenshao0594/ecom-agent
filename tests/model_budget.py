@@ -151,6 +151,19 @@ def main():
         member.call("POST", endpoint+"/test", status=403)
         alerts = page.get_by_role("region", name="运行告警")
         alerts.get_by_label("告警企业简称").fill(tenant)
+        alerts.get_by_text("自动值班规则",exact=True).click()
+        alerts.get_by_label("值班告警类别").select_option("QUEUE")
+        alerts.get_by_role("button",name="载入值班规则").click()
+        expect(alerts).to_contain_text("未启用 v0")
+        alerts.get_by_label("首接账号").fill("platform")
+        alerts.get_by_role("button",name="发布值班规则").click()
+        expect(alerts).to_contain_text("已启用 v1")
+        rule={"tenant":tenant,"category":"QUEUE","revision":0,"handler":"platform","enabled":True,"minutes":15}
+        member.call("POST",endpoint+"/duty",json=rule,status=403)
+        platform.call("POST",endpoint+"/duty",json=rule,status=409)
+        platform.call("POST",endpoint+"/duty",json={**rule,"revision":1,"backup":"platform"},status=400)
+        alerts.get_by_role("button",name="停用值班规则").click()
+        expect(alerts).to_contain_text("未启用 v2")
         alerts.get_by_role("button", name="立即检查").click()
         expect(alerts).to_contain_text("模型用量待核账（模拟） · 1 项")
 
@@ -168,16 +181,30 @@ def main():
             raise AssertionError(view)
 
         event=delivered(1)
+        # The demo only has one platform administrator. Simulate a failed first assignment
+        # in the two list responses around the real manual assignment, leaving writes untouched.
+        def unavailable(route):
+            response = route.fetch()
+            data = response.json()
+            for row in data["rows"]:
+                if row["id"] == event["id"]:
+                    row.update(duty_revision=1, duty_state="UNAVAILABLE")
+            route.fulfill(response=response, json=data)
+        page.route("**/api/platform/usage/alerts?*", unavailable, times=2)
+        alerts.get_by_role("button", name="刷新告警").click()
+        expect(alerts).to_contain_text("首接时账号不可用，请人工分派")
         member.call("POST",endpoint+"/"+event["id"]+"/ack",json={"note":"拒绝越权"},status=403)
         assignment=endpoint+"/"+event["id"]+"/assign"
         duty={"assignee":"platform","minutes":15,"version":0}
         member.call("POST",assignment,json=duty,status=403)
         platform.call("POST",assignment,json={**duty,"assignee":tenant},status=400)
         platform.call("POST",assignment,json={**duty,"minutes":0},status=400)
-        alerts.get_by_label("值班平台账号").fill("platform")
+        alerts.get_by_label("值班平台账号").fill("platform" if setting("PLATFORM_PASSWORD") else "admin")
         alerts.get_by_label("响应时限（分钟）").fill("15")
         alerts.get_by_role("button",name="分派告警",exact=True).click()
         expect(alerts).to_contain_text("分派给 platform")
+        expect(alerts).to_contain_text("已人工分派")
+        expect(alerts).not_to_contain_text("请人工分派")
         platform.call("POST",assignment,json=duty,status=409)
         platform.call("POST",endpoint+"/"+event["id"]+"/ack",json={"note":"旧版本"},status=409)
         alerts.get_by_label("告警跟进说明").fill("对照回执核账")

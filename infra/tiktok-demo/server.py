@@ -65,12 +65,13 @@ class Partner(BaseHTTPRequestHandler):
         category = self.command == "GET" and re.fullmatch(r"/product/202309/categories/5001/(rules|attributes)", url.path)
         upload = self.command=="POST" and url.path=="/product/202309/images/upload"
         keyword = self.command=="GET" and re.fullmatch(r"/product/202611/search_videos/(600[123])/keywords",url.path)
+        issues = self.command=="GET" and re.fullmatch(r"/analytics/202611/product_scores/(700[123])/metrics/(ONRR|NBFR)/diagnosis",url.path)
         board = self.command=="GET" and url.path=="/analytics/202611/product_scores"
         score = self.command=="GET" and re.fullmatch(r"/analytics/202611/product_scores/(700[123])",url.path)
         performance = self.command=="GET" and url.path in ("/analytics/202611/shop_skus/performance","/analytics/202605/shop_products/performance","/analytics/202605/shop_videos/performance","/analytics/202609/shop_lives/performance")
         payments = self.command == "GET" and url.path == "/finance/202605/payments"
         statements = self.command == "GET" and url.path == "/finance/202309/statements"
-        if not (is_ads or is_action or finance or category or statements or payments or upload or keyword or board or score or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
+        if not (is_ads or is_action or finance or category or statements or payments or upload or keyword or issues or board or score or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
             return self.reply(404, code=404)
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -126,6 +127,24 @@ class Partner(BaseHTTPRequestHandler):
                 return self.reply(403, code=403)
             if (keyword or score) and (raw or set(q)!={"app_key","timestamp","shop_cipher"}):
                 return self.reply(400,code=400)
+            if issues:
+                if raw or int(q["page_size"])!=1:
+                    return self.reply(400,code=400)
+                product, metric = issues.groups()
+                if product=="7003":
+                    return self.reply(200,{"status":"NO_DATA"})
+                column="review_rating" if metric=="ONRR" else "return_refund_reason"
+                fields=["order_id","sku_id",column,"product_id","unrelated"]
+                day=datetime.now(ZoneInfo("America/Los_Angeles")).date()-timedelta(days=1)
+                order="T"+day.strftime("%Y%m%d")+"1"
+                def row(number,value):
+                    values=[number,"8101",value,product,"omitted"]
+                    return [{"header_key":key,"value":v} for key,v in reversed(list(zip(fields,values)))]
+                rows=[] if product=="7002" else [row(order,"2" if metric=="ONRR" else "商品破损"),
+                                                row("T-NotSynced","1" if metric=="ONRR" else "发错规格")]
+                part,token=page(rows,q)
+                return self.reply(200,{"total_count":len(rows),"next_page_token":token,"product_id":product,
+                    "metric_code":metric,"table":{"headers":[{"header_key":k} for k in fields],"rows":part}})
             if board:
                 if raw or q.get("sort_field")!="order_count" or q.get("page_size")!="2" or q.get("page_token") not in ("1","2"):
                     return self.reply(400,code=400)

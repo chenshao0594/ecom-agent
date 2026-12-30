@@ -8,6 +8,7 @@ import { consumption, duration, type Meter } from './metering'
 type Row = Meter & {
   step: string
   entity_id?: string
+  metric?: string
   target?: string
   task_id?: string
   run_id: string
@@ -176,7 +177,15 @@ async function open(row: Row) {
         <span class="grow">
           <strong>
             {{
-              r.entity_id ? (r.step === 'VIDEOS' ? '视频看后搜 ' : '单品评分 ') + r.entity_id : steps[r.step]
+              r.entity_id
+                ? (r.metric === 'ONRR'
+                    ? '差评诊断 '
+                    : r.metric === 'NBFR'
+                      ? '退货退款诊断 '
+                      : r.step === 'VIDEOS'
+                        ? '视频看后搜 '
+                        : '单品评分 ') + r.entity_id
+                : steps[r.step]
             }}
             {{ r.revision != null ? 'v' + r.revision : '' }} ·
             {{ r.goal || '任务 ' + (r.task_id || r.run_id).slice(0, 8) }}

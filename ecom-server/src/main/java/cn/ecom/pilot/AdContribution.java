@@ -30,7 +30,10 @@ class AdContribution {
     AdContribution(Store s) { this.s=s; }
 
     record Assignment(@NotNull @Size(max=500) List<@NotBlank @Size(max=160) String> exposed,
-                      @NotNull @Size(max=500) List<@NotBlank @Size(max=160) String> holdout,boolean certified) {}
+                      @NotNull @Size(max=500) List<@NotBlank @Size(max=160) String> holdout,boolean certified,
+                      @Size(max=500000) String roster) {
+        Assignment(List<String> exposed,List<String> holdout,boolean certified) {this(exposed,holdout,certified,null);}
+    }
     record Order(String order,boolean exposed,LocalDate day,String material,int line,boolean refunded,
                  BigDecimal sales,BigDecimal directCosts,BigDecimal allocatedAds) {}
     record Day(LocalDate day,String id,int revision,BigDecimal spend) {}
@@ -38,7 +41,9 @@ class AdContribution {
                  BigDecimal allocatedAds,BigDecimal beforeAds) {}
     record Report(String currency,String zone,boolean demo,Group exposed,Group holdout,BigDecimal scaledControl,
                   BigDecimal spend,BigDecimal spendDifference,BigDecimal estimatedContribution,
-                  boolean uncertain,List<Order> orders,List<Day> daily) {}
+                  boolean uncertain,List<Order> orders,List<Day> daily,
+                  @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                  String rosterDigest) {}
     private record Source(String shop,String id,String actor,String zone,String sku,String spec,Trial trial,JsonNode result) {}
 
     private <T> T visible(String tenant,String shop,String id,String actor,boolean write,Function<Source,T> body) {
@@ -94,7 +99,7 @@ class AdContribution {
             int previous=latest(src);
             var report=calculate(src,request.input);
             String payload=s.encode(report);
-            if (!request.digest.equals(TikTokShop.digest(payload))) throw conflict("订单或广告日报已变更，请重新复算");
+            if (!request.digest.equals(TikTokShop.digest(payload))) throw conflict("订单、分组表或广告日报已变更，请重新复算");
             if (previous>0) {
                 var current=archive(src,previous,previous);
                 if (report.equals(current.report)) return current;
@@ -197,7 +202,24 @@ class AdContribution {
         if (!src.zone.equals(src.result.path("timeZone").asText()) || !src.result.hasNonNull("assessedOn")
                 || !trial.end().isBefore(LocalDate.parse(src.result.get("assessedOn").asText())))
             throw conflict("实验登记时尚未结束或时区不一致，请按完整的店铺日期重新登记");
-        var members=membership(trial,input);
+        var roster=input.roster()==null?null:AdRoster.parse(src.id,trial.control(),input);
+        var members=membership(trial,roster==null?input:roster.buyers());
+        String rosterDigest=roster==null?null:roster.digest();
+        if (roster==null) {
+            // Recalculating refunds can reuse the same assignment, but cannot silently drop its evidence.
+            int last=latest(src);
+            if (last>0) {
+                var row=s.one("select payload from ad_contribution where tenant=? and shop_id=? and experiment_id=? and revision=?",
+                        s.tenant(),src.shop,src.id,last);
+                var prior=s.decode(row.get("payload"),new TypeReference<Report>(){});
+                if (prior.rosterDigest()!=null) {
+                    var previous=new TreeMap<String,Boolean>();
+                    for (var line:prior.orders()) previous.put(line.order(),line.exposed());
+                    if (!members.equals(previous)) throw conflict("该实验已使用分组表，更改名单请重新导入");
+                    rosterDigest=prior.rosterDigest();
+                }
+            }
+        }
         var spending=daily(s,src.shop,trial,src.zone);
         if (trial.start().datesUntil(trial.end().plusDays(1)).anyMatch(d->!spending.containsKey(d)))
             throw conflict("请先补齐该广告主、活动、币种与时区的整期 TikTok Shop 广告日报");
@@ -205,7 +227,7 @@ class AdContribution {
             var data=e.getValue();
             return new Day(e.getKey(),(String)data.get("id"),(int)data.get("revision"),(BigDecimal)data.get("spend"));
         }).toList();
-        return summarize(trial,src.zone,orders(s,src.shop,trial,src.sku,src.spec,members,s.scope(src.actor,"material","m.created_by")),days);
+        return summarize(trial,src.zone,orders(s,src.shop,trial,src.sku,src.spec,members,s.scope(src.actor,"material","m.created_by")),days,rosterDigest);
     }
 
     private static List<Order> orders(Store s,String shop,Trial trial,String sku,String spec,SortedMap<String,Boolean> members,String scope) {
@@ -247,7 +269,7 @@ class AdContribution {
         return List.copyOf(known.values());
     }
 
-    static Report summarize(Trial trial,String zone,List<Order> orders,List<Day> daily) {
+    static Report summarize(Trial trial,String zone,List<Order> orders,List<Day> daily,String rosterDigest) {
         var c=trial.control();
         var exposed=group(orders,true,c.audience());
         var holdout=group(orders,false,c.baselineAudience());
@@ -258,7 +280,7 @@ class AdContribution {
         var profit=exposed.beforeAds.subtract(spend).multiply(denominator).subtract(control);
         var uncertain=Math.min(c.audience(),c.baselineAudience())<MIN_GROUP_FOR_SCALING || AdLift.interval(c).low().signum()<=0;
         return new Report(trial.currency(),zone,trial.advertiser()==null,exposed,holdout,control.divide(denominator,6,RoundingMode.HALF_UP),
-                spend,spend.subtract(trial.spend()),profit.divide(denominator,6,RoundingMode.HALF_UP),uncertain,orders,daily);
+                spend,spend.subtract(trial.spend()),profit.divide(denominator,6,RoundingMode.HALF_UP),uncertain,orders,daily,rosterDigest);
     }
 
     private static Group group(List<Order> orders,boolean exposed,int audience) {

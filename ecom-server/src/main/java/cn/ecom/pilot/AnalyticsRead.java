@@ -11,13 +11,13 @@ final class AnalyticsRead {
     private final long tick=System.nanoTime();
 
     Map<String,Object> report(Store s,String actor,Map<String,Object> receipt) {
-        save(s,actor,(String)receipt.get("id"),(boolean)receipt.get("reused"),null,null);
+        save(s,actor,(String)receipt.get("id"),(boolean)receipt.get("reused"),null,null,null);
         return receipt;
     }
-    void save(Store s,String actor,String report,boolean reused,String item,Integer revision) {
+    void save(Store s,String actor,String report,boolean reused,String item,Integer revision,String metric) {
         s.db.update("""
-            insert into shop_analytics_read(tenant,id,report_id,actor,started_at,elapsed_ms,reused,entity_id,insight_revision)
-            values(?,?,?,?,?,?,?,?,?)""",s.tenant(),Store.id(),report,actor,Timestamp.from(started),
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-tick),reused,item,revision);
+            insert into shop_analytics_read(tenant,id,report_id,actor,started_at,elapsed_ms,reused,entity_id,insight_revision,metric)
+            values(?,?,?,?,?,?,?,?,?,?)""",s.tenant(),Store.id(),report,actor,Timestamp.from(started),
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-tick),reused,item,revision,metric);
     }
 }
