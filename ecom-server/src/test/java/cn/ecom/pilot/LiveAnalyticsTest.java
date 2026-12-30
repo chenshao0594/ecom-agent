@@ -75,6 +75,47 @@ class LiveAnalyticsTest {
                 && day.plusDays(1).toString().equals(q.get("end_date_lt"))),isNull());
     }
 
+    @Test void twoSuccessfulReadsLinkToOneSnapshotWhileFailedReadsHaveNoResultLink() {
+        when(client.call(eq(seller),eq(path),anyMap(),isNull())).thenReturn(
+                page("a","a","",1),page("b","b","",1),page("c","b","",2));
+        String id=(String)read().get("id");
+        assertThat(read().get("id")).isEqualTo(id);
+        assertThatThrownBy(this::read).hasMessageContaining("不完整");
+        JsonNode log=s.json.valueToTree(new OperationUsage(s).analytics(tenant,()->tenant,"us",0));
+        assertThat(log.path("rows").size()).isEqualTo(2);
+        var outcomes=new HashSet<String>();
+        for (var row:log.path("rows")) {
+            assertThat(row.path("target").asText()).isEqualTo(conn+"~LIVE_AFFILIATE~"+id);
+            assertThat(row.path("elapsed_ms").asLong(-1)).isNotNegative();
+            outcomes.add(row.path("outcome").asText());
+        }
+        assertThat(outcomes).containsExactlyInAnyOrder("SUCCEEDED","REUSED");
+    }
+
+    @Test void skuBalancesSkipPartialRunsAndMismatchedProductsAndFlagOldWarehouses() {
+        var data=s.json.createObjectNode().put("latest_available_date",day.toString());
+        data.putArray("skus").addObject().put("sku_id","8101").put("product_id_string","7001")
+                .putObject("gmv").put("amount","10").put("currency","USD");
+        when(client.call(eq(seller),eq("/analytics/202611/shop_skus/performance"),anyMap(),isNull()))
+                .thenReturn(new TikTokShop.Reply(data,"sku"));
+        analytics.fetch(tenant,"us",conn,Kind.SKUS,tenant,day,day,b->{});
+        for (String state:List.of("SUCCEEDED","RUNNING"))
+            s.db.update("""
+                insert into platform_sync(tenant,id,connection_id,request_key,actor,state,phase,since_sec,until_sec,finished_at)
+                values(?,?,?,?,?,?,'STOCK',1,2,current_timestamp(6))""",tenant,state,conn,state,tenant,state);
+        s.db.update("""
+            insert into platform_stock(tenant,run_id,sku_id,product_id,seller_sku,warehouse_id,available_qty,request_id,observed_at)
+            values(?,'SUCCEEDED','8101','7001','A','W1',5,'1',current_timestamp(6)),
+                  (?,'SUCCEEDED','8101','7001','A','W2',3,'2',timestampadd(hour,-25,current_timestamp(6))),
+                  (?,'SUCCEEDED','8101','7002','B','W3',7,'3',current_timestamp(6)),
+                  (?,'RUNNING','8101','7001','A','W1',40,'4',current_timestamp(6))""",tenant,tenant,tenant,tenant);
+        JsonNode report=s.json.valueToTree(analytics.history(tenant,"us",conn,Kind.SKUS,()->tenant,null));
+        assertThat(report.at("/stock/run").asText()).isEqualTo("SUCCEEDED");
+        assertThat(report.at("/stock/bySku/8101/available").asInt()).isEqualTo(8);
+        assertThat(report.at("/stock/bySku/8101/warehouses").asInt()).isEqualTo(2);
+        assertThat(report.at("/stock/bySku/8101/fresh").asBoolean(true)).isFalse();
+    }
+
     @Test void changingDataOrAmbiguousSessionsAcrossPagesAreNeverSaved() {
         when(client.call(eq(seller),eq(path),anyMap(),isNull())).thenReturn(
                 page("one","a","token",2),page("two","b","",2),

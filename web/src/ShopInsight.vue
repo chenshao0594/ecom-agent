@@ -1,10 +1,23 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, onMounted, nextTick } from 'vue'
 import { api, time } from './api'
 
-const p = defineProps<{ path: string; report: string; enabled: boolean; video: boolean }>()
+const p = defineProps<{
+  path: string
+  report: string
+  enabled: boolean
+  video: boolean
+  initialRevision?: number
+}>()
 type Trace = { revision: number; actor: string; checked_at: string }
-type Rate = { value?: number | null; target?: number | null }
+type Rate = {
+  score?: number
+  weight?: number
+  top?: number
+  bottom?: number
+  value?: number | null
+  target?: number | null
+}
 type Result = {
   mode: 'LIVE' | 'DEMO'
   history: Trace[]
@@ -46,10 +59,25 @@ async function load(pull = false, revision?: number) {
     busy.value = false
   }
 }
+const details = ref<HTMLDetailsElement>()
+let initial = p.initialRevision
+onMounted(() => {
+  if (initial && details.value) details.value.open = true
+})
+async function toggled() {
+  if (!details.value?.open) return
+  const revision = initial
+  initial = undefined
+  await load(false, revision)
+  if (revision) {
+    await nextTick()
+    details.value?.scrollIntoView({ block: 'center' })
+  }
+}
 </script>
 
 <template>
-  <details class="insight" @toggle="($event.target as HTMLDetailsElement).open && load()">
+  <details ref="details" class="insight" @toggle="toggled">
     <summary>{{ video ? '视频看后搜关键词' : '商品评分与评价指标' }}</summary>
     <p v-if="video">
       仅限美国站，需商品优化授权。视频须在平台最新可用数据日及之前共 90 天的数据中。
@@ -90,6 +118,13 @@ async function load(pull = false, revision?: number) {
           <p v-for="[code, label] in metrics" :key="code">
             {{ label }} {{ percent(rates[code]?.value) }}
             <span v-if="rates[code]?.target != null">· 目标 {{ percent(rates[code].target) }}</span>
+            <span v-if="rates[code]?.score != null">· 单项得分 {{ rates[code].score }} / 5</span>
+            <span v-if="rates[code]?.weight != null">
+              · 权重 {{ Number((rates[code].weight! * 100).toFixed(4)) }}%
+            </span>
+            <small v-if="rates[code]?.top != null || rates[code]?.bottom != null">
+              · 前四分位参考 {{ percent(rates[code].top) }} · 后四分位参考 {{ percent(rates[code].bottom) }}
+            </small>
           </p>
         </template>
         <p v-if="receipt?.reused">数据未变，复用历史版本 · 本次请求 {{ receipt.request }}</p>

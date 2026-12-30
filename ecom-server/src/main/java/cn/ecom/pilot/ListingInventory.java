@@ -257,7 +257,16 @@ class ListingInventory {
             item.put("allocation",saved);
             summary.accumulate(saved);
             var draft=item.remove("draft");
-            if (draft!=null) item.put("title",s.decode(draft,new TypeReference<Map<String,Object>>(){}).get("title"));
+            var copy=draft==null?Map.<String,Object>of():s.decode(draft,new TypeReference<Map<String,Object>>(){});
+            String title=Objects.toString(copy.get("title"),"");
+            if (draft!=null) item.put("title",title);
+            var blockers=new ArrayList<String>();
+            if (!Boolean.TRUE.equals(item.get("enabled"))) blockers.add("店铺已停用");
+            if (draft==null) blockers.add("请先保存本站刊登草案");
+            else blockers.addAll(ListingRules.copyIssues(title,Objects.toString(copy.get("description"),"")));
+            item.put("blockers",blockers);
+            item.put("draftCurrency",ListingRules.draftCurrency((String)item.get("market")));
+            var checks=new Inventory();
             var remaining=new HashSet<>(pools.keySet());
             var stock=new ArrayList<Map<String,Object>>();
             var rows=product.equals(item.get("id"))?available:balances((String)item.get("shop_id"),(String)item.get("sku"));
@@ -266,12 +275,14 @@ class ListingInventory {
                 if (!row.get("connection_id").equals(item.get("connection_id")) || !row.get("sku_id").equals(item.get("sku_id"))) continue;
                 String warehouse=(String)row.get("warehouse_id");
                 var pool=pools.get(warehouse);
-                if (!remaining.remove(warehouse)) { summary.issues.add("新增仓库未指定库存池"); continue; }
+                if (!remaining.remove(warehouse)) { checks.issues.add("新增仓库未指定库存池"); continue; }
                 row.put("pool",pool);stock.add(row);
-                summary.include(pool,((Number)row.get("available_qty")).longValue(),(String)row.get("source_mode"),
+                for (var check:List.of(summary,checks)) check.include(pool,((Number)row.get("available_qty")).longValue(),(String)row.get("source_mode"),
                         ((Timestamp)row.get("observed_at")).toInstant(),now);
             }
-            if (!remaining.isEmpty()) summary.issues.add("连接停用或最新批次缺少已关联仓库");
+            if (!remaining.isEmpty()) checks.issues.add("连接停用或最新批次缺少已关联仓库");
+            summary.issues.addAll(checks.issues);
+            item.put("stockIssues",checks.issues);
             item.put("stock",stock);
         }
         var result=new LinkedHashMap<String,Object>();

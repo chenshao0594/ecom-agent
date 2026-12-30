@@ -209,7 +209,7 @@ class AdExperiments {
     // Re-check the exact decision inputs before approval and again before submission.
     static Map<String,String> evidence(Store s,String shop,String id) {
         var r=s.one("""
-            select e.*,p.task_id,p.sku,p.pricing,sh.time_zone,
+            select e.*,p.task_id,p.sku,p.spec,p.pricing,sh.time_zone,
                    (select max(a.revision) from ad_contribution a where a.tenant=e.tenant and a.shop_id=e.shop_id
                     and a.experiment_id=e.id) as contribution_revision
               from ad_experiment e join product p
@@ -239,7 +239,15 @@ class AdExperiments {
                 || !StockPlanning.unchanged(s,result.path("stock"),stock)) return null;
         var facts=new TreeMap<String,String>();
         facts.put("experimentId",id);
-        if (r.get("contribution_revision")!=null) facts.put(CONTRIBUTION_REVISION,r.get("contribution_revision").toString());
+        if (r.get("contribution_revision")!=null) {
+            var saved=s.one("""
+                select payload from ad_contribution where tenant=? and shop_id=? and experiment_id=? and revision=?
+                """,s.tenant(),shop,id,r.get("contribution_revision"));
+            var report=s.decode(saved.get("payload"),new TypeReference<AdContribution.Report>(){});
+            if (!AdContribution.current(s,shop,t,(String)r.get("time_zone"),(String)r.get("sku"),(String)r.get("spec"),report))
+                return null;
+            facts.put(CONTRIBUTION_REVISION,r.get("contribution_revision").toString());
+        }
         facts.put("sellerSku",(String)r.get("sku"));
         facts.put("sourceTask",(String)r.get("task_id"));
         facts.put("quoteBatch",result.path("quoteBatch").asText());

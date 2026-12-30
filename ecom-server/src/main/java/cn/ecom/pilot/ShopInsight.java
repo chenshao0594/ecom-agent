@@ -27,9 +27,9 @@ class ShopInsight {
     private record Scope(String tenant,String shop,String connection,Kind kind,String item,String report,String actor) {}
     private record Start(Bound bound,int revision) {}
     private Bound authorize(Scope q,boolean write) {
-        if ((q.kind!=Kind.PRODUCTS && q.kind!=Kind.VIDEOS) || !q.item.matches("[0-9]{1,40}"))
+        if ((q.kind!=Kind.PRODUCTS && q.kind!=Kind.SCORES && q.kind!=Kind.VIDEOS) || !q.item.matches("[0-9]{1,40}"))
             throw bad("请选择报表中的平台商品或视频编号");
-        if (q.kind==Kind.PRODUCTS) {
+        if (q.kind!=Kind.VIDEOS) {
             try {
                 if (Long.parseLong(q.item)<=0) throw bad("商品编号须为正整数");
             } catch (NumberFormatException e) {
@@ -88,6 +88,7 @@ class ShopInsight {
     Object read(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                 @PathVariable Kind kind,@PathVariable String item,@RequestParam String report,Principal actor) {
         var q=new Scope(tenant,shop,connection,kind,item,report,actor.getName());
+        var read=new AnalyticsRead();
         var start=s.feature(tenant,q.actor,shop,false,"diagnosis",()->{
             var bound=authorize(q,true);
             checkItem(q);
@@ -127,6 +128,7 @@ class ShopInsight {
                     values(?,?,?,?,?,?,?,?,?)""",tenant,connection,kind.name(),item,revision,report,q.actor,response.request(),payload);
             }
             s.record(tenant,q.actor,report,(reused?"复用":"保存")+" "+kind+" "+item+" v"+revision+" 请求 "+response.request());
+            read.save(s,q.actor,report,reused,item,revision);
             return Map.of("revision",revision,"reused",reused,"request",response.request());
         });
     }
@@ -149,7 +151,12 @@ class ShopInsight {
 
     // https://partner.tiktokshop.com/docv2/page/get-product-score-overview-202611
     // Rates are percentage points (1.2 means 1.2%), not fractions or a count of imported reviews.
-    record Rate(BigDecimal value,BigDecimal target) {}
+    // Order shares and weights are fractions. Rates are already in percentage points.
+    record Rate(BigDecimal value,BigDecimal target,
+                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) BigDecimal score,
+                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) BigDecimal weight,
+                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) BigDecimal top,
+                @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) BigDecimal bottom) {}
     static Map<String,Rate> scores(JsonNode data,String item) {
         var product=data.path("product_info").path("product_id");
         if (data.hasNonNull("product_id") && !item.equals(data.get("product_id").textValue())
@@ -167,18 +174,20 @@ class ShopInsight {
             if (!Set.of("ONRR","NBFR","PRR").contains(code)) continue;
             if (metric.hasNonNull("value_unit") && !"PERCENT".equals(metric.get("value_unit").textValue()))
                 throw conflict("评分指标单位异常");
-            var rate=new Rate(percent(metric,"value"),percent(metric,"target"));
+            var rate=new Rate(decimal(metric,"value",100),decimal(metric,"target",100),
+                    code.equals("PRR")?null:decimal(metric,"score",5),code.equals("PRR")?null:decimal(metric,"weight",1),
+                    decimal(metric,"top_quarter_value",100),decimal(metric,"bottom_quarter_value",100));
             if (result.put(code,rate)!=null) throw conflict("评分指标重复");
         }
         return result;
     }
 
-    private static BigDecimal percent(JsonNode metric,String field) {
+    static BigDecimal decimal(JsonNode metric,String field,int max) {
         if (!metric.hasNonNull(field)) return null;
         String v=metric.get(field).textValue();
         if (v==null || v.length()>32 || !v.matches("[0-9]{1,3}(\\.[0-9]+)?")) throw conflict("评分指标格式错误");
         BigDecimal value=new BigDecimal(v);
-        if (value.compareTo(BigDecimal.valueOf(100))>0) throw conflict("评分指标超出范围");
+        if (value.compareTo(BigDecimal.valueOf(max))>0) throw conflict("评分指标超出范围");
         value=value.stripTrailingZeros();
         return value.scale()<0?value.setScale(0):value;
     }

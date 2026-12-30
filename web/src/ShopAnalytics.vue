@@ -1,22 +1,26 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import type { AnalyticsLink } from './analyticsLink'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { api, time } from './api'
 import { can } from './access'
 import ShopInsight from './ShopInsight.vue'
 const p = defineProps<{
+  focus?: AnalyticsLink
   path: string
   market?: string
   enabled: boolean
   yesterday: string
-  kind: 'PRODUCTS' | 'VIDEOS' | 'LIVES'
+  kind: 'PRODUCTS' | 'SKUS' | 'VIDEOS' | 'LIVES'
 }>()
+const panel = ref<HTMLElement>()
+const sku = p.kind === 'SKUS'
 const video = p.kind === 'VIDEOS'
 const live = p.kind === 'LIVES'
 const accounts = { LIVES: '官方账号', LIVE_MARKETING: '营销账号', LIVE_AFFILIATE: '联盟达人' }
 const account = ref<keyof typeof accounts>('LIVES')
 const url = computed(() => p.path + '/analytics/' + (live ? account.value : p.kind))
 const title = computed(() =>
-  live ? accounts[account.value] + '直播表现' : video ? '视频与达人表现' : '商品表现',
+  live ? accounts[account.value] + '直播表现' : video ? '视频与达人表现' : sku ? 'SKU 表现' : '商品表现',
 )
 const stamp = (v: number | string, zone: string) =>
   typeof v === 'string'
@@ -32,6 +36,9 @@ type Creator = {
   clicks: number
 }
 type Metric = {
+  product?: string
+  listing?: string
+  gross_sales?: number
   start?: number | string
   end?: number | string
   likes?: number
@@ -53,6 +60,11 @@ type Metric = {
 }
 type Receipt = { id: string; reused: boolean; requests: string[] }
 type Response = {
+  stock?: {
+    run?: string
+    finished?: string
+    bySku: Record<string, { warehouses: number; available: number; observed: string; fresh: boolean }>
+  }
   accountType?: string
   mode: 'DEMO' | 'LIVE'
   history: { id: string; begins: string; ends: string; actor: string; checked_at: string; revision: number }[]
@@ -107,6 +119,7 @@ const rows = computed(() =>
       (r) =>
         (!creator.value || r.creator === creator.value) &&
         (r.id.includes(search.value) ||
+          r.product?.includes(search.value) ||
           r.title?.includes(search.value) ||
           r.products?.some((id) => id.includes(search.value))),
     )
@@ -132,24 +145,30 @@ async function load(id = '', pull = false) {
     busy.value = false
   }
 }
-async function refresh() {
+async function refresh(focus?: AnalyticsLink) {
   report.value = undefined
   job.value = undefined
   backfill.value = ''
   search.value = ''
   creator.value = ''
-  await load()
+  if (live && focus) account.value = focus.kind as keyof typeof accounts
+  await load(focus?.report)
+  if (focus) {
+    search.value = focus.item || ''
+    await nextTick()
+    if (!focus.item || error.value) panel.value?.scrollIntoView({ block: 'start' })
+  }
   if (can('ecom:sync:reports') && !error.value) await schedule()
 }
-onMounted(refresh)
+onMounted(() => refresh(p.focus))
 </script>
 <template>
-  <section class="panel analytics" :aria-label="title">
+  <section ref="panel" class="panel analytics" :aria-label="title">
     <h2>{{ title }}</h2>
     <template v-if="live">
       <label>
         直播账号类型
-        <select v-model="account" :disabled="busy" @change="refresh">
+        <select v-model="account" :disabled="busy" @change="refresh()">
           <option v-for="(name, key) in accounts" :key="key" :value="key">{{ name }}</option>
         </select>
       </label>
@@ -219,7 +238,15 @@ onMounted(refresh)
           </select>
         </label>
         <label>
-          {{ live ? '搜索直播场次或标题' : video ? '搜索视频、标题或关联商品' : '筛选商品编号' }}
+          {{
+            live
+              ? '搜索直播场次或标题'
+              : video
+                ? '搜索视频、标题或关联商品'
+                : sku
+                  ? '筛选 SKU 或商品编号'
+                  : '筛选商品编号'
+          }}
           <input v-model.trim="search" type="search" />
         </label>
       </div>
@@ -232,12 +259,41 @@ onMounted(refresh)
         </p>
       </details>
       <p>{{ report.data.zone }} · {{ rows.length }} / {{ report.data.rows.length }} 条 · 按 GMV 降序</p>
+      <div v-if="sku && report.stock" class="inset">
+        <strong>最近成功同步的可售库存</strong>
+        <p v-if="report.stock.finished">
+          同步完成于 {{ time(report.stock.finished) }} · 批次 {{ report.stock.run }}
+        </p>
+        <p v-else>暂未同步库存</p>
+        <p>
+          按商品和 SKU 编号匹配。库存取自当前查看时的最近快照，与所选销售期分开。总销售额和 GMV
+          都不能直接作为利润。
+        </p>
+        <button :disabled="busy" @click="load(report.id)">刷新库存对照</button>
+      </div>
       <div class="reports">
         <article v-for="r in rows" :key="r.id">
           <strong>
-            {{ live ? (account === 'LIVES' ? '直播' : '本地场次') : video ? '视频' : '商品' }} {{ r.id }}
+            {{ live ? (account === 'LIVES' ? '直播' : '本地场次') : video ? '视频' : sku ? 'SKU' : '商品' }}
+            {{ r.id }}
             {{ r.title }}
           </strong>
+          <template v-if="sku">
+            <p>商品 {{ r.product }} · {{ r.listing || '状态未提供' }}</p>
+            <p>总销售额 {{ r.gross_sales == null ? '未提供' : r.gross_sales + ' ' + r.currency }}</p>
+            <template v-if="report.stock?.bySku[r.id]">
+              <p>
+                可售 {{ report.stock.bySku[r.id].available }} 件 ·
+                {{ report.stock.bySku[r.id].warehouses }} 个仓库 · 最早采集于
+                {{ time(report.stock.bySku[r.id].observed) }}
+              </p>
+              <p v-if="!report.stock.bySku[r.id].fresh" class="alert">库存快照已过期或时间异常，请重新同步</p>
+              <p v-else-if="!report.stock.bySku[r.id].available && (r.items || r.orders)" class="alert">
+                所选期间有销量，最近可售为零，请核对库存
+              </p>
+            </template>
+            <p v-else>未匹配库存</p>
+          </template>
           <template v-if="video">
             <p>达人 {{ r.creator || '未提供' }} · {{ r.authorType }} · 播放 {{ r.views }}</p>
             <p>关联商品 {{ r.products?.join('、') || '未提供' }}</p>
@@ -250,10 +306,11 @@ onMounted(refresh)
             </p>
           </template>
           <p>
-            {{ live ? '直播归因 ' : '' }}GMV {{ r.gmv }} {{ r.currency }} · SKU 订单 {{ r.orders }} · 售出
-            {{ r.items }} 件
+            {{ live ? '直播归因 ' : '' }}GMV {{ r.gmv }} {{ r.currency }} · SKU 订单
+            {{ r.orders ?? '未提供' }} · 售出
+            {{ r.items == null ? '未提供' : r.items + ' 件' }}
           </p>
-          <p>
+          <p v-if="!sku">
             商品曝光 {{ r.impressions ?? '未提供' }} · 点击 {{ r.clicks ?? '未提供' }} · 点击率
             {{ r.ctr == null ? '—' : r.ctr + '%' }}
           </p>
@@ -263,6 +320,9 @@ onMounted(refresh)
               report.id &&
               ((p.kind === 'PRODUCTS' && can('ecom:sync:reviews')) ||
                 (video && p.market === 'US' && can('ecom:sync:keywords')))
+            "
+            :initial-revision="
+              p.focus?.report === report.id && p.focus.item === r.id ? p.focus.revision : undefined
             "
             :video="video"
             :key="report.id + '-' + r.id"

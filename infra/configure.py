@@ -14,7 +14,7 @@ original = path.read_text() if path.exists() else ""
 lines = original.splitlines()
 present = {k.strip(): v.strip() for k, v in (line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))}
 for key in ("MYSQL_ROOT_PASSWORD", "DATABASE_PASSWORD", "MIGRATION_PASSWORD", "REDIS_PASSWORD",
-            "AGENT_KEY", "COMPUTER_KEY", "SELLER_DESKTOP_KEY", "OPS_DEMO_SECRET", "TIKTOK_DEMO_SECRET", "DEMO_PASSWORD"):
+            "AGENT_KEY", "COMPUTER_KEY", "SELLER_DESKTOP_KEY", "SELLER_PRIVATE_KEY", "OPS_DEMO_SECRET", "TIKTOK_DEMO_SECRET", "DEMO_PASSWORD"):
     if key not in present:
         value = secrets.token_urlsafe(32)
         if key == "DEMO_PASSWORD":

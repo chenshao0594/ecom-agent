@@ -69,9 +69,11 @@ class Receiver(BaseHTTPRequestHandler):
             event = json.loads(self.body(2048) or b"")
         except (ValueError, UnicodeError):
             return self.reply(400)
-        if not isinstance(event, dict) or set(event) != {"id", "tenant", "category", "revision", "amount"}:
+        if not isinstance(event, dict) or set(event) - {"escalated"} != {"id", "tenant", "category", "revision", "amount"}:
             return self.reply(400)
-        if (event["id"] != key or not isinstance(event["tenant"], str)
+        if ("escalated" in event and event["escalated"] is not True
+                or "escalated" in event and event["amount"] == 0
+                or event["id"] != key or not isinstance(event["tenant"], str)
                 or not isinstance(event["category"], str)
                 or type(event["revision"]) is not int or event["revision"] < 1
                 or type(event["amount"]) is not int or event["amount"] < 0):

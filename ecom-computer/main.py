@@ -309,5 +309,7 @@ async def health():
             raise HTTPException(503, "卖家桌面调度已停止")
         busy = len(desktop.desks) >= 2
         last = app.state.last_claim
+        if desktop.PRIVATE_WORKSPACE:
+            status["workspace"] = desktop.PRIVATE_WORKSPACE
         status.update(busy=busy, polling=last is not None and monotonic() - last < 15)
     return status

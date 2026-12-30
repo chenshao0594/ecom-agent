@@ -18,6 +18,9 @@ type Stock = {
   run_id: string
 }
 type Site = {
+  blockers: string[]
+  draftCurrency: string
+  stockIssues: string[]
   id: string
   enabled: boolean
   market: string
@@ -73,6 +76,14 @@ const view = ref<View>(),
   busy = ref(false),
   error = ref(''),
   editing = ref(false)
+const targets = computed(() => view.value?.sites.filter((s) => s.shop_id !== view.value?.link.shop_id) ?? [])
+const ready = computed(() => targets.value.filter((s) => !s.blockers.length))
+const pendingOnly = ref(false)
+const visibleSites = computed(() =>
+  pendingOnly.value && targets.value.length
+    ? targets.value.filter((s) => s.blockers.length || s.stockIssues.length)
+    : view.value?.sites,
+)
 const target = ref(''),
   code = ref(''),
   pools = ref<Record<string, string>>({})
@@ -200,9 +211,30 @@ onMounted(() => act('read'))
       </p>
       <strong v-if="view.total != null">授权范围去重可售 {{ view.total }} 件</strong>
       <p v-for="msg in view.issues" :key="msg" class="alert">{{ msg }}，暂停汇总。</p>
-      <article class="inset" v-for="site in view.sites" :key="site.id">
+      <section v-if="targets.length" aria-label="跨站准备检查">
+        <div class="actions">
+          <strong>跨站准备检查 · {{ ready.length }} / {{ targets.length }} 份目标档案可进入申请</strong>
+          <button :disabled="busy || editing" @click="act('read')">重新检查所有站点</button>
+          <button :aria-pressed="pendingOnly" @click="pendingOnly = !pendingOnly">
+            {{ pendingOnly ? '显示全部站点' : '只看待处理目标' }}
+          </button>
+        </div>
+        <p>
+          仅检查可见目标的店铺状态、本地草案和库存快照。库存提醒不阻止准备申请。各站的类目、图片、资质仍须逐项核验和审批。
+        </p>
+        <p v-if="pendingOnly && !visibleSites?.length">当前没有待处理的目标档案。</p>
+      </section>
+      <article class="inset" v-for="site in visibleSites" :key="site.id">
         <strong>{{ site.market }} · {{ site.name }} · {{ site.sku }} / {{ site.spec }}</strong>
         <p>{{ site.title || '暂无内部刊登草案' }} · v{{ site.draft_version }}</p>
+        <template v-if="site.shop_id !== view.link.shop_id">
+          <p v-if="site.blockers.length" class="alert">{{ site.blockers.join('，') }}</p>
+          <p v-else>本站文案符合基础要求</p>
+          <small>
+            {{ site.draftCurrency ? '新建草稿币种 ' + site.draftCurrency : '本站暂不支持新建平台草稿' }}
+          </small>
+          <p v-for="msg in site.stockIssues" :key="msg" class="alert">{{ msg }}</p>
+        </template>
         <p v-for="w in site.stock" :key="w.warehouse_id">
           {{ w.source_mode === 'DEMO' ? '合成演示' : '卖家授权' }} · TikTok Shop {{ w.sku_id }} /
           {{ w.warehouse_id }} · {{ w.available_qty }} 件 · 库存池 {{ w.pool }}
@@ -215,8 +247,7 @@ onMounted(() => act('read'))
         <button
           v-if="
             site.id !== product &&
-            site.enabled &&
-            site.title &&
+            !site.blockers.length &&
             site.shop_id !== view.link.shop_id &&
             can('ecom:action:create') &&
             can('ecom:action:query')

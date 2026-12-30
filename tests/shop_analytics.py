@@ -1,5 +1,6 @@
 """Signed product, video and LIVE performance, shop isolation and mobile filtering."""
 import os
+from datetime import date, timedelta
 from playwright.sync_api import sync_playwright, expect
 from pilot import BASE, User, setting
 from workspace_ui import sign_in
@@ -14,7 +15,7 @@ shop = "/shops/us/tiktok"
 conn = next(x for x in user.api("GET",shop)["connections"] if x["source_mode"]=="DEMO")
 url = shop+"/"+conn["id"]+"/analytics/"
 reports = {}
-for kind in ["PRODUCTS", "VIDEOS", "LIVES", "LIVE_MARKETING", "LIVE_AFFILIATE"]:
+for kind in ["PRODUCTS", "SKUS", "VIDEOS", "LIVES", "LIVE_MARKETING", "LIVE_AFFILIATE"]:
     path=url+kind
     if kind.startswith("LIVE_"):
         day=reports["LIVES"]["data"]["end"]
@@ -35,6 +36,12 @@ for kind in ["PRODUCTS", "VIDEOS", "LIVES", "LIVE_MARKETING", "LIVE_AFFILIATE"]:
     reports[kind]=snapshot
 
 user.api("GET",url+"PRODUCTS?id="+reports["VIDEOS"]["id"],status=404)
+skus=reports["SKUS"]
+assert skus["data"]["rows"][0]["product"]=="7001" and skus["data"]["rows"][0]["gmv"]==360
+assert "items" not in skus["data"]["rows"][2]
+stock=skus["stock"]["bySku"]
+assert stock["8101"]["available"]==256 and stock["8101"]["warehouses"]==2
+assert stock["8103"]["available"]==0
 rows=reports["PRODUCTS"]["data"]["rows"]
 assert rows[0]["ctr"]==8.33 and rows[0]["cart"]==24 and "ctr" not in rows[2]
 def inspect(kind, item):
@@ -51,7 +58,18 @@ def inspect(kind, item):
     assert snapshot["mode"] == "DEMO" and snapshot["detail"]["request_id"] != receipt["request"]
     return snapshot["data"]
 
+path=url+"SCORES"
+reports["SCORES"]=user.api("GET",path)
+assert len(reports["SCORES"]["requests"])==3
+a,b,c=reports["SCORES"]["data"]["rows"]
+assert a["score"]==4.6 and a["share"]==0.75 and b["orders"]==25 and c.get("score") is None
+assert user.api("POST",path+"/current")["reused"]
+reader.api("POST",path+"/current",status=403)
+other.api("GET",path,status=404)
+user.api("GET",path+"?id="+reports["PRODUCTS"]["id"],status=404)
+user.api("PUT",path+"/schedule?enabled=true",status=400)
 score = inspect("PRODUCTS", "7001")
+assert inspect("SCORES","7001")==score
 assert score["ONRR"]["value"] == 1.2 and score["PRR"]["target"] == 95
 assert score["NBFR"].get("value") is None
 assert inspect("PRODUCTS", "7003") == {}
@@ -78,12 +96,41 @@ assert all("comments" not in row and "likes" not in row for row in affiliate["da
 assert any("views" not in row and "ctr" not in row for row in affiliate["data"]["rows"])
 top = reports["VIDEOS"]["data"]["creators"][0]
 assert top["id"]=="C1" and top["videos"]==2 and top["gmv"]==270 and top["orders"]==9
+# Read a different day and then re-read the original. Each execution has a distinct receipt.
+today=reports["SKUS"]["data"]["start"]
+prior=(date.fromisoformat(today)-timedelta(days=1)).isoformat()
+old=user.api("POST",url+"SKUS?start="+prior+"&end="+prior)["id"]
+user.api("POST",url+"SKUS?start="+today+"&end="+today)
+user.api("POST",url+"SKUS?start="+today+"&end="+today)
+usage="/operations/analytics?shop=us"
+reader.api("GET",usage,status=403)
+log=user.api("GET",usage)["rows"]
+sku_reads=[r for r in log if r["step"]=="SKUS"]
+assert sku_reads[0]["run_id"]!=sku_reads[1]["run_id"] and sku_reads[0]["target"]==sku_reads[1]["target"]
+assert sku_reads[2]["target"]==conn["id"]+"~SKUS~"+old
+assert all(r["elapsed_ms"]>=0 for r in log)
+assert not any(conn["id"] in r["target"] for r in other.api("GET",usage)["rows"])
 with sync_playwright() as pwctx:
     browser=pwctx.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None)
     page=browser.new_page(viewport={"width":390,"height":844})
     page.goto(BASE)
     sign_in(page,"admin",pw)
     page.get_by_role("link",name="平台同步与对账",exact=True).first.click()
+    board=page.get_by_role("region",name="全店商品评分")
+    board.get_by_role("button",name="读取全店评分").click()
+    expect(board).to_contain_text("沿用原版本")
+    board.get_by_label("低分优先").check()
+    expect(board.locator("article").first).to_contain_text("3.1 / 5")
+    expect(board.locator("article").last).to_contain_text("未出分")
+    board.get_by_label("筛选评分商品或编号").fill("压缩")
+    expect(board.locator("article")).to_have_count(1)
+    expect(board).to_contain_text("占比 75%")
+    skus=page.get_by_role("region",name="SKU 表现",exact=True)
+    skus.get_by_label("筛选 SKU 或商品编号").fill("7001")
+    expect(skus.locator("article")).to_have_count(1)
+    expect(skus).to_contain_text("SKU 8101")
+    expect(skus).to_contain_text("可售 256 件")
+    expect(skus).to_contain_text("GMV 360 USD")
     products=page.get_by_role("region",name="商品表现",exact=True)
     expect(products).to_contain_text("点击率 —")
     products.get_by_label("筛选商品编号").fill("7001")
@@ -91,6 +138,8 @@ with sync_playwright() as pwctx:
     products.get_by_text("商品评分与评价指标",exact=True).click()
     products.get_by_role("button",name="读取商品评分",exact=True).click()
     expect(products).to_contain_text("订单差评率 1.2%")
+    expect(products).to_contain_text("单项得分 4.1 / 5")
+    expect(products).to_contain_text("权重 35%")
     expect(products).to_contain_text("非买家原因退货退款率 未提供")
     expect(products).to_contain_text("数据未变，复用历史版本")
     videos=page.get_by_role("region",name="视频与达人表现")
@@ -132,5 +181,23 @@ with sync_playwright() as pwctx:
     affiliate.get_by_text("查看平台请求记录",exact=False).first.click()
     expect(affiliate).to_contain_text("AFFILIATE_ACCOUNTS")
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+    def records():
+        page.goto(BASE+"/#/voyage/tasks")
+        panel=page.get_by_role("region",name="操作用量")
+        panel.get_by_label("操作类型").select_option("analytics")
+        return panel
+
+    row=records().get_by_role("button",name="SKU 表现").filter(has_text=prior).first
+    expect(row).to_contain_text("0 Token")
+    expect(row).to_contain_text("耗时")
+    row.click()
+    expect(skus.get_by_label("版本历史")).to_have_value(old)
+    records().get_by_role("button",name="单品评分 7001").first.click()
+    expect(products).to_contain_text("订单差评率 1.2%")
+    expect(products.get_by_label("筛选商品编号")).to_have_value("7001")
+    records().get_by_role("button",name="联盟达人直播表现").first.click()
+    expect(affiliate.get_by_label("直播账号类型")).to_have_value("LIVE_AFFILIATE")
+    expect(affiliate).to_contain_text("联盟达人 · 打包技巧直播")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
     browser.close()
-print("商品、直播和视频签名分页、跨企业隔离、指标计算、达人汇总、多商品防重复及手机筛选通过")
+print("全店评分、SKU 表现和分仓库存、商品/视频/直播报表、权限、用量记录精确跳转及手机筛选通过")

@@ -51,7 +51,7 @@ async def permissions(owner, tenant):
     form = {"requestId": str(uuid4()), "mode": "DEMO"}
     viewer.api("GET", PATH + "/readiness", status=403)
     health = owner.api("GET", PATH + "/readiness")
-    assert set(health) == {"state", "sandbox"} and isinstance(health["sandbox"], bool)
+    assert set(health) == {"state", "sandbox", "dedicated"} and not health["dedicated"] and isinstance(health["sandbox"], bool)
     assert health["state"] in ("READY", "BUSY")
     viewer.api("POST", PATH, json=form, status=403)
     result = owner.api("POST", PATH, json=form)

@@ -50,12 +50,26 @@ class SellerLoginTest {
         return s.scoped(tenant,()->login.action("us",tenant,session,job,command));
     }
     String status() { return (String)s.one("select state from seller_login where tenant=? and id=?",tenant,job).get("state"); }
+    @Test void reservedWorkspaceCannotFallBackToASharedDesktop() {
+        var routes=new DesktopRouting(tenant,"http://shared","http://dedicated");
+        job=start(id());
+        assertThat(login.claim(List.of(),routes.assigned(),false)).isEmpty();
+        assertThat(login.claim(List.of(),"other",true)).isEmpty();
+        assertThat(status()).isEqualTo("QUEUED");
+        assertThatThrownBy(()->routes.check(()->DesktopRouting.SHARED,tenant)).hasMessageContaining("403");
+        assertThatThrownBy(()->routes.check(()->DesktopRouting.PRIVATE,"other")).hasMessageContaining("403");
+        routes.check(()->DesktopRouting.PRIVATE,tenant);
+        assertThat(routes.path(tenant,"/desktop/channel")).isEqualTo("/private-desktop/channel");
+        assertThat(routes.path("other","/desktop/channel")).isEqualTo("/desktop/channel");
+        assertThat(login.claim(List.of(),routes.assigned(),true).get("id")).isEqualTo(job);
+        action("stop");
+    }
     @Test void queuedDesktopHasNoWorkerHeartbeatUntilClaim() {
         job=start(id());
         s.db.update("update seller_login set heartbeat=timestampadd(second,-1,current_timestamp) where tenant=?",tenant);
         login.reap();
         assertThat(status()).isEqualTo("QUEUED");
-        assertThat(login.claim(java.util.List.of()).get("id")).isEqualTo(job);
+        assertThat(login.claim(java.util.List.of(),"",false).get("id")).isEqualTo(job);
         s.db.update("update seller_login set heartbeat=timestampadd(second,-1,current_timestamp) where tenant=?",tenant);
         login.reap();
         assertThat(status()).isEqualTo("STOPPED");
@@ -94,7 +108,7 @@ class SellerLoginTest {
         settings.put("locale","fr-BE");
         Files.writeString(file,s.encode(settings));
         job=s.scoped(tenant,()->service.start("us",tenant,session,"LIVE",id())).get("id");
-        var claim=service.claim(List.of());
+        var claim=service.claim(List.of(),"",false);
         assertThat(claim.get("id")).isEqualTo(job);
         assertThat(claim.get("region")).isEqualTo(Map.of("locale","fr-BE","zone","Europe/Brussels"));
         s.scoped(tenant,()->service.action("us",tenant,session,job,"stop"));
@@ -112,8 +126,8 @@ class SellerLoginTest {
         job=start(key);
         assertThat(start(key)).isEqualTo(job);
         assertThatThrownBy(()->start(id())).hasMessageContaining("已有登录任务");
-        assertThat(login.claim(java.util.List.of(tenant))).isEmpty();
-        var claim=login.claim(java.util.List.of("other"));
+        assertThat(login.claim(java.util.List.of(tenant),"",false)).isEmpty();
+        var claim=login.claim(java.util.List.of("other"),"",false);
         assertThat(claim.get("id")).isEqualTo(job);
         assertThat(claim.get("region")).isEqualTo(Map.of("locale","en-US","zone","UTC"));
         nonce=(String)claim.get("nonce");

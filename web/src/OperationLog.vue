@@ -7,6 +7,7 @@ import { api, states, time } from './api'
 import { consumption, duration, type Meter } from './metering'
 type Row = Meter & {
   step: string
+  entity_id?: string
   target?: string
   task_id?: string
   run_id: string
@@ -37,6 +38,13 @@ const list = ref<Row[]>([]),
 const steps: Record<string, string> = {
   TRIAL: '模型评测',
   ...actionNames,
+  PRODUCTS: '商品表现',
+  SKUS: 'SKU 表现',
+  SCORES: '全店商品评分',
+  VIDEOS: '视频与达人表现',
+  LIVES: '官方账号直播表现',
+  LIVE_MARKETING: '营销账号直播表现',
+  LIVE_AFFILIATE: '联盟达人直播表现',
   SYNC: '订单与库存同步',
   SETTLEMENT: '卖家结算',
   RESEARCH: '选品分析',
@@ -50,6 +58,7 @@ const outcomes: Record<string, string> = {
   ...states,
   ...actionStates,
   SUCCEEDED: '已完成',
+  REUSED: '已复用结果',
   STOPPED: '已停止',
   CAPTURED: '已采集',
   EXPIRED: '已过期',
@@ -118,7 +127,7 @@ async function open(row: Row) {
     }
     return
   }
-  if (row.target) return emit('open', row.target, source.value)
+  if (row.target) return emit('open', row.target, source.value === 'analytics' ? 'sync' : source.value)
   if (!row.task_id) return
   if (p.tenant && p.tenantId != null)
     window.open(taskResult(p.tenant, p.tenantId, row.task_id), '_blank', 'noopener')
@@ -137,6 +146,16 @@ async function open(row: Row) {
         <option value="tasks">选品与采集</option>
         <option value="trials" v-if="tenant && can('system:usage:configure')">模型评测</option>
         <option value="sync" v-if="syncEnabled && can('ecom:sync:query')">订单、库存与结算</option>
+        <option
+          value="analytics"
+          v-if="
+            syncEnabled &&
+            can('ecom:sync:query') &&
+            ['performance', 'creators', 'live'].some((k) => can('ecom:sync:' + k))
+          "
+        >
+          店铺经营报表
+        </option>
         <option value="actions" v-if="actionsEnabled && can('ecom:action:query')">审批与执行</option>
       </select>
       <label v-if="source === 'trials'" class="check">
@@ -156,7 +175,10 @@ async function open(row: Row) {
       <component :is="task ? 'div' : 'button'" class="entry" @click="!task && open(r)">
         <span class="grow">
           <strong>
-            {{ steps[r.step] }} {{ r.revision != null ? 'v' + r.revision : '' }} ·
+            {{
+              r.entity_id ? (r.step === 'VIDEOS' ? '视频看后搜 ' : '单品评分 ') + r.entity_id : steps[r.step]
+            }}
+            {{ r.revision != null ? 'v' + r.revision : '' }} ·
             {{ r.goal || '任务 ' + (r.task_id || r.run_id).slice(0, 8) }}
           </strong>
           <small>
@@ -180,7 +202,7 @@ async function open(row: Row) {
           {{
             source === 'tasks'
               ? '查看任务结果'
-              : source === 'sync'
+              : source === 'sync' || source === 'analytics'
                 ? '查看读取结果'
                 : source === 'trials'
                   ? selected === r.run_id

@@ -37,6 +37,7 @@ class AnalyticsSchedules {
     @PutMapping Object toggle(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                               @PathVariable Kind kind,Principal user,@RequestParam boolean enabled,
                               @RequestParam(defaultValue="") String source,@RequestParam(required=false) LocalDate from) {
+        if (kind==Kind.SCORES) throw bad("商品评分为当前快照，不能配置为历史日报");
         if (from!=null && (!enabled || !(kind.imported() || kind.live())))
             throw bad("仅投递和直播任务支持指定补读起始日期");
         if (enabled && kind.live() && !source.isBlank()) throw bad("直播只支持平台只读接口");

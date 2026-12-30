@@ -1,7 +1,6 @@
 package cn.ecom.pilot;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.prepost.PreAuthorize;
 
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -28,11 +27,11 @@ class SellerLoginApi {
     record Callback(@NotNull UUID state,@NotBlank @Size(max=4096) String code) {}
     private final Store s;
     private final SellerLogin login;
-    private final String desktopUrl;
+    private final DesktopRouting routes;
     private final HttpClient health=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1))
             .followRedirects(HttpClient.Redirect.NEVER).build();
-    SellerLoginApi(Store s,SellerLogin login,@Value("${SELLER_DESKTOP_URL:http://seller-desktop:8102}") String desktopUrl) {
-        this.s=s; this.login=login; this.desktopUrl=desktopUrl;
+    SellerLoginApi(Store s,SellerLogin login,DesktopRouting routes) {
+        this.s=s; this.login=login; this.routes=routes;
     }
     private <T> T scoped(String tenant,String shop,Principal user,boolean write,Supplier<T> body) {
         return s.feature(tenant,user.getName(),shop,write,"browser",()->{
@@ -46,6 +45,7 @@ class SellerLoginApi {
     Object status(@PathVariable String tenant,@PathVariable String shop,Principal user,@AuthenticationPrincipal LoginUser session) {
         return scoped(tenant,shop,user,false,()->login.status(shop,user.getName(),session.sessionHash()));
     }
+    record Status(String state,Boolean sandbox,boolean dedicated) {}
     record Readiness(String state,Boolean sandbox) {}
     private static final Readiness OFFLINE=new Readiness("OFFLINE",null);
     static Readiness decodeReadiness(JsonNode reply) {
@@ -56,13 +56,16 @@ class SellerLoginApi {
         String state=reply.get("busy").booleanValue()?"BUSY":reply.get("polling").booleanValue()?"READY":"POLLING_LOST";
         return new Readiness(state,reply.get("chromiumSandbox").booleanValue());
     }
-    private Readiness probeDesktop() {
+    private Readiness probeDesktop(String tenant) {
         try {
-            var request=HttpRequest.newBuilder(URI.create(desktopUrl).resolve("/health"))
+            var request=HttpRequest.newBuilder(URI.create(routes.url(tenant)).resolve("/health"))
                     .timeout(Duration.ofMillis(1600)).GET().build();
             var response=health.send(request,HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode()!=200 || response.body().length>4096) return OFFLINE;
-            return decodeReadiness(s.json.readTree(response.body()));
+            var result=s.json.readTree(response.body());
+            if (result==null || !result.path("workspace").asText("").equalsIgnoreCase(routes.dedicated(tenant)?routes.assigned():""))
+                return OFFLINE;
+            return decodeReadiness(result);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return OFFLINE;
@@ -70,11 +73,11 @@ class SellerLoginApi {
     }
     @PreAuthorize("@ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:login') and @ss.hasPermission('ecom:sync:connect')")
     @GetMapping(PUBLIC+"/readiness")
-    Readiness readiness(@PathVariable String tenant,@PathVariable String shop,Principal user) {
+    Status readiness(@PathVariable String tenant,@PathVariable String shop,Principal user) {
         // Opt-in only. Do not hold a transaction during the call or block ordinary status, login or stop.
         scoped(tenant,shop,user,false,()->true);
-        var result=probeDesktop();
-        return scoped(tenant,shop,user,false,()->result);
+        var result=probeDesktop(tenant);
+        return scoped(tenant,shop,user,false,()->new Status(result.state,result.sandbox,routes.dedicated(tenant)));
     }
     @PreAuthorize("@ss.hasPermission('ecom:sync:login')")
     @PostMapping(PUBLIC)
@@ -90,22 +93,27 @@ class SellerLoginApi {
             var result=login.action(shop,user.getName(),session.sessionHash(),id,command);
             if (!command.equals("ticket")) return result;
             var ticket=new java.util.LinkedHashMap<String,Object>(result);
-            ticket.put("path",session.desktopPath());
+            ticket.put("path",routes.path(tenant,session.desktopPath()));
             return ticket;
         });
     }
     @PostMapping(INTERNAL+"/claim")
-    Object claim(@RequestBody(required=false) List<String> full) { return login.claim(full==null?List.of():full); }
+    Object claim(@RequestBody(required=false) List<String> full,Principal worker) {
+        return login.claim(full==null?List.of():full,routes.assigned(),routes.privateWorker(worker));
+    }
     @PostMapping(JOB+"/{event:opened|scope|recover|ready|blocked|denied|invalid|unsupported|unavailable|configuration|throttled|restricted}")
-    Object event(@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@PathVariable String event) {
+    Object event(Principal worker,@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@PathVariable String event) {
+        routes.check(worker,tenant);
         return login.desktop(new SellerLogin.Ref(tenant,id,run),event);
     }
     @PostMapping(JOB+"/ticket")
-    Object ticket(@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@Valid @RequestBody Ticket body) {
+    Object ticket(Principal worker,@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@Valid @RequestBody Ticket body) {
+        routes.check(worker,tenant);
         return login.ticket(new SellerLogin.Ref(tenant,id,run),body.ticket.toString(),body.session,body.connect);
     }
     @PostMapping(JOB+"/complete")
-    void complete(@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@Valid @RequestBody Callback body) {
+    void complete(Principal worker,@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@Valid @RequestBody Callback body) {
+        routes.check(worker,tenant);
         login.complete(new SellerLogin.Ref(tenant,id,run),body.state.toString(),body.code);
     }
 }

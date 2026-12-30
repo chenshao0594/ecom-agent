@@ -8,6 +8,13 @@ import static cn.ecom.pilot.Store.conflict;
 
 /** Validate the existing seller draft. Listing requests update copy only. */
 final class ListingRules {
+    static List<String> copyIssues(String title,String description) {
+        var issues=new ArrayList<String>();
+        if (title.isBlank() || title.strip().length()>255) issues.add("草案标题须为 1 至 255 字");
+        if (description.isBlank() || description.strip().length()>10000) issues.add("草案描述须为 1 至 10000 字");
+        return issues;
+    }
+
     static String draftCurrency(String market) {
         return switch (market) {
             case "US" -> "USD";

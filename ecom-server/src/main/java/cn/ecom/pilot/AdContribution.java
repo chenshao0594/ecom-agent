@@ -62,7 +62,7 @@ class AdContribution {
     record Preview(Report report,int revision,String digest) {}
     record Save(@NotNull @Valid Assignment input,@NotNull @Min(0) Integer revision,
                 @NotBlank @Pattern(regexp="[0-9a-f]{64}") String digest) {}
-    record Archive(int revision,int latest,Instant checkedAt,String actor,Report report) {}
+    record Archive(int revision,int latest,Instant checkedAt,String actor,Report report,boolean current) {}
 
     @PreAuthorize(READ)
     @PostMapping("/preview")
@@ -80,7 +80,7 @@ class AdContribution {
                    @RequestParam(required=false) Integer revision,Principal actor) {
         return visible(tenant,shop,id,actor.getName(),false,src->{
             int latest=latest(src);
-            if (revision==null && latest==0) return new Archive(0,0,null,"",null);
+            if (revision==null && latest==0) return new Archive(0,0,null,"",null,false);
             return archive(src,revision==null?latest:revision,latest);
         });
     }
@@ -133,7 +133,8 @@ class AdContribution {
                 """.formatted(String.join(",",Collections.nCopies(ids.size(),"?")),
                         s.scope(src.actor,"material","created_by")),Integer.class,params.toArray());
         if (count!=ids.size()) throw conflict("复算依据不可见，请核对资料权限");
-        return new Archive(revision,latest,((Timestamp)row.get("checked_at")).toInstant(),(String)row.get("actor"),report);
+        return new Archive(revision,latest,((Timestamp)row.get("checked_at")).toInstant(),(String)row.get("actor"),report,
+                revision==latest && current(s,src.shop,src.trial,src.zone,src.sku,src.spec,report));
     }
 
     private void claims(Source src,int revision,Report report) {
@@ -171,6 +172,26 @@ class AdContribution {
         return result;
     }
 
+    // Internal validity check only. No ledger data is ever copied to a budget proposal.
+    static boolean current(Store s,String shop,Trial trial,String zone,String sku,String spec,Report report) {
+        if (!zone.equals(report.zone)) return false;
+        var members=new TreeMap<String,Boolean>();
+        for (var line:report.orders) members.put(line.order,line.exposed);
+        try {
+            var days=daily(s,shop,trial,zone);
+            if (days.size()!=report.daily.size()) return false;
+            for (var day:report.daily) {
+                var row=days.get(day.day);
+                if (row==null || !day.id.equals(row.get("id")) || !Objects.equals(day.revision,row.get("revision"))
+                        || day.spend.compareTo((BigDecimal)row.get("spend"))!=0) return false;
+            }
+            // Compare immutable material/line references as well as the amounts, even for hidden corrections.
+            return report.orders.equals(orders(s,shop,trial,sku,spec,members,"1=1"));
+        } catch (org.springframework.web.server.ResponseStatusException changed) {
+            return false;
+        }
+    }
+
     private Report calculate(Source src,Assignment input) {
         var trial=src.trial;
         if (!src.zone.equals(src.result.path("timeZone").asText()) || !src.result.hasNonNull("assessedOn")
@@ -184,15 +205,15 @@ class AdContribution {
             var data=e.getValue();
             return new Day(e.getKey(),(String)data.get("id"),(int)data.get("revision"),(BigDecimal)data.get("spend"));
         }).toList();
-        return summarize(trial,src.zone,orders(src,members),days);
+        return summarize(trial,src.zone,orders(s,src.shop,trial,src.sku,src.spec,members,s.scope(src.actor,"material","m.created_by")),days);
     }
 
-    private List<Order> orders(Source src,SortedMap<String,Boolean> members) {
+    private static List<Order> orders(Store s,String shop,Trial trial,String sku,String spec,SortedMap<String,Boolean> members,String scope) {
         // Rank revisions before applying the period, SKU, currency or material scope. A hidden
         // correction must never silently bring a superseded visible amount back into a result.
         String markers=String.join(",",Collections.nCopies(members.size(),"?"));
         var cutoff=Timestamp.from(Instant.now());
-        var params=new ArrayList<Object>(List.of(s.tenant(),src.shop,cutoff,cutoff));
+        var params=new ArrayList<Object>(List.of(s.tenant(),shop,cutoff,cutoff));
         params.addAll(members.keySet());
         var rows=s.db.queryForList("""
                 with versions as (
@@ -204,18 +225,18 @@ class AdContribution {
                 )
                 select a.* from latest_items a join material m on m.tenant=a.tenant and m.shop_id=a.shop_id and m.id=a.material_id
                 where m.kind='SALES' and %s
-                """.formatted(markers,s.scope(src.actor,"material","m.created_by")),params.toArray());
+                """.formatted(markers,scope),params.toArray());
         boolean single=s.db.queryForObject("select count(*) from product where tenant=? and shop_id=? and sku=?",
-                Integer.class,s.tenant(),src.shop,src.sku)==1;
+                Integer.class,s.tenant(),shop,sku)==1;
         var known=new TreeMap<String,Order>();
         for (var r:rows) {
             String id=(String)r.get("order_id");
             LocalDate date=LocalDate.parse(r.get("business_date").toString());
             if (!members.containsKey(id) || ((Number)r.get("line_count")).intValue()!=1
                     || !Integer.valueOf(1).equals(r.get("quantity")) || r.get("refunded")==null
-                    || date.isBefore(src.trial.start()) || date.isAfter(src.trial.end())
-                    || !src.trial.currency().equals(r.get("currency")) || !src.sku.equals(r.get("sku"))
-                    || !(src.spec.equals(r.get("spec")) || single && "".equals(r.get("spec"))))
+                    || date.isBefore(trial.start()) || date.isAfter(trial.end())
+                    || !trial.currency().equals(r.get("currency")) || !sku.equals(r.get("sku"))
+                    || !(spec.equals(r.get("spec")) || single && "".equals(r.get("spec"))))
                 throw conflict("核对失败，请检查订单的日期、币种、商品规格、单行单件及退款标记");
             var direct=((BigDecimal)r.get("product_cost")).add((BigDecimal)r.get("logistics"))
                     .add((BigDecimal)r.get("fees")).add((BigDecimal)r.get("after_sale"));

@@ -11,6 +11,11 @@ class ListingRulesTest {
         assertThat(ListingRules.draftCurrency("US")).isEqualTo("USD");
         assertThat(ListingRules.draftCurrency("ZZ")).isEmpty();
     }
+    @Test void destinationCopyUsesTheSameRequirementsAsPublish() {
+        assertThat(ListingRules.copyIssues("  ","")).hasSize(2);
+        assertThat(ListingRules.copyIssues("a".repeat(256),"abc")).hasSize(1);
+        assertThat(ListingRules.copyIssues("a".repeat(255),"b".repeat(10000))).isEmpty();
+    }
     final ObjectMapper json=new ObjectMapper();
     @Test void registerRequiresExactStoreFilesAndUnexpiredIndependentRecord() throws Exception {
         var t=new ActionGateway.Target("a","us","US",ActionGateway.Kind.PUBLISH,ActionGateway.Mode.DEMO,"store","7901","8901");

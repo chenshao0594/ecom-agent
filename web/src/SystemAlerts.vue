@@ -17,6 +17,11 @@ type EventRow = {
   ack_at: string | null
   delivery: string
   attempts: number
+  assignee?: string
+  assigned_by?: string
+  assignment_version: number
+  escalated_version?: number
+  respond_by?: string
   status_code: number | null
   sent_at: string | null
 }
@@ -46,6 +51,8 @@ const busy = ref(false),
   tenant = ref(''),
   history = ref(false),
   page = ref(0)
+const assignees = ref<Record<string, string>>({})
+const minutes = ref<Record<string, number>>({})
 const notes = ref<Record<string, string>>({})
 async function load(action = '', row?: EventRow, offset = 0) {
   if (busy.value) return
@@ -61,7 +68,15 @@ async function load(action = '', row?: EventRow, offset = 0) {
       await api(
         endpoint + '/' + row.id + '/' + action,
         'POST',
-        action === 'ack' ? { note: notes.value[row.id] } : undefined,
+        action === 'ack'
+          ? { note: notes.value[row.id], version: row.assignment_version }
+          : action === 'assign'
+            ? {
+                assignee: assignees.value[row.id],
+                minutes: minutes.value[row.id] ?? 30,
+                version: row.assignment_version,
+              }
+            : undefined,
       )
     view.value = await api<View>(
       endpoint +
@@ -73,6 +88,10 @@ async function load(action = '', row?: EventRow, offset = 0) {
         offset,
     )
     page.value = offset
+    if (action === 'assign' && row) {
+      delete assignees.value[row.id]
+      delete minutes.value[row.id]
+    }
     if (action === 'ack' && row) delete notes.value[row.id]
   } catch (e) {
     error.value = (e as Error).message
@@ -101,7 +120,7 @@ onMounted(() => load())
     </div>
     <p>
       每 30
-      秒按企业检查执行回执、模型用量、排队、日报与资料归档。异常对象变化会生成新版。确认仅登记跟进，异常清零后自动恢复。
+      秒按企业检查执行回执、模型用量、排队、日报与资料归档。异常对象变化会生成新版。每次分派超时未确认时升级一次。确认仅登记跟进，异常清零后自动恢复。
     </p>
     <div class="actions">
       <label>
@@ -148,6 +167,33 @@ onMounted(() => load())
           </template>
           <template v-if="r.sent_at">· {{ time(r.sent_at) }}</template>
         </p>
+        <p v-if="r.respond_by">
+          {{ r.assigned_by }} 分派给 {{ r.assignee }} · 响应截止 {{ time(r.respond_by) }}
+        </p>
+        <p v-if="r.escalated_version" class="alert">第 {{ r.escalated_version }} 次分派超时，已升级</p>
+        <form
+          v-if="r.is_current && r.amount && !r.ack_at && can('system:usage:configure')"
+          class="actions"
+          @submit.prevent="load('assign', r, page)"
+        >
+          <label>
+            值班平台账号
+            <input v-model.trim="assignees[r.id]" maxlength="64" required placeholder="有处理权限的账号" />
+          </label>
+          <label>
+            响应时限（分钟）
+            <input
+              type="number"
+              min="1"
+              max="1440"
+              step="1"
+              :value="minutes[r.id] ?? 30"
+              @input="minutes[r.id] = Number(($event.target as HTMLInputElement).value)"
+              required
+            />
+          </label>
+          <button :disabled="busy || !assignees[r.id]">{{ r.assignee ? '重新分派' : '分派告警' }}</button>
+        </form>
         <p v-if="r.ack_at">{{ time(r.ack_at) }} · {{ r.actor }} 已确认 · {{ r.note }}</p>
         <div v-if="r.is_current && can('system:usage:configure')" class="actions">
           <template v-if="r.amount && !r.ack_at">

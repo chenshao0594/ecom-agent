@@ -4,6 +4,8 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, shopDay, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
 import ShopSignals from './ShopSignals.vue'
+import { analyticsLink } from './analyticsLink'
+import ProductScores from './ProductScores.vue'
 import ShopAnalytics from './ShopAnalytics.vue'
 import FinanceCycles from './FinanceCycles.vue'
 import CampaignPanel from './CampaignPanel.vue'
@@ -503,9 +505,26 @@ onUnmounted(() => {
       :path="url + '/' + connection.id + '/ads'"
       :enabled="shop.enabled && connection.enabled"
     />
+    <ProductScores
+      :focus="analyticsLink(initialConnection, connection.id, 'SCORES')"
+      v-if="can('ecom:sync:performance') && can('ecom:sync:reviews')"
+      :key="'scores-' + connection.id"
+      :path="url + '/' + connection.id"
+      :enabled="shop.enabled && connection.enabled"
+    />
+    <ShopAnalytics
+      v-if="can('ecom:sync:performance')"
+      :key="'skus-' + connection.id"
+      :focus="analyticsLink(initialConnection, connection.id, 'SKUS')"
+      kind="SKUS"
+      :path="url + '/' + connection.id"
+      :enabled="shop.enabled && connection.enabled"
+      :yesterday="regionDay(1)"
+    />
     <ShopAnalytics
       v-if="can('ecom:sync:performance')"
       :key="'products-' + connection.id"
+      :focus="analyticsLink(initialConnection, connection.id, 'PRODUCTS')"
       kind="PRODUCTS"
       :path="url + '/' + connection.id"
       :enabled="shop.enabled && connection.enabled"
@@ -514,6 +533,7 @@ onUnmounted(() => {
     <ShopAnalytics
       v-if="can('ecom:sync:creators')"
       :key="'videos-' + connection.id"
+      :focus="analyticsLink(initialConnection, connection.id, 'VIDEOS')"
       kind="VIDEOS"
       :market="shop.market"
       :path="url + '/' + connection.id"
@@ -523,6 +543,7 @@ onUnmounted(() => {
     <ShopAnalytics
       v-if="can('ecom:sync:live')"
       :key="'lives-' + connection.id"
+      :focus="analyticsLink(initialConnection, connection.id, 'LIVES')"
       kind="LIVES"
       :path="url + '/' + connection.id"
       :enabled="shop.enabled && connection.enabled"

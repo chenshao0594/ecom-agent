@@ -17,7 +17,9 @@ class AuthController {
     private final Store s;
     private final TenantService tenants;
     private final AdminAuthService auth;
-    AuthController(Store s,TenantService tenants,AdminAuthService auth) {
+    private final DesktopRouting routes;
+    AuthController(Store s,TenantService tenants,AdminAuthService auth,DesktopRouting routes) {
+        this.routes=routes;
         this.s=s; this.tenants=tenants; this.auth=auth;
     }
     record AuthLoginReqVO(String username,String password,String captchaVerification) {}
@@ -59,9 +61,11 @@ class AuthController {
         if (result.code()==0 && tenant!=TenantService.PLATFORM && result.data() instanceof OAuth2TokenService.AuthLoginRespVO pair) {
             response.addHeader(HttpHeaders.SET_COOKIE,ResponseCookie.from("ECOM_DESKTOP","")
                     .httpOnly(true).path("/desktop").sameSite("Strict").maxAge(0).build().toString());
+            var path=LoginUser.desktopPath(tenant,pair.userId(),client(request));
+            if (routes.enabled()) path=routes.path(tenants.getTenant(tenant).workspace(),path);
             response.addHeader(HttpHeaders.SET_COOKIE,ResponseCookie.from("ECOM_DESKTOP",proof).httpOnly(true)
                     .secure(request.isSecure() || request.getHeader("Origin")!=null && request.getHeader("Origin").startsWith("https://"))
-                    .path(LoginUser.desktopPath(tenant,pair.userId(),client(request))).sameSite("Strict").build().toString());
+                    .path(path).sameSite("Strict").build().toString());
         }
         return result;
     }
@@ -74,7 +78,7 @@ class AuthController {
     @PostMapping("/auth/logout")
     AuthResult logout(@AuthenticationPrincipal LoginUser user,HttpServletRequest request,HttpServletResponse response) {
         if (!user.platform()) response.addHeader(HttpHeaders.SET_COOKIE,ResponseCookie.from("ECOM_DESKTOP","")
-                .httpOnly(true).path(user.desktopPath()).maxAge(0).sameSite("Strict").build().toString());
+                .httpOnly(true).path(routes.path(user.workspace(),user.desktopPath())).maxAge(0).sameSite("Strict").build().toString());
         return auth.logout(user,request.getRemoteAddr());
     }
     @PutMapping("/user/profile/update-password")

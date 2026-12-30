@@ -22,6 +22,7 @@ from rfb import probe, relay, terminate
 
 log = logging.getLogger("uvicorn.error")
 router = APIRouter()
+PRIVATE_WORKSPACE = os.getenv("SELLER_PRIVATE_WORKSPACE", "")
 desks = {}
 SELLER = ("tiktokshop.com", "tiktok-shops.com", "tiktokglobalshop.com", "tiktok.com")
 ASSETS = SELLER + ("tiktokcdn.com", "tiktokcdn-us.com", "tiktokv.com", "byteoversea.com",
@@ -291,7 +292,7 @@ async def worker(app, research):
                     try:
                         job = await post(app, "claim", saturated(research, desks))
                         app.state.last_claim = monotonic()
-                        if job:
+                        if job and (not PRIVATE_WORKSPACE or job["tenant"].lower() == PRIVATE_WORKSPACE.lower()):
                             display = next(i for i in (81, 82) if all(d.display != i for d in desks.values()))
                             desk = Desk(app, job, display)
                             desks[job["run"]] = desk
@@ -306,7 +307,7 @@ async def worker(app, research):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-@router.websocket("/desktop/{channel}")
+@router.websocket(("/private-desktop/" if PRIVATE_WORKSPACE else "/desktop/") + "{channel}")
 async def connect(ws: WebSocket, channel: str):
     host = ws.headers.get("host", "")
     origin = ws.headers.get("origin", "")

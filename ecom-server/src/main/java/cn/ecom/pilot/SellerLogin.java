@@ -164,11 +164,12 @@ class SellerLogin {
             throw conflict("登录配置已变更");
         return p;
     }
-    Map<String,?> claim(List<String> full) {
+    Map<String,?> claim(List<String> full,String assigned,boolean dedicated) {
         if (full.size()>2 || full.stream().anyMatch(Objects::isNull)) throw bad("执行器容量参数异常");
         var pending=s.db.queryForList("""
             select tenant,id from seller_login where active and state='QUEUED'
-            and tenant not in (?,?) order by seq limit 1""",full.isEmpty()?"":full.getFirst(),full.size()<2?"":full.getLast());
+            and tenant not in (?,?) and lower(tenant) %s lower(?) order by seq limit 1""".formatted(dedicated?"=":"<>"),
+                full.isEmpty()?"":full.getFirst(),full.size()<2?"":full.getLast(),assigned);
         if (pending.isEmpty()) return Map.of();
         var row=pending.getFirst();
         String tenant=(String)row.get("tenant"), id=(String)row.get("id");

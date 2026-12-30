@@ -41,7 +41,14 @@ const testOrders = ref(''),
   controlOrders = ref(''),
   certified = ref(false)
 type Preview = { report: Report; digest: string; revision: number }
-type Archive = { report: Report | null; revision: number; latest: number; actor: string; checkedAt: string }
+type Archive = {
+  current: boolean
+  report: Report | null
+  revision: number
+  latest: number
+  actor: string
+  checkedAt: string
+}
 const pending = ref<Preview>()
 const saved = ref<Archive>()
 const report = computed(() => pending.value?.report || saved.value?.report)
@@ -132,6 +139,9 @@ async function run(kind: 'preview' | 'history' | 'save', revision?: number) {
       <p>
         已保存 v{{ saved.revision }} / {{ saved.latest }} · {{ time(saved.checkedAt) }} · {{ saved.actor }}
         <strong v-if="saved.revision !== saved.latest">历史版本，仅供追溯</strong>
+        <strong v-else-if="!saved.current" class="alert">
+          复算依据已变化或不可用，关联预算已拦截。请核对订单与活动日报，重新复算并保存。
+        </strong>
       </p>
       <button v-if="saved.revision > 1" @click="run('history', saved.revision - 1)">上一版</button>
       <button v-if="saved.revision < saved.latest" @click="run('history', saved.revision + 1)">下一版</button>

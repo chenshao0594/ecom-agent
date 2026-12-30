@@ -172,4 +172,19 @@ class ShopInsightTest {
         assertThatThrownBy(this::read).hasMessageContaining("新版");
         assertThat(history(null).at("/detail/request_id").asText()).isEqualTo("fresh");
     }
+
+    @Test void separatesPercentagesFromWeightsAndScores() {
+        var data=s.json.createObjectNode();
+        var row=data.putArray("metrics").addObject().put("metric_code","ONRR").put("value","1.20")
+                .put("score","4.1").put("weight","0.35").put("top_quarter_value","0");
+        var rate=ShopInsight.scores(data,"7001").get("ONRR");
+        assertThat(rate.score()).isEqualByComparingTo("4.1");
+        assertThat(rate.weight()).isEqualByComparingTo("0.35");
+        assertThat(rate.top()).isEqualByComparingTo("0");
+        assertThat(rate.bottom()).isNull();
+        row.put("weight","35");
+        assertThatThrownBy(()->ShopInsight.scores(data,"7001")).hasMessageContaining("评分");
+        row.put("weight","1").put("score","5.1");
+        assertThatThrownBy(()->ShopInsight.scores(data,"7001")).hasMessageContaining("评分");
+    }
 }

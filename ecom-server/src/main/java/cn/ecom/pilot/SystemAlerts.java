@@ -12,7 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import static cn.ecom.pilot.Store.*;
 
-/** One snapshot per enterprise and condition. Only membership changes produce a new, immutable event. */
+/** One snapshot per enterprise and condition. Membership changes and overdue assignments each produce a new event. */
 @RestController
 @RequestMapping("/api/platform/usage/alerts")
 class SystemAlerts {
@@ -69,12 +69,19 @@ class SystemAlerts {
     @PreAuthorize(MANAGE)
     void refresh(Principal actor) {scan(actor.getName());}
 
+    private void lockScan() {
+        s.one("select id from alert_scan where id=1 for update");
+    }
     int scan(String actor) {
         return s.scoped("",()->{
-            s.one("select id from alert_scan where id=1 for update");
+            lockScan();
             Map<Key,Map<String,Object>> latest=new HashMap<>();
             Map<Key,Members> groups=new HashMap<>();
-            for (var row:s.db.queryForList("select id,tenant,category,revision,amount,members_digest from system_alert where is_current=true")) {
+            for (var row:s.db.queryForList("""
+                    select id,tenant,category,revision,amount,members_digest,assignee,assigned_by,respond_by,assignment_version,
+                    case when ack_at is null and respond_by<=current_timestamp(6)
+                         and assignment_version>coalesce(escalated_version,0) then 1 else 0 end overdue
+                    from system_alert where is_current=true""")) {
                 latest.put(key(row),row);
                 if (amount(row)>0) groups.put(key(row),new Members());
             }
@@ -94,7 +101,8 @@ class SystemAlerts {
                 var key=entry.getKey();
                 var before=latest.get(key);
                 String digest=entry.getValue().digest();
-                if (before!=null && digest.equals(before.get("members_digest"))) continue;
+                boolean escalate=before!=null && digest.equals(before.get("members_digest"));
+                if (escalate && ((Number)before.get("overdue")).intValue()==0) continue;
                 int revision=1;
                 if (before!=null) {
                     revision=(int)before.get("revision")+1;
@@ -104,9 +112,13 @@ class SystemAlerts {
                         where id=?""",before.get("id"));
                 }
                 s.db.update("""
-                    insert into system_alert(id,tenant,category,revision,amount,members_digest,is_current,destination,delivery,due_at)
-                    values(?,?,?,?,?,?,true,?,?,case when ?='PENDING' then current_timestamp(6) else null end)""",
-                        id(),key.tenant,key.category,revision,entry.getValue().count,digest,identity,state,state);
+                    insert into system_alert(id,tenant,category,revision,amount,members_digest,is_current,destination,delivery,due_at,
+                        assignee,assigned_by,respond_by,assignment_version,escalated_version)
+                    values(?,?,?,?,?,?,true,?,?,case when ?='PENDING' then current_timestamp(6) else null end,?,?,?,?,?)""",
+                        id(),key.tenant,key.category,revision,entry.getValue().count,digest,identity,state,state,
+                        escalate?before.get("assignee"):null,escalate?before.get("assigned_by"):null,
+                        escalate?before.get("respond_by"):null,escalate?before.get("assignment_version"):0,
+                        escalate?before.get("assignment_version"):null);
                 changed++;
             }
             s.db.update("update alert_scan set scanned_at=current_timestamp(6) where id=1");
@@ -125,6 +137,7 @@ class SystemAlerts {
             String filter=history?"":"and a.is_current=true and (a.amount>0 or a.delivery in ('FAILED','PENDING','SENDING'))";
             var rows=s.db.queryForList("""
                 select a.id,a.tenant,w.name,coalesce(t.login_name,w.id) as login_name,a.category,a.revision,a.amount,a.is_current,a.created_at,
+                a.assignee,a.assigned_by,a.respond_by,a.assignment_version,a.escalated_version,
                 a.actor,a.note,a.ack_at,a.delivery,a.attempts,a.due_at,a.status_code,a.sent_at
                 from system_alert a join workspace w on a.tenant=w.id
                 left join system_tenant t on w.id=t.workspace_id
@@ -139,16 +152,44 @@ class SystemAlerts {
         });
     }
 
-    record Ack(String note) {}
+    record Assignment(String assignee,int minutes,int version) {}
+    @PostMapping("/{event}/assign")
+    @PreAuthorize(MANAGE)
+    void assign(@PathVariable String event,@RequestBody Assignment input,Principal actor) {
+        String login=input.assignee==null?"":input.assignee.strip();
+        if (login.isEmpty() || login.length()>64 || input.minutes<1 || input.minutes>1440 || input.version<0)
+            throw bad("请填写值班平台账号和 1 至 1440 分钟的响应时限");
+        s.scoped("",()->{
+            lockScan();
+            var target=s.rbac.access(null,login);
+            if (target==null || !login.equals(target.identity().username())
+                    || !target.has("system:usage:query") || !target.has("system:usage:configure"))
+                throw bad("请使用有运行告警处理权限的在用平台账号");
+            if (s.db.update("""
+                update system_alert set assignee=?,assigned_by=?,assignment_version=assignment_version+1,
+                    respond_by=timestampadd(minute,?,current_timestamp(6))
+                where id=? and is_current=true and amount>0 and ack_at is null and assignment_version=?
+                and (respond_by is null or respond_by>current_timestamp(6) or escalated_version=assignment_version)""",
+                    login,actor.getName(),input.minutes,event,input.version)!=1) throw conflict("告警已变化或超时，请立即检查并刷新");
+            s.record("",actor.getName(),event,"分派运行告警给 "+login+"，限 "+input.minutes+" 分钟响应");
+            return null;
+        });
+    }
+
+    record Ack(String note,int version) {
+        Ack(String note) {this(note,0);}
+    }
     @PostMapping("/{event}/ack")
     @PreAuthorize(MANAGE)
     void acknowledge(@PathVariable String event,@RequestBody Ack input,Principal actor) {
         if (input.note==null || input.note.isBlank() || input.note.length()>240) throw bad("请填写 1 至 240 字的跟进说明");
         s.scoped("",()->{
+            lockScan();
             if (s.db.update("""
                 update system_alert set ack_at=current_timestamp(6),actor=?,note=?
-                where id=? and is_current=true and amount>0 and ack_at is null""",
-                    actor.getName(),input.note.strip(),event)!=1) throw conflict("告警已变化或已确认，请刷新");
+                where id=? and is_current=true and amount>0 and ack_at is null and assignment_version=?
+                and (respond_by is null or respond_by>current_timestamp(6) or escalated_version=assignment_version)""",
+                    actor.getName(),input.note.strip(),event,input.version)!=1) throw conflict("告警已变化、超时或已确认，请立即检查并刷新");
             s.record("",actor.getName(),event,"确认运行告警并登记跟进");
             return null;
         });

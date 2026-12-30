@@ -1,0 +1,31 @@
+# Optional overlay. Keep the same files and workspace binding on each deployment.
+services:
+  server:
+    environment:
+      SELLER_PRIVATE_WORKSPACE: ${SELLER_PRIVATE_WORKSPACE:?}
+      SELLER_PRIVATE_KEY: ${SELLER_PRIVATE_KEY:?}
+    networks: [private-desktop]
+  seller-private:
+    build: ./ecom-computer
+    init: true
+    read_only: true
+    tmpfs: [/tmp, /home/pwuser/.cache, /home/pwuser/.config]
+    shm_size: 256mb
+    security_opt: [no-new-privileges:true]
+    environment:
+      SERVER_URL: http://server:8080
+      BROWSER_ROLE: seller
+      SELLER_DESKTOP_KEY: ${SELLER_PRIVATE_KEY:?}
+      SELLER_PRIVATE_WORKSPACE: ${SELLER_PRIVATE_WORKSPACE:?}
+      CHROMIUM_SANDBOX: ${CHROMIUM_SANDBOX:-false}
+    networks: [private-desktop,private-sources]
+    healthcheck:
+      test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://127.0.0.1:8102/health', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  web:
+    networks: [private-desktop]
+networks:
+  private-desktop: {internal: true}
+  private-sources: {}

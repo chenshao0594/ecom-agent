@@ -17,6 +17,18 @@ class ShopAnalyticsTest {
         row.remove("creator");
         assertThat(creators(java.util.List.of(row))).isEmpty();
     }
+    @Test void skuUsesExactProductStringAndPreservesUnknownUnits() throws Exception {
+        var sku=(com.fasterxml.jackson.databind.node.ObjectNode)new ObjectMapper().readTree("""
+          {"product_id":1731952477466955800,"product_id_string":"1731952477466955784","sku_id":"1731952477466955790",
+           "gmv":{"amount":"125.50","currency":"USD"},"gross_sales":{"amount":"119","currency":"USD"},"sku_orders":1}""");
+        assertThat(metric(sku,Kind.SKUS)).containsEntry("id","1731952477466955790")
+                .containsEntry("product","1731952477466955784").containsEntry("orders",1L).doesNotContainKey("items");
+        ((com.fasterxml.jackson.databind.node.ObjectNode)sku.get("gross_sales")).put("currency","GBP");
+        assertThatThrownBy(()->metric(sku,Kind.SKUS)).hasMessageContaining("币种");
+        sku.remove("gross_sales");
+        sku.put("sku_id","011");
+        assertThatThrownBy(()->metric(sku,Kind.SKUS)).hasMessageContaining("编号");
+    }
     @Test void nextMorningTracksDaylightSavingInShopTime() {
         var day=java.time.LocalDate.of(2026,3,5);
         var before=AnalyticsSchedules.next(day,"America/Los_Angeles").toInstant();

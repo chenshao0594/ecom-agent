@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.*;
 @ActiveProfiles("test")
 class SystemAlertsTest {
     @Autowired Store s;
+    @Autowired TenantService tenants;
     @TempDir Path directory;
     final String tenant=Store.id();
     private SystemAlerts alerts;
@@ -82,6 +83,46 @@ class SystemAlertsTest {
         alerts=new SystemAlerts(s,demo);
         alerts.tick();
         return new AlertDelivery(s,demo);
+    }
+
+    @Test void assignedIncidentEscalatesOnceAndFencesOldAcknowledgementAndDelivery() {
+        var sender=begin();
+        String login="ops"+tenant.substring(0,8);
+        tenants.createUser(TenantService.PLATFORM,login,"disabled-in-test",false,"PLATFORM");
+        var old=sender.claim();
+        String id=old.event().id();
+        var duty=new SystemAlerts.Assignment(login,30,0);
+        assertThatThrownBy(()->alerts.assign(id,new SystemAlerts.Assignment("no-handler",5,0),()->"boss"))
+                .hasMessageContaining("平台账号");
+        alerts.assign(id,duty,()->"boss");
+        assertThatThrownBy(()->alerts.assign(id,duty,()->"second")).hasMessageContaining("刷新");
+        assertThatThrownBy(()->alerts.acknowledge(id,new SystemAlerts.Ack("旧状态"),()->"boss")).hasMessageContaining("刷新");
+        alerts.tick();
+        assertThat(events(false).getFirst()).containsEntry("assignment_version",1).containsEntry("assignee",login);
+        s.db.update("update system_alert set respond_by=current_timestamp(6) where id=?",id);
+        assertThatThrownBy(()->alerts.acknowledge(id,new SystemAlerts.Ack("刚超时",1),()->login)).hasMessageContaining("超时");
+        alerts.tick();
+        alerts.tick();
+        var current=events(false).getFirst();
+        assertThat(current).containsEntry("revision",old.event().revision()+1).containsEntry("escalated_version",1)
+                .containsEntry("assignee",login).containsEntry("assigned_by","boss");
+        assertThat(sender.complete(old,202)).isFalse();
+        var escalated=sender.claim();
+        assertThat(escalated.event().escalated()).isTrue();
+        assertThat(s.encode(escalated.event())).doesNotContain(login,"boss","assignee");
+        assertThat(sender.complete(escalated,202)).isTrue();
+        String latest=escalated.event().id();
+        alerts.assign(latest,new SystemAlerts.Assignment(login,5,1),()->"boss");
+        alerts.acknowledge(latest,new SystemAlerts.Ack("开始核对",2),()->login);
+        s.db.update("update system_alert set respond_by=current_timestamp(6) where id=?",latest);
+        alerts.tick();
+        assertThat(events(false).getFirst()).containsEntry("id",latest).containsEntry("actor",login);
+        recover();
+        alerts.tick();
+        var cleared=sender.claim();
+        assertThat(cleared.event().amount()).isZero();
+        assertThat(s.encode(cleared.event())).doesNotContain("escalated");
+        sender.complete(cleared,202);
     }
 
     @Test void onlyTheCurrentLeaseCanCompleteAndARecoveryFencesLateResponses() {

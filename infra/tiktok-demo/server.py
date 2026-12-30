@@ -65,11 +65,12 @@ class Partner(BaseHTTPRequestHandler):
         category = self.command == "GET" and re.fullmatch(r"/product/202309/categories/5001/(rules|attributes)", url.path)
         upload = self.command=="POST" and url.path=="/product/202309/images/upload"
         keyword = self.command=="GET" and re.fullmatch(r"/product/202611/search_videos/(600[123])/keywords",url.path)
+        board = self.command=="GET" and url.path=="/analytics/202611/product_scores"
         score = self.command=="GET" and re.fullmatch(r"/analytics/202611/product_scores/(700[123])",url.path)
-        performance = self.command=="GET" and url.path in ("/analytics/202605/shop_products/performance","/analytics/202605/shop_videos/performance","/analytics/202609/shop_lives/performance")
+        performance = self.command=="GET" and url.path in ("/analytics/202611/shop_skus/performance","/analytics/202605/shop_products/performance","/analytics/202605/shop_videos/performance","/analytics/202609/shop_lives/performance")
         payments = self.command == "GET" and url.path == "/finance/202605/payments"
         statements = self.command == "GET" and url.path == "/finance/202309/statements"
-        if not (is_ads or is_action or finance or category or statements or payments or upload or keyword or score or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
+        if not (is_ads or is_action or finance or category or statements or payments or upload or keyword or board or score or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
             return self.reply(404, code=404)
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -125,6 +126,16 @@ class Partner(BaseHTTPRequestHandler):
                 return self.reply(403, code=403)
             if (keyword or score) and (raw or set(q)!={"app_key","timestamp","shop_cipher"}):
                 return self.reply(400,code=400)
+            if board:
+                if raw or q.get("sort_field")!="order_count" or q.get("page_size")!="2" or q.get("page_token") not in ("1","2"):
+                    return self.reply(400,code=400)
+                def scored(product,name,count,share,value):
+                    score_data={"score_value":value,"tier":"GOOD" if value=="4.6" else "FAIR"} if value else {"status":"NO_DATA"}
+                    return {"product_info":{"product_id":product,"product_name":name},"score":score_data,
+                            "order_count":count,"order_share":share}
+                rows=[scored("7001","压缩收纳袋",75,"0.75","4.6"),scored("7002","旅行洗漱包",25,"0.25","3.1"),
+                      scored("7003","行李保护套",0,"0",None)]
+                return self.reply(200,{"items":rows[:2] if q["page_token"]=="1" else rows[2:]})
             if keyword:
                 if market!="US":
                     return self.reply(400,code=400)
@@ -133,16 +144,27 @@ class Partner(BaseHTTPRequestHandler):
             if score:
                 if score[1]=="7003":
                     return self.reply(200,{"status":"NO_DATA","metrics":[]})
-                metrics=[{"metric_code":"ONRR","value_unit":"PERCENT","value":"1.20" if score[1]=="7001" else "0"},
+                metrics=[{"metric_code":"ONRR","value_unit":"PERCENT","value":"1.20" if score[1]=="7001" else "0",
+                          "weight":"0.35","score":"4.1","top_quarter_value":"0.85","bottom_quarter_value":"2"},
                          {"metric_code":"NBFR","value_unit":"PERCENT"},
                          {"metric_code":"PRR","value_unit":"PERCENT","value":"96.2","target":"95"}]
                 return self.reply(200,{"product_info":{"product_id":score[1]},"metrics":metrics})
             if performance:
                 live="shop_lives" in url.path
-                if q["currency"]!="LOCAL" or q["sort_field"]!=("live_attributed_gmv" if live else "gmv") or q["sort_order"]!="DESC":
+                sku="shop_skus" in url.path
+                if q["currency_mode" if sku else "currency"]!="LOCAL" or q["sort_field"]!=("GMV" if sku else "live_attributed_gmv" if live else "gmv") or q["sort_order"]!="DESC":
                     return self.reply(400,code=400)
                 until = datetime.fromisoformat(q["end_date_lt"])-timedelta(days=1)
                 unit = {"GB":"GBP","US":"USD"}.get(market,"EUR")
+                if sku:
+                    if "currency" in q or "product_status_filter" in q:
+                        return self.reply(400,code=400)
+                    rows=[{"sku_id":i,"product_id_string":p,"listing_status":"LIVE","sku_orders":n,
+                           "gmv":{"currency":unit,"amount":str(v)},"gross_sales":{"currency":unit,"amount":str(v)},
+                           **({"units_sold":n} if n else {})}
+                          for (p,i,_,_),(n,v) in zip(PRODUCT_ROWS,[(12,360),(2,50),(0,0)])]
+                    part,token=page(rows,q)
+                    return self.reply(200,{"skus":part,"next_page_token":token,"latest_available_date":until.date().isoformat()})
                 def metrics(v,n,k,c):
                     return {"gmv":{"amount":str(v),"currency":unit},"sku_orders":n,"items_sold":n,
                             "product_impressions":k,"product_clicks":c,"add_cart_count":n*2}

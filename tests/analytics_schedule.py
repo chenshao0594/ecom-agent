@@ -12,7 +12,7 @@ user, tenant = provision(User("platform",setting("PLATFORM_PASSWORD") or pw),"qa
 shop = "/shops/us/tiktok"
 key = user.api("PUT",shop,json={"mode":"DEMO","startDate":"2026-01-01","scheduled":False})["id"]
 path = shop+"/"+key
-reports = [path+"/analytics/"+k for k in ("PRODUCTS","VIDEOS","LIVES","LIVE_MARKETING","LIVE_AFFILIATE")]
+reports = [path+"/analytics/"+k for k in ("PRODUCTS","VIDEOS","SKUS","LIVES","LIVE_MARKETING","LIVE_AFFILIATE")]
 today = datetime.now(ZoneInfo("America/Los_Angeles")).date()
 begin = (today-timedelta(days=2)).isoformat()
 user.api("PUT",reports[-1]+"/schedule?enabled=true&source=EXPORT",status=400)
@@ -38,6 +38,8 @@ else:
 for url,job in zip(reports,jobs):
     result = user.api("GET",url)
     assert job["state"]=="WAITING" and job["next_at"] and job["last_report"]==result["id"]
+    if url.endswith("SKUS"):
+        assert result["stock"]["bySku"]=={}
     day=result["data"]["start"]
     assert day==result["data"]["end"] and result["data"]["rows"]
     assert datetime.fromisoformat(job["target_day"])-datetime.fromisoformat(day)==timedelta(days=1)
@@ -84,4 +86,4 @@ for url in reports:
     job=user.api("GET",url+"/schedule")
     assert job["state"]=="STOPPED" and job["next_at"] is None
     user.api("PUT",url+"/schedule?enabled=true",status=409)
-print("五类自动日报运行、直播逐日补读、单维度防重、手动读取复用、独立停止与连接停用通过")
+print("六类自动日报运行、直播逐日补读、单维度防重、手动读取复用、独立停止与连接停用通过")

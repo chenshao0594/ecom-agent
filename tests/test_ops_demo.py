@@ -64,3 +64,10 @@ class OpsDemoTest(unittest.TestCase):
         self.assertEqual(deliver(event), 202)
         self.assertEqual(deliver({**event, "amount": 2}), 409)
         self.assertEqual(len(list(self.receiver.ROOT.iterdir())), 1)
+        headers["Idempotency-Key"] = str(uuid4())
+        escalation = {**event, "id": headers["Idempotency-Key"], "revision": 2, "escalated": True}
+        self.assertEqual(deliver({**escalation, "assignee": "private"}), 400)
+        self.assertEqual(deliver({**escalation, "escalated": "true"}), 400)
+        self.assertEqual(deliver({**escalation, "amount": 0}), 400)
+        self.assertEqual(deliver(escalation), 202)
+        self.assertEqual(deliver(escalation), 202)

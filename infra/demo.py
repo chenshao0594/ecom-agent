@@ -239,6 +239,8 @@ def platform_demo(merchant):
         payout[key] = merchant.upload(kind, "demo-"+file, payload)
     merchant.api(path+"/payouts", "POST", payout)
     merchant.api(path + "/cycles?start=2026-01-01&end=2026-01-07&includePayments=true", "POST", {})
+    merchant.api(path + "/analytics/SCORES/current", "POST", {})
+    merchant.api(path + f"/analytics/SKUS?start={day}&end={day}", "POST", {})
     merchant.api(path + f"/analytics/PRODUCTS?start={day}&end={day}", "POST", {})
     # Pin two closed months of identifiable synthetic product reviews for the monthly comparison.
     closing = (day + timedelta(days=1)).replace(day=1) - timedelta(days=1)

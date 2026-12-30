@@ -21,7 +21,9 @@ class AlertDelivery {
     private final AtomicBoolean running=new AtomicBoolean();
     AlertDelivery(Store s,OpsEndpoints ops) {this.s=s;this.ops=ops;}
 
-    record Event(String id,String tenant,String category,int revision,long amount) {}
+    record Event(String id,String tenant,String category,int revision,long amount,
+                 @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                 Boolean escalated) {}
     record Lease(Event event,String destination,String token,int attempt) {}
 
     @Scheduled(fixedDelay=2000,initialDelayString="${ecom.initial-delay-ms:5000}")
@@ -42,13 +44,13 @@ class AlertDelivery {
     Lease claim() {
         return s.scoped("",()->{
             var rows=s.db.queryForList("""
-                select id,tenant,category,revision,amount,destination,attempts,delivery from system_alert
+                select id,tenant,category,revision,amount,escalated_version,destination,attempts,delivery from system_alert
                 where is_current=true and due_at<=current_timestamp(6) and delivery in ('PENDING','SENDING')
                 order by due_at,id limit 1 for update""");
             if (rows.isEmpty()) return null;
             var r=rows.getFirst();
             var e=new Event((String)r.get("id"),(String)r.get("tenant"),(String)r.get("category"),
-                    (int)r.get("revision"),(long)r.get("amount"));
+                    (int)r.get("revision"),(long)r.get("amount"),r.get("escalated_version")==null?null:true);
             int attempt=(int)r.get("attempts")+1;
             if (attempt>3 && "SENDING".equals(r.get("delivery"))) {
                 s.db.update("update system_alert set delivery='FAILED',lease_id=null,due_at=null where id=?",e.id);
@@ -109,7 +111,7 @@ class AlertDelivery {
     @PostMapping("/test")
     Object test(Principal actor) {
         if (!ops.demo()) throw conflict("仅本地演示可测试投递");
-        var event=new Event(id(),"platform","TEST",1,0);
+        var event=new Event(id(),"platform","TEST",1,0,null);
         int code=post(event,ops.destination("webhook").identity());
         s.audit("",actor.getName(),event.id,"演示告警投递 "+code);
         if (code<200 || code>=300) throw conflict("演示接收端暂不可用");

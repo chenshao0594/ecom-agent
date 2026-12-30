@@ -86,8 +86,14 @@ def main(show):
         assert user.api("GET", linked)["state"] == "APPROVED"
         reader.api("GET", endpoint, status=403)
         other.api("GET", endpoint, status=404)
+        prior = create(user, proposal("AD_BUDGET", "9001", **budget))
         upload(user, "SALES", HEADER +
                f"P1,TR-080,6件套,US,USD,{day},{day}T19:00:00Z,0,4,3,2,20,1,1,1\n")
+        approve(user, prior)
+        assert user.api("GET", prior)["state"] == "STALE"
+        assert not user.api("GET", endpoint)["current"]
+        page.get_by_role("button", name="查看最新复算记录").click()
+        expect(page.get_by_text("复算依据已变化", exact=False)).to_be_visible()
         user.api("POST", endpoint, json=save, status=409)
         page.get_by_role("button", name="载入订单重新核对").click()
         expect(checkbox).not_to_be_checked()

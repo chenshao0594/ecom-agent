@@ -169,6 +169,17 @@ def main():
 
         event=delivered(1)
         member.call("POST",endpoint+"/"+event["id"]+"/ack",json={"note":"拒绝越权"},status=403)
+        assignment=endpoint+"/"+event["id"]+"/assign"
+        duty={"assignee":"platform","minutes":15,"version":0}
+        member.call("POST",assignment,json=duty,status=403)
+        platform.call("POST",assignment,json={**duty,"assignee":tenant},status=400)
+        platform.call("POST",assignment,json={**duty,"minutes":0},status=400)
+        alerts.get_by_label("值班平台账号").fill("platform")
+        alerts.get_by_label("响应时限（分钟）").fill("15")
+        alerts.get_by_role("button",name="分派告警",exact=True).click()
+        expect(alerts).to_contain_text("分派给 platform")
+        platform.call("POST",assignment,json=duty,status=409)
+        platform.call("POST",endpoint+"/"+event["id"]+"/ack",json={"note":"旧版本"},status=409)
         alerts.get_by_label("告警跟进说明").fill("对照回执核账")
         alerts.get_by_role("button",name="确认告警").click()
         expect(alerts).to_contain_text("对照回执核账")

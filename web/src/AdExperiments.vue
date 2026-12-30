@@ -405,7 +405,7 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
           "
         >
           <p v-if="i.control?.randomized">
-            提交预算申请时会关联该实验最新保存的台账复算版本。若申请后首次保存复算或产生新版本，审批或执行时将要求重新申请。
+            提交预算申请时会关联该实验最新保存的台账复算版本。若申请后首次保存复算、产生新版本或已复算的订单及日报发生变化，审批或执行时将要求重新申请。
           </p>
           <button @click="emit('apply', id)">带入预算审批</button>
         </template>

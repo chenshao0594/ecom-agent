@@ -48,7 +48,7 @@ const availability = {
   POLLING_LOST: '桌面未收到近期调度回执，请检查服务通信',
   OFFLINE: '桌面暂时不可用，请检查桌面服务',
 }
-type Readiness = { state: keyof typeof availability; sandbox?: boolean | null }
+type Readiness = { dedicated: boolean; state: keyof typeof availability; sandbox?: boolean | null }
 const checking = ref(false),
   lastCheck = ref('')
 const job = computed(() => jobs.value[0])
@@ -93,7 +93,7 @@ async function checkDesktop() {
     if (!alive || endpoint !== p.endpoint || statusError.value) return
     const sandbox =
       result.sandbox == null ? '' : result.sandbox ? ' · Chromium 沙箱已启用' : ' · Chromium 沙箱未启用'
-    lastCheck.value = `上次检查 ${new Date().toLocaleTimeString()} · ${availability[result.state]}${sandbox}`
+    lastCheck.value = `上次检查 ${new Date().toLocaleTimeString()} · ${result.dedicated ? '企业专用桌面' : '共享桌面服务'} · ${availability[result.state]}${sandbox}`
   } catch (e) {
     if (alive && endpoint === p.endpoint && !statusError.value) lastCheck.value = (e as Error).message
   } finally {

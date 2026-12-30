@@ -256,7 +256,7 @@ class MerchantActions {
                     || (in.mode==Mode.DEMO ? trial.advertiser()!=null : !t.account().equals(trial.advertiser())))
                 throw conflict("实验与广告账号、活动或币种不匹配");
             var evidence=AdExperiments.evidence(s,c.shop,in.experimentId);
-            if (evidence==null) throw conflict("实验依据已更新，请重新测算");
+            if (evidence==null) throw conflict("实验依据已更新或复算资料不可用，请核对订单与日报后重新测算");
             desired.putAll(evidence);
             product=trial.productId();
             s.checkProduct(c.actor,product);
@@ -294,7 +294,8 @@ class MerchantActions {
                 if (p.get("draft")==null || in.listingChecks==null || in.listingChecks.isBlank()) throw bad("须先保存刊登草案并填写类目、图片和资质核查依据");
                 var draft=s.decode(p.get("draft"),OBJECT);
                 String title=Objects.toString(draft.get("title"),"").strip(), description=Objects.toString(draft.get("description"),"").strip();
-                if (title.isBlank() || title.length()>255 || description.isBlank() || description.length()>10000) throw bad("草案标题或描述未满足发布要求");
+                var copyIssues=ListingRules.copyIssues(title,description);
+                if (!copyIssues.isEmpty()) throw bad(String.join("，",copyIssues));
                 desired.put("title",title); desired.put("description",description); desired.put("draftVersion",p.get("draft_version").toString());
                 if (Objects.equals(p.get("task_id"),draft.get("editTask"))) {
                     desired.put("manualChanges",draft.get("manualChanges").toString());

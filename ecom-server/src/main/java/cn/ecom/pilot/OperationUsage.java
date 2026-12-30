@@ -46,6 +46,37 @@ class OperationUsage {
         });
     }
 
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query')")
+    @GetMapping("/api/w/{tenant}/operations/analytics")
+    Object analytics(@PathVariable String tenant,Principal user,@RequestParam String shop,
+                     @RequestParam(defaultValue="0") int offset) {
+        String actor=user.getName();
+        return s.feature(tenant,actor,shop,false,"diagnosis",()->{
+            s.checkShop(actor,shop);
+            var allowed=Arrays.stream(ShopAnalytics.Kind.values())
+                    .filter(k->!k.imported() && ShopAnalytics.canView(s,tenant,actor,k)).map(Enum::name).toList();
+            if (allowed.isEmpty()) throw s.denied(tenant,actor,shop,"缺少经营数据权限");
+            var params=new ArrayList<Object>(List.of(tenant,shop));
+            params.addAll(allowed);
+            params.add(s.rbac.has(tenant,actor,ShopAnalytics.Kind.REVIEWS.permission));
+            params.add(s.rbac.has(tenant,actor,ShopAnalytics.Kind.KEYWORDS.permission));
+            return page("""
+                select r.id as run_id,a.kind as step,r.started_at,r.elapsed_ms,r.actor as owner_login,
+                    case when r.reused then 'REUSED' else 'SUCCEEDED' end as outcome,
+                    coalesce(r.insight_revision,a.revision) as revision,r.entity_id,
+                    concat(c.id,'~',a.kind,'~',a.id,case when r.entity_id is null then ''
+                           else concat('~',r.entity_id,'~',r.insight_revision) end) as target,
+                    concat(c.source_mode,' · ',a.begins,case when a.begins=a.ends then '' else concat(' 至 ',a.ends) end) as goal
+                from shop_analytics_read r join shop_analytics a on a.tenant=r.tenant and a.id=r.report_id
+                join platform_connection c on c.tenant=a.tenant and c.id=a.connection_id
+                join shop sh on sh.tenant=c.tenant and sh.id=c.shop_id
+                where r.tenant=? and c.shop_id=? and a.kind in (%s)
+                and (r.entity_id is null or (a.kind in ('PRODUCTS','SCORES') and ?)
+                     or (a.kind='VIDEOS' and ? and sh.market='US'))
+                """.formatted(String.join(",",Collections.nCopies(allowed.size(),"?"))),offset,params);
+        });
+    }
+
     @PreAuthorize("@ss.hasPermission('ecom:action:query')")
     @GetMapping("/api/w/{tenant}/operations/actions")
     Object actions(@PathVariable String tenant,Principal user,@RequestParam String shop,
