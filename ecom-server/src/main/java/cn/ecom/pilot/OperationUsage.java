@@ -47,6 +47,22 @@ class OperationUsage {
     }
 
     @PreAuthorize("@ss.hasPermission('ecom:sync:query')")
+    @GetMapping("/api/w/{tenant}/operations/logins")
+    Object logins(@PathVariable String tenant,Principal user,@RequestParam String shop,
+                  @RequestParam(defaultValue="0") int offset) {
+        return s.feature(tenant,user.getName(),shop,false,"browser",()->{
+            s.require(tenant,user.getName(),"diagnosis");
+            s.checkShop(user.getName(),shop);
+            return page("""
+                select id as run_id,'LOGIN' as step,created_at as started_at,state as outcome,actor as owner_login,
+                    timestampdiff(microsecond,created_at,finished_at)/1000 as elapsed_ms,
+                    concat('login~',id) as target,concat(source_mode,' · ',market) as goal
+                from seller_login where tenant=? and shop_id=?
+                """,offset,new ArrayList<>(List.of(tenant,shop)));
+        });
+    }
+
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query')")
     @GetMapping("/api/w/{tenant}/operations/analytics")
     Object analytics(@PathVariable String tenant,Principal user,@RequestParam String shop,
                      @RequestParam(defaultValue="0") int offset) {
@@ -60,6 +76,7 @@ class OperationUsage {
             params.addAll(allowed);
             params.add(s.rbac.has(tenant,actor,ShopAnalytics.Kind.REVIEWS.permission));
             params.add(s.rbac.has(tenant,actor,ShopAnalytics.Kind.KEYWORDS.permission));
+            params.add(s.rbac.has(tenant,actor,"ecom:sync:returns"));
             return page("""
                 select r.id as run_id,a.kind as step,r.started_at,r.elapsed_ms,r.actor as owner_login,
                     case when r.reused then 'REUSED' else 'SUCCEEDED' end as outcome,
@@ -73,7 +90,25 @@ class OperationUsage {
                 where r.tenant=? and c.shop_id=? and a.kind in (%s)
                 and (r.entity_id is null or (a.kind in ('PRODUCTS','SCORES') and ?)
                      or (a.kind='VIDEOS' and ? and sh.market='US'))
+                and (r.metric is null or r.metric<>'RETURNS' or ?)
                 """.formatted(String.join(",",Collections.nCopies(allowed.size(),"?"))),offset,params);
+        });
+    }
+
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:performance') and @ss.hasPermission('ecom:sync:reviews')")
+    @GetMapping("/api/w/{tenant}/operations/followups")
+    Object followups(@PathVariable String tenant,Principal user,@RequestParam String shop,
+                     @RequestParam(defaultValue="0") int offset) {
+        return s.feature(tenant,user.getName(),shop,false,"diagnosis",()->{
+            s.checkShop(user.getName(),shop);
+            return page("""
+                select concat(f.id,'~',f.revision) as run_id,concat('FOLLOWUP_',f.action_kind) as step,
+                       f.started_at,f.elapsed_ms,f.actor as owner_login,'SUCCEEDED' as outcome,f.revision,
+                       concat(f.connection_id,'~issues~',f.id,'~',f.revision) as target,
+                       concat(c.source_mode,' · 商品 ',f.product,' · ',f.metric) as goal
+                from issue_followup f join platform_connection c on c.tenant=f.tenant and c.id=f.connection_id
+                where f.tenant=? and c.shop_id=? and f.started_at is not null
+                """,offset,new ArrayList<>(List.of(tenant,shop)));
         });
     }
 

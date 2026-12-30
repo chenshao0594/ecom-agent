@@ -50,6 +50,25 @@ class SellerLoginTest {
         return s.scoped(tenant,()->login.action("us",tenant,session,job,command));
     }
     String status() { return (String)s.one("select state from seller_login where tenant=? and id=?",tenant,job).get("state"); }
+    @Test void loginHistoryCanReachPastTheLastFiveWithoutExposingSessionOrGrant() {
+        var history=new SellerLoginApi(s,login,new DesktopRouting("","shared","private","",""));
+        var usage=new OperationUsage(s);
+        String first=null;
+        for (int i=0;i<6;i++) {
+            job=start(id());
+            if (i==0) first=job;
+            action("stop");
+        }
+        UUID selected=UUID.fromString(first);
+        assertThat(loginStatus()).doesNotContain(first);
+        assertThat(usage.logins(tenant,()->tenant,"us",0).toString()).contains("login~"+first,"elapsed_ms","STOPPED").doesNotContain(session);
+        assertThat(history.history(tenant,"us",selected,()->tenant).toString())
+            .contains(first,"STOPPED","elapsed_ms").doesNotContain("session","token","remote_id","nonce","request_key","config_hash");
+        assertThatThrownBy(()->history.history(tenant,"us",UUID.randomUUID(),()->tenant)).hasMessageContaining("404");
+        assertThatThrownBy(()->history.history(tenant,"other",selected,()->tenant)).isInstanceOf(RuntimeException.class);
+    }
+    private String loginStatus() {return s.scoped(tenant,()->login.status("us",tenant,session)).toString();}
+
     @Test void reservedWorkspaceCannotFallBackToASharedDesktop() {
         var routes=new DesktopRouting(tenant,"http://shared","http://dedicated","x".repeat(32),"");
         job=start(id());

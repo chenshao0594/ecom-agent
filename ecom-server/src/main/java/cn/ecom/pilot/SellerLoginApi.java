@@ -45,6 +45,15 @@ class SellerLoginApi {
     Object status(@PathVariable String tenant,@PathVariable String shop,Principal user,@AuthenticationPrincipal LoginUser session) {
         return scoped(tenant,shop,user,false,()->login.status(shop,user.getName(),session.sessionHash()));
     }
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query')")
+    @GetMapping(PUBLIC+"/history/{id}")
+    Object history(@PathVariable String tenant,@PathVariable String shop,@PathVariable UUID id,Principal user) {
+        // Historical links are read only, even for the owner of an active desktop.
+        return scoped(tenant,shop,user,false,()->s.one("""
+            select id,actor,source_mode,market,state,message,created_at,finished_at,login_zone,login_locale,
+                timestampdiff(microsecond,created_at,finished_at)/1000 as elapsed_ms
+            from seller_login where tenant=? and shop_id=? and id=?""",tenant,shop,id.toString()));
+    }
     record Status(String state,Boolean sandbox,boolean dedicated) {}
     record Readiness(String state,Boolean sandbox) {}
     private static final Readiness OFFLINE=new Readiness("OFFLINE",null);

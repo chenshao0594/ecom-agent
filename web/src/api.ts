@@ -76,6 +76,7 @@ export interface Overview {
     reason: string
   }[]
   syncAlerts: {
+    issues: { shop_id: string; connection_id: string; source_mode: string; pending: number; overdue: number; earliest: string }[]
     payouts: {
       shop_id: string
       source_mode: string

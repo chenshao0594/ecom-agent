@@ -11,7 +11,7 @@ import static cn.ecom.pilot.Store.*;
 @RestController
 @RequestMapping("/api/platform/usage/alerts/duty")
 class AlertDuty {
-    enum Category {ACTION,ACTION_TEST,METER,METER_TEST,QUEUE,DAILY,ARCHIVE}
+    enum Category {ACTION,ACTION_TEST,METER,METER_TEST,QUEUE,DAILY,ARCHIVE,FOLLOWUP,FOLLOWUP_TEST}
     record Change(String tenant,Category category,int revision,Boolean enabled,String handler,String backup,int minutes) {}
     record Routing(Integer revision,String state,String assignee,String assignedBy,int minutes) {}
     private static final Routing NONE=new Routing(null,null,null,null,0);

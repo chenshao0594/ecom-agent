@@ -1,3 +1,17 @@
+export const loginStages: Record<string, string> = {
+  QUEUED: '等待分配',
+  STARTING: '创建桌面',
+  WAITING: '等待接管',
+  MANUAL: '人工登录',
+  SUSPENDED: '接管已暂停',
+  READY: '等待交还',
+  VERIFYING: '正在核验',
+  EXCHANGING: '正在核验',
+  AUTHORIZED: '已核验',
+  PAUSED: '未通过',
+  STOPPED: '已停止',
+}
+
 export type Meter = {
   engine?: string
   meter_state?: string

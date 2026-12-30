@@ -117,6 +117,9 @@ watch(page, (page, previous) => {
 const shopTasks = computed(() => data.value?.tasks.filter((t) => t.shop_id === shop.value?.id) ?? [])
 const alerts = computed(() => data.value?.trialAlerts.filter((t) => t.shop_id === shop.value?.id) ?? [])
 const inbox = computed(() => data.value?.actionInbox.filter((a) => a.shop_id === shop.value?.id) ?? [])
+const issues = computed(
+  () => data.value?.syncAlerts?.issues?.filter((c) => c.shop_id === shop.value?.id) ?? [],
+)
 const payouts = computed(
   () => data.value?.syncAlerts?.payouts.filter((c) => c.shop_id === shop.value?.id) ?? [],
 )
@@ -284,9 +287,15 @@ const metrics = computed(() => [
             </section>
             <section
               class="panel"
-              v-if="platformChecks.length || settlementChecks.length || payouts.length || adsPaused.length"
+              v-if="issues.length || platformChecks.length || settlementChecks.length || payouts.length || adsPaused.length"
             >
               <h2>平台对账待复查</h2>
+              <p v-for="c in issues" :key="'issue-' + c.connection_id">
+                <a href="#" @click.prevent="go('sync', c.connection_id + '~issues', shop?.id)">
+                  商品问题 · {{ c.pending }} 项待复查 · {{ c.overdue }} 项逾期
+                </a>
+                <small>{{ c.source_mode === 'DEMO' ? '合成演示' : '卖家授权' }} · 最早复查日 {{ c.earliest }}</small>
+              </p>
               <p v-for="c in platformChecks" :key="c.connection_id">
                 <a href="#" @click.prevent="go('sync', c.connection_id)">
                   TikTok Shop · {{ c.pending }} 项差异
@@ -378,6 +387,7 @@ const metrics = computed(() => [
             <OperationLog
               :base="base"
               :shop="shop.id"
+              :browser="caps.includes('browser')"
               :sync-enabled="menus.some((m) => m.component === 'sync')"
               :actions-enabled="menus.some((m) => m.component === 'actions')"
               @open="(id, kind) => go(kind, id, shop?.id)"

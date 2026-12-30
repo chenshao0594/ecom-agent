@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { taskResult } from './metering'
+import { taskResult, loginStages } from './metering'
 import { ref, watch } from 'vue'
 import { actionStates, actionNames } from './actions'
 import { can } from './access'
@@ -26,6 +26,7 @@ const p = defineProps<{
   tenant?: string
   tenantId?: number
   status?: string
+  browser?: boolean
   syncEnabled?: boolean
   actionsEnabled?: boolean
 }>()
@@ -46,6 +47,11 @@ const steps: Record<string, string> = {
   LIVES: '官方账号直播表现',
   LIVE_MARKETING: '营销账号直播表现',
   LIVE_AFFILIATE: '联盟达人直播表现',
+  LOGIN: '店铺登录',
+  FOLLOWUP_OPEN: '建立商品复查',
+  FOLLOWUP_UPDATE: '跟进商品复查',
+  FOLLOWUP_RESOLVE: '完成商品复查',
+  FOLLOWUP_REOPEN: '重开商品复查',
   SYNC: '订单与库存同步',
   SETTLEMENT: '卖家结算',
   RESEARCH: '选品分析',
@@ -128,7 +134,7 @@ async function open(row: Row) {
     }
     return
   }
-  if (row.target) return emit('open', row.target, source.value === 'analytics' ? 'sync' : source.value)
+  if (row.target) return emit('open', row.target, ['analytics', 'logins', 'followups'].includes(source.value) ? 'sync' : source.value)
   if (!row.task_id) return
   if (p.tenant && p.tenantId != null)
     window.open(taskResult(p.tenant, p.tenantId, row.task_id), '_blank', 'noopener')
@@ -146,6 +152,7 @@ async function open(row: Row) {
       >
         <option value="tasks">选品与采集</option>
         <option value="trials" v-if="tenant && can('system:usage:configure')">模型评测</option>
+        <option value="logins" v-if="browser && syncEnabled && can('ecom:sync:query')">店铺登录</option>
         <option value="sync" v-if="syncEnabled && can('ecom:sync:query')">订单、库存与结算</option>
         <option
           value="analytics"
@@ -157,6 +164,10 @@ async function open(row: Row) {
         >
           店铺经营报表
         </option>
+        <option
+          v-if="syncEnabled && can('ecom:sync:query') && can('ecom:sync:performance') && can('ecom:sync:reviews')"
+          value="followups"
+        >商品问题复查</option>
         <option value="actions" v-if="actionsEnabled && can('ecom:action:query')">审批与执行</option>
       </select>
       <label v-if="source === 'trials'" class="check">
@@ -180,11 +191,13 @@ async function open(row: Row) {
               r.entity_id
                 ? (r.metric === 'ONRR'
                     ? '差评诊断 '
-                    : r.metric === 'NBFR'
-                      ? '退货退款诊断 '
-                      : r.step === 'VIDEOS'
-                        ? '视频看后搜 '
-                        : '单品评分 ') + r.entity_id
+                    : r.metric === 'RETURNS'
+                      ? '售后单查询 '
+                      : r.metric === 'NBFR'
+                        ? '退货退款诊断 '
+                        : r.step === 'VIDEOS'
+                          ? '视频看后搜 '
+                          : '单品评分 ') + r.entity_id
                 : steps[r.step]
             }}
             {{ r.revision != null ? 'v' + r.revision : '' }} ·
@@ -193,7 +206,7 @@ async function open(row: Row) {
           <small>
             {{ r.started_at ? time(r.started_at) : '时间未记录' }} ·
             {{ r.owner_login ? r.owner_login + ' · ' : '' }}批次 {{ r.run_id.slice(0, 8) }} ·
-            {{ outcomes[r.outcome || ''] || '历史记录' }}
+            {{ (r.step === 'LOGIN' ? loginStages : outcomes)[r.outcome || ''] || '历史记录' }}
           </small>
           <span>
             {{ r.step === 'LEGACY' ? 'Token 未知' : consumption(r) }} ·

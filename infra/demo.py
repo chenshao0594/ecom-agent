@@ -243,7 +243,9 @@ def platform_demo(merchant):
     merchant.api(path + f"/analytics/SKUS?start={day}&end={day}", "POST", {})
     report = merchant.api(path + f"/analytics/PRODUCTS?start={day}&end={day}", "POST", {})
     for metric in ("ONRR", "NBFR"):
-        merchant.api(path + f"/analytics/PRODUCTS/7001/insights?report={report['id']}&metric={metric}", "POST", {})
+        detail = merchant.api(path + f"/analytics/PRODUCTS/7001/insights?report={report['id']}&metric={metric}", "POST", {})
+        if metric == "NBFR":
+            merchant.api(path + f"/analytics/PRODUCTS/7001/insights/returns?report={report['id']}&sourceRevision={detail['revision']}", "POST", {})
     # Pin two closed months of identifiable synthetic product reviews for the monthly comparison.
     closing = (day + timedelta(days=1)).replace(day=1) - timedelta(days=1)
     existing = {row["begins"] for row in merchant.api(path + "/analytics/REVIEWS")["history"]}

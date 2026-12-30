@@ -87,7 +87,19 @@ def diagnosis(item,metric):
 negative=diagnosis("7001","ONRR")
 assert [i["value"] for i in negative["data"]["issues"]]==["2","1"]
 assert len(negative["detail"]["requests"])==2 and len(negative["evidence"])==1
-assert diagnosis("7001","NBFR")["data"]["issues"][0]["value"]=="商品破损"
+nbfr = diagnosis("7001","NBFR")
+assert nbfr["data"]["issues"][0]["value"]=="商品破损"
+base=url+"PRODUCTS/7001/insights"
+returns=base+"/returns?report="+reports["PRODUCTS"]["id"]+"&sourceRevision="+str(nbfr["detail"]["revision"])
+reader.api("POST", returns, status=403)
+other.api("POST", returns, status=404)
+reader.api("GET",url+"issues",status=403)
+other.api("GET",url+"issues",status=404)
+receipt=user.api("POST",returns)
+assert len(receipt["requests"])==2 and user.api("POST",returns)["reused"]
+snapshot=user.api("GET",base+"?metric=RETURNS&report="+reports["PRODUCTS"]["id"])
+assert len(snapshot["data"]["entries"])==2 and snapshot["data"]["source"]["unmatched"]==1
+assert "omitted" not in str(snapshot) and "T-NotSynced" not in str(snapshot)
 assert diagnosis("7002","ONRR")["data"]=={"issues":[],"noData":False}
 assert diagnosis("7003","NBFR")["data"]["noData"]
 user.api("POST",url+"VIDEOS/6001/insights?report="+reports["VIDEOS"]["id"]+"&metric=NBFR",status=400)
@@ -170,6 +182,15 @@ with sync_playwright() as pwctx:
     products.get_by_label("商品诊断类型").select_option("NBFR")
     products.get_by_role("button",name="读取退货退款诊断").click()
     expect(products).to_contain_text("退货退款原因 商品破损")
+    products.get_by_role("button",name="查询已匹配订单的售后单").click()
+    after=page.get_by_role("region",name="订单售后单")
+    expect(after).to_contain_text("查询 1 笔订单 · 返回 2 张售后单")
+    expect(after).to_contain_text("已完成退款")
+    after.get_by_label("售后单状态").select_option("RETURN_OR_REFUND_REQUEST_CANCEL")
+    expect(after.locator(".inset")).to_have_count(1)
+    expect(after.locator(".inset")).to_contain_text("申请已取消")
+    after.get_by_role("button",name="查看退货退款诊断").click()
+    expect(products).to_contain_text("退货退款原因 商品破损")
     videos=page.get_by_role("region",name="视频与达人表现")
     videos.get_by_text("按达人汇总",exact=False).first.click()
     expect(videos).to_contain_text("GMV 270 USD")
@@ -226,6 +247,12 @@ with sync_playwright() as pwctx:
     records().get_by_role("button",name="差评诊断 7001").first.click()
     expect(products).to_contain_text("星级 2")
     expect(products.get_by_label("商品诊断类型")).to_have_value("ONRR")
+    sale=records().get_by_role("button",name="售后单查询 7001").first
+    expect(sale).to_contain_text("0 Token")
+    expect(sale).to_contain_text("耗时")
+    sale.click()
+    expect(after).to_contain_text("已完成退款")
+    expect(products.get_by_label("商品诊断类型")).to_have_value("RETURNS")
     records().get_by_role("button",name="联盟达人直播表现").first.click()
     expect(affiliate.get_by_label("直播账号类型")).to_have_value("LIVE_AFFILIATE")
     expect(affiliate).to_contain_text("联盟达人 · 打包技巧直播")

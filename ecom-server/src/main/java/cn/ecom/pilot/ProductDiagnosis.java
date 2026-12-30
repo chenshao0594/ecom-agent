@@ -9,7 +9,7 @@ import static cn.ecom.pilot.Store.conflict;
 /** Product-level ONRR / NBFR diagnosis. Never retain arbitrary cells or buyer text. */
 final class ProductDiagnosis {
     enum Metric {
-        ONRR("review_rating"), NBFR("return_refund_reason");
+        ONRR("review_rating"), NBFR("return_refund_reason"), RETURNS(null);
         final String column;
         Metric(String column) {this.column=column;}
     }
@@ -19,6 +19,7 @@ final class ProductDiagnosis {
     private ProductDiagnosis() {}
 
     static Result collect(Metric metric,String product,int size,Function<String,JsonNode> fetch) {
+        if (metric.column==null) throw conflict("请选择差评或退货退款诊断");
         var issues=new LinkedHashSet<Issue>();
         var tokens=new HashSet<String>();
         String token=null;

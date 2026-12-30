@@ -40,7 +40,12 @@ class SystemAlerts {
         select tenant,'DAILY',concat(connection_id,'/',kind,'/',generation) from shop_analytics_schedule where state='PAUSED'
         union all
         select tenant,'ARCHIVE',id from material where archive_pending=true and created_at<=timestampadd(second,-60,current_timestamp(6))
-        """.formatted(ModelCapacity.MISSING_TRIAL);
+        union all
+        select f.tenant,case when c.source_mode='DEMO' then 'FOLLOWUP_TEST' else 'FOLLOWUP' end,
+               concat('followup/',f.id,'/',f.revision)
+          from issue_followup f join platform_connection c on c.tenant=f.tenant and c.id=f.connection_id
+          where not f.resolved and f.due_at<=current_timestamp(6) and %s
+        """.formatted(ModelCapacity.MISSING_TRIAL,IssueFollowup.LATEST);
 
     private record Key(String tenant,String category) {}
     private static Key key(Map<String,Object> row) {

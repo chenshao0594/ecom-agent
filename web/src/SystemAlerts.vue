@@ -37,6 +37,8 @@ const labels: Record<string, string> = {
   QUEUE: '模型排队超过 60 秒',
   DAILY: 'TikTok Shop 日报已暂停',
   ARCHIVE: '原件待归档超过 60 秒',
+  FOLLOWUP: '商品问题复查逾期',
+  FOLLOWUP_TEST: '商品问题复查逾期（模拟）',
 }
 const routing: Record<string, string> = {
   AUTO: '已自动分派',
@@ -143,7 +145,7 @@ onMounted(() => load())
     </div>
     <p>
       每 30
-      秒按企业检查执行回执、模型用量、排队、日报与资料归档。异常对象变化会生成新版。每次分派超时未确认时升级一次。确认仅登记跟进，异常清零后自动恢复。
+      秒按企业检查执行回执、模型用量、排队、日报、资料归档与商品问题复查。异常对象变化会生成新版。每次分派超时未确认时升级一次。确认仅登记跟进，异常清零后自动恢复。
     </p>
     <div class="actions">
       <label>

@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, nextTick } from 'vue'
+import OrderReturns, { type ReturnData } from './OrderReturns.vue'
+import { can } from './access'
+import { inject, computed, ref, onMounted, nextTick } from 'vue'
 import { api, time } from './api'
 
 const p = defineProps<{
@@ -26,7 +28,7 @@ type Result = {
   mode: 'LIVE' | 'DEMO'
   history: Trace[]
   detail?: Trace & { request_id: string; report_id: string; requests?: string[] }
-  data?: Record<string, Rate> | string[] | Diagnosis
+  data?: Record<string, Rate> | string[] | Diagnosis | ReturnData
 }
 type Receipt = { revision: number; reused: boolean; request: string; requests: string[] }
 const metrics = [
@@ -39,10 +41,11 @@ const metric = ref(p.initialMetric || '')
 const search = ref('')
 const unmatched = ref(false)
 const page = ref(0)
-const diagnosis = computed(() => (metric.value ? (result.value?.data as Diagnosis | undefined) : undefined))
+const afterSales = computed(() => metric.value === 'RETURNS' ? result.value?.data as ReturnData : undefined)
+const diagnosis = computed(() => (metric.value && !afterSales.value ? (result.value?.data as Diagnosis | undefined) : undefined))
 const issues = computed(() =>
   (diagnosis.value?.issues || [])
-    .map((i) => ({ ...i, link: result.value?.evidence?.[i.order + '/' + i.sku] }))
+    .map((i, index) => ({ ...i, index, link: result.value?.evidence?.[i.order + '/' + i.sku] }))
     .filter(
       (i) =>
         (!unmatched.value || !i.link) &&
@@ -58,7 +61,13 @@ const error = ref('')
 const receipt = ref<Receipt>()
 const percent = (n?: number | null) => (n == null ? '未提供' : n + '%')
 
-async function load(pull = false, revision?: number) {
+async function selectMetric(code: string, revision: number) {
+  if (busy.value) return
+  metric.value = code
+  if (code === 'RETURNS') await load(true, undefined, revision)
+  else await load(false, revision)
+}
+async function load(pull = false, revision?: number, origin?: number) {
   if (busy.value) return
   busy.value = true
   error.value = ''
@@ -67,16 +76,42 @@ async function load(pull = false, revision?: number) {
   search.value = ''
   unmatched.value = false
   page.value = 0
+  creating.value = -1
+  created.value = ''
   const url =
     p.path + '?report=' + encodeURIComponent(p.report) + (metric.value ? '&metric=' + metric.value : '')
   try {
     if (pull) {
-      receipt.value = await api<Receipt>(url, 'POST')
+      const target = origin ? p.path + '/returns?report=' + encodeURIComponent(p.report) + '&sourceRevision=' + origin : url
+      receipt.value = await api<Receipt>(target, 'POST')
       revision = receipt.value.revision
     }
     result.value = await api<Result>(url + (revision ? '&revision=' + revision : ''))
   } catch (e) {
     result.value = undefined
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
+const creating = ref(-1)
+const issueNote = ref('')
+const due = ref('')
+const created = ref('')
+const refreshIssues = inject<() => void>('issueCreated')
+async function follow(index: number) {
+  if (busy.value || !result.value?.detail) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api(p.path + '/follow', 'POST', {
+      metric: metric.value, revision: result.value.detail.revision, index,
+      note: issueNote.value.trim(), due: due.value,
+    })
+    creating.value = -1
+    created.value = '已加入商品问题复查'
+    refreshIssues?.()
+  } catch (e) {
     error.value = (e as Error).message
   } finally {
     busy.value = false
@@ -115,9 +150,11 @@ async function toggled() {
         <option value="">单品指标</option>
         <option value="ONRR">订单差评</option>
         <option value="NBFR">非买家原因退货退款</option>
+        <option v-if="can('ecom:sync:returns')" value="RETURNS">订单售后单</option>
       </select>
     </label>
-    <button v-if="enabled" :disabled="busy" @click="load(true)">
+    <p v-if="metric === 'RETURNS'">要读取新版本，请切回非买家原因退货退款，选择最新诊断并查询已匹配订单。</p>
+    <button v-if="enabled && metric !== 'RETURNS'" :disabled="busy" @click="load(true)">
       {{
         video
           ? '读取视频关键词'
@@ -135,7 +172,7 @@ async function toggled() {
       <p v-if="!result.detail">尚未读取</p>
       <template v-else-if="result.data">
         <label>
-          {{ video ? '关键词版本' : '评分版本' }}
+          {{ video ? '关键词版本' : metric === 'RETURNS' ? '售后单版本' : metric ? '诊断版本' : '评分版本' }}
           <select
             :disabled="busy"
             :value="result.detail.revision"
@@ -146,7 +183,8 @@ async function toggled() {
             </option>
           </select>
         </label>
-        <template v-if="diagnosis">
+        <OrderReturns v-if="afterSales" :snapshot="afterSales" @origin="(rev) => selectMetric('NBFR', rev)" />
+        <template v-else-if="diagnosis">
           <p v-if="diagnosis.noData">平台暂无评分数据</p>
           <p v-else-if="!diagnosis.issues.length">该指标暂无问题明细</p>
           <template v-else>
@@ -154,6 +192,13 @@ async function toggled() {
               按本连接最近成功同步的订单、商品及 SKU
               核对。未匹配可能是同步区间或字段不全。诊断仅展示星级或原因。
             </p>
+            <template v-if="metric === 'NBFR' && enabled && can('ecom:sync:returns')">
+              <button
+                :disabled="busy || result.detail.revision !== result.history[0]?.revision || !Object.keys(result.evidence || {}).length"
+                @click="selectMetric('RETURNS', result.detail.revision)"
+              >查询已匹配订单的售后单</button>
+              <small>按最新诊断中的全部已匹配订单查询，不受下方筛选影响。</small>
+            </template>
             <label>
               筛选订单、SKU 或原因
               <input type="search" v-model.trim="search" @input="page = 0" />
@@ -163,7 +208,8 @@ async function toggled() {
               只看未匹配
             </label>
             <p>显示 {{ issues.length }} / {{ diagnosis.issues.length }} 条</p>
-            <div class="inset" v-for="(i, index) in issues.slice(page * 20, page * 20 + 20)" :key="index">
+            <p v-if="created" role="status">{{ created }}</p>
+            <div class="inset" v-for="i in issues.slice(page * 20, page * 20 + 20)" :key="i.index">
               <strong>
                 {{
                   metric === 'ONRR'
@@ -174,6 +220,14 @@ async function toggled() {
               <p>订单 {{ i.order || '未提供' }} · SKU {{ i.sku || '未提供' }}</p>
               <p v-if="i.link">已匹配 · {{ i.link.day }} · {{ i.link.state }} · 批次 {{ i.link.run }}</p>
               <p v-else>未匹配同步订单</p>
+              <template v-if="i.order && i.sku && can('ecom:sync:followup')">
+                <button :disabled="busy" @click="creating = i.index; issueNote = due = created = ''">建立复查</button>
+                <div v-if="creating === i.index" class="actions">
+                  <label>改进计划<input v-model="issueNote" maxlength="300" placeholder="请勿填写买家个人信息" /></label>
+                  <label>计划复查日<input type="date" v-model="due" /></label>
+                  <button :disabled="busy || !due || !issueNote.trim()" @click="follow(i.index)">保存复查计划</button>
+                </div>
+              </template>
             </div>
             <template v-if="issues.length > 20">
               <button @click="page--" :disabled="!page">上一页</button>

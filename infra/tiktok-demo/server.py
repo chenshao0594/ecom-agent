@@ -65,13 +65,14 @@ class Partner(BaseHTTPRequestHandler):
         category = self.command == "GET" and re.fullmatch(r"/product/202309/categories/5001/(rules|attributes)", url.path)
         upload = self.command=="POST" and url.path=="/product/202309/images/upload"
         keyword = self.command=="GET" and re.fullmatch(r"/product/202611/search_videos/(600[123])/keywords",url.path)
+        returns = self.command=="POST" and url.path=="/return_refund/202610/returns/search"
         issues = self.command=="GET" and re.fullmatch(r"/analytics/202611/product_scores/(700[123])/metrics/(ONRR|NBFR)/diagnosis",url.path)
         board = self.command=="GET" and url.path=="/analytics/202611/product_scores"
         score = self.command=="GET" and re.fullmatch(r"/analytics/202611/product_scores/(700[123])",url.path)
         performance = self.command=="GET" and url.path in ("/analytics/202611/shop_skus/performance","/analytics/202605/shop_products/performance","/analytics/202605/shop_videos/performance","/analytics/202609/shop_lives/performance")
         payments = self.command == "GET" and url.path == "/finance/202605/payments"
         statements = self.command == "GET" and url.path == "/finance/202309/statements"
-        if not (is_ads or is_action or finance or category or statements or payments or upload or keyword or issues or board or score or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
+        if not (is_ads or is_action or finance or category or statements or payments or upload or keyword or returns or issues or board or score or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
             return self.reply(404, code=404)
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -127,6 +128,19 @@ class Partner(BaseHTTPRequestHandler):
                 return self.reply(403, code=403)
             if (keyword or score) and (raw or set(q)!={"app_key","timestamp","shop_cipher"}):
                 return self.reply(400,code=400)
+            if returns:
+                day = datetime.now(ZoneInfo("America/Los_Angeles")).date()-timedelta(days=1)
+                order = "T"+day.strftime("%Y%m%d")+"1"
+                token = q.get("page_token","")
+                if (body != {"order_ids":[order]} or q.get("sort_field")!="create_time"
+                        or q.get("sort_order")!="ASC" or q.get("page_size")!="50" or token not in ("","demo-next")):
+                    return self.reply(400,code=400)
+                row = {"order_id":order, "return_id":day.strftime("%Y%m%d")+("02" if token else "01"),
+                       "return_type":"REFUND","return_reason_text":"商品破损",
+                       "return_status":"RETURN_OR_REFUND_REQUEST_"+("COMPLETE" if token else "CANCEL"),
+                       "update_time":int(datetime(day.year,day.month,day.day,18 if token else 16,tzinfo=timezone.utc).timestamp()),
+                       "return_tracking_number":"omitted","buyer_user_id":"omitted"}
+                return self.reply(200,{"return_orders":[row],"total_count":2,"next_page_token":"" if token else "demo-next"})
             if issues:
                 if raw or int(q["page_size"])!=1:
                     return self.reply(400,code=400)

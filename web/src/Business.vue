@@ -175,6 +175,7 @@ onMounted(() => {
     :org="org"
     :materials="data.materials"
     :initial-connection="id"
+    @source="(target) => emit('go', 'sync', target, shop.id)"
     @materials="emit('go', 'materials')"
   />
   <template v-else-if="page === 'materials'">

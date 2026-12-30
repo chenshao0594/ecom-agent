@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { can } from './access'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import IssueFollowups from './IssueFollowups.vue'
+import { provide, computed, onMounted, onUnmounted, ref } from 'vue'
 import { api, shopDay, time, type Material, type Shop, type Workspace } from './api'
 import Reconciliation from './Reconciliation.vue'
 import ShopSignals from './ShopSignals.vue'
@@ -64,7 +65,9 @@ const p = defineProps<{
   materials: Material[]
   initialConnection: string
 }>()
-const emit = defineEmits<{ materials: [] }>()
+const emit = defineEmits<{ materials: []; source: [target: string] }>()
+const issueBoard = ref<InstanceType<typeof IssueFollowups>>()
+provide('issueCreated', () => issueBoard.value?.showOpen())
 const url = p.base + '/shops/' + p.shop.id + '/tiktok'
 const regionDay = (days: number) => shopDay(p.shop.time_zone, -days)
 const states: Record<string, string> = {
@@ -75,7 +78,8 @@ const states: Record<string, string> = {
   STOPPED: '已停止',
 }
 const payoutMatch = ref({ connection: '', id: '', sequence: 0 })
-const [connectionId, linkedRun, linkedBatch] = p.initialConnection.split('~')
+const loginId = /^login~([0-9a-f-]{36})$/.exec(p.initialConnection)?.[1]
+const [connectionId, linkedRun, linkedBatch, followVersion] = (loginId ? '' : p.initialConnection).split('~')
 const linked = ref(
   !!linkedRun && /^[0-9a-f-]{36}$/.test(linkedRun) && (!linkedBatch || /^[0-9a-f-]{36}$/.test(linkedBatch)),
 )
@@ -314,6 +318,7 @@ onUnmounted(() => {
   <SellerDesktop
     v-if="org.capabilities.split(',').includes('browser')"
     :endpoint="url + '/login'"
+    :history-id="loginId"
     :shop="shop"
     :org="org"
     @authorized="authorized"
@@ -504,6 +509,18 @@ onUnmounted(() => {
       :key="'ads-' + connection.id"
       :path="url + '/' + connection.id + '/ads'"
       :enabled="shop.enabled && connection.enabled"
+    />
+    <IssueFollowups
+      v-if="can('ecom:sync:performance') && can('ecom:sync:reviews')"
+      ref="issueBoard"
+      :key="'follow-' + connection.id"
+      :focus="connectionId === connection.id && linkedRun === 'issues'"
+      :case-id="linkedBatch"
+      :revision="followVersion"
+      :path="url + '/' + connection.id + '/analytics/issues'"
+      :connection="connection.id"
+      :writable="shop.enabled && can('ecom:sync:followup')"
+      @source="(target) => emit('source', target)"
     />
     <ProductScores
       :focus="analyticsLink(initialConnection, connection.id, 'SCORES')"

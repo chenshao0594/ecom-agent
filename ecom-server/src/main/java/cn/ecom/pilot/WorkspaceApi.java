@@ -62,6 +62,8 @@ class WorkspaceApi {
                     order by case when state='UNCERTAIN' then 0 else 1 end,seq desc limit 100
                     """,tenant,tenant,actor,s.entitled(tenant,"research"),s.entitled(tenant,"procurement"),s.entitled(tenant,"diagnosis"),actor,actor,grant.has("ecom:action:approve")):List.of(),
                 "syncAlerts",Map.of(
+                    "issues",sync && grant.has("ecom:sync:performance") && grant.has("ecom:sync:reviews") && s.entitled(tenant,"diagnosis")
+                        ?IssueFollowup.pending(s,tenant,actor):List.of(),
                     "payouts",sync && grant.has("ecom:sync:payout") && grant.has("ecom:material:query") && s.entitled(tenant,"diagnosis")
                         ?PayoutChecks.pending(s,tenant,actor):List.of(),
                     "ads",sync && grant.has("ecom:sync:ads") && s.entitled(tenant,"diagnosis")?s.db.queryForList("""

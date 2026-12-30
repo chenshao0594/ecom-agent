@@ -175,6 +175,18 @@ def exercise_ui(user, tenant, second):
         expect(area.locator("canvas")).to_have_count(0)
         page.get_by_role("button", name="立即同步", exact=True).click()
         expect(page.get_by_text("已完成", exact=False).first).to_be_visible(timeout=30000)
+        page.get_by_role("link", name="任务中心", exact=True).first.click()
+        usage = page.get_by_role("region", name="操作用量")
+        usage.get_by_label("操作类型").select_option("logins")
+        entry = usage.get_by_role("button", name="店铺登录").first
+        expect(entry).to_contain_text("0 Token")
+        expect(entry).to_contain_text("耗时")
+        entry.click()
+        selected = page.get_by_role("region", name="所选登录记录")
+        expect(selected).to_contain_text(row["id"][:8])
+        expect(selected).to_contain_text("已核验")
+        page.reload()
+        expect(selected).to_contain_text(row["id"][:8])
         assert not errors, errors
         page.context.close()
         browser.close()

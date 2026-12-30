@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { loginStages as stage, duration } from './metering'
 import { can } from './access'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import type RFB from '@novnc/novnc'
@@ -30,7 +31,7 @@ type Ticket = {
   ticket: string
   permission: 'VIEW' | 'CONTROL'
 }
-const p = defineProps<{ endpoint: string; org: Workspace; shop: Shop }>()
+const p = defineProps<{ endpoint: string; historyId?: string; org: Workspace; shop: Shop }>()
 const emit = defineEmits<{ authorized: [id: string] }>()
 type Grant = { remote_id: string; expires_at: string }
 const jobs = ref<Job[]>([]),
@@ -57,19 +58,8 @@ const mayLogin = can('ecom:sync:login') && can('ecom:sync:connect')
 const owner = computed(() => job.value?.owned === 1 && mayLogin)
 const control = computed(() => job.value?.state === 'MANUAL' && owner.value)
 const canConnect = computed(() => !statusError.value && (job.value?.state === 'WAITING' || control.value))
-const stage: Record<string, string> = {
-  QUEUED: '等待分配',
-  STARTING: '创建桌面',
-  WAITING: '等待接管',
-  MANUAL: '人工登录',
-  SUSPENDED: '接管已暂停',
-  READY: '等待交还',
-  VERIFYING: '正在核验',
-  EXCHANGING: '正在核验',
-  AUTHORIZED: '已核验',
-  PAUSED: '未通过',
-  STOPPED: '已停止',
-}
+const selected = ref<Pick<Job, 'id' | 'created_at' | 'actor' | 'source_mode' | 'market' | 'state' | 'message'> & { elapsed_ms?: number }>()
+const selectedError = ref('')
 const secure = location.protocol === 'https:'
 const blocked = computed(
   () =>
@@ -124,6 +114,18 @@ async function load() {
     grants.value = data.grants
     liveIssue.value = data.liveIssue || ''
     jobs.value = data.jobs
+    if (p.historyId && selected.value?.elapsed_ms == null) {
+      try {
+        const snapshot = await api<NonNullable<typeof selected.value>>(p.endpoint + '/history/' + p.historyId)
+        if (!alive || version !== revision) return
+        selected.value = snapshot
+        selectedError.value = ''
+      } catch (e) {
+        if (!alive || version !== revision) return
+        selected.value = undefined
+        selectedError.value = (e as Error).message
+      }
+    }
     if (active.value) mode.value = job.value.source_mode
     else if (!data.modes.includes(mode.value)) mode.value = data.modes[0] || ''
     if (previous && previous.state !== job.value?.state) error.value = ''
@@ -143,6 +145,7 @@ async function load() {
     lastCheck.value = ''
     const retry = !(e instanceof ApiError) || e.status >= 500 || [408, 429].includes(e.status)
     if (!retry) {
+      selected.value = undefined
       jobs.value = []
       modes.value = []
       grants.value = []
@@ -243,6 +246,13 @@ onUnmounted(() => {
       <h2>TikTok Shop 店铺登录</h2>
       <button class="link" :disabled="busy" @click="load">刷新登录状态</button>
     </div>
+    <p v-if="selectedError" class="alert" role="alert">所选登录记录无法打开 · {{ selectedError }}</p>
+    <section v-if="selected && !statusError" aria-label="所选登录记录" class="inset">
+      <strong>所选登录记录 · {{ selected.id.slice(0, 8) }} · {{ stage[selected.state] }}</strong>
+      <p>{{ time(selected.created_at) }} · {{ selected.actor }} · {{ selected.source_mode }} · {{ selected.market }}</p>
+      <p>{{ selected.message }} · 0 Token · {{ selected.elapsed_ms == null ? '尚未结束' : duration(selected.elapsed_ms) }}</p>
+      <small>此处只展示登录结果。下方操作针对当前登录任务。</small>
+    </section>
     <p v-if="statusError" class="alert" role="alert">{{ statusError }}</p>
     <p v-else-if="!loaded" role="status">正在读取登录状态…</p>
     <template v-else>

@@ -28,7 +28,7 @@ class ShopInsight {
                          ProductDiagnosis.Metric metric) {
         String series() {return kind.name()+(metric==null?"":"_"+metric.name());}
     }
-    private record Start(Bound bound,int revision) {}
+    private record Start(Bound bound,int revision,OrderReturns.Source source) {}
     private Bound authorize(Scope q,boolean write) {
         if (q.metric!=null && q.kind==Kind.VIDEOS) throw bad("视频不支持商品诊断");
         if ((q.kind!=Kind.PRODUCTS && q.kind!=Kind.SCORES && q.kind!=Kind.VIDEOS) || !q.item.matches("[0-9]{1,40}"))
@@ -41,6 +41,8 @@ class ShopInsight {
             }
         }
         var bound=analytics.authorize(q.actor,q.shop,q.connection,q.kind,write);
+        if (q.metric==ProductDiagnosis.Metric.RETURNS && !s.rbac.has(q.tenant,q.actor,"ecom:sync:returns"))
+            throw s.denied(q.tenant,q.actor,q.shop,"缺少查询售后单权限");
         var additional=q.kind==Kind.VIDEOS?Kind.KEYWORDS:Kind.REVIEWS;
         if (!s.rbac.has(q.tenant,q.actor,additional.permission) || (write && !s.rbac.has(q.tenant,q.actor,"ecom:sync:run")))
             throw s.denied(q.tenant,q.actor,q.shop,"没有查看或读取该项数据的权限");
@@ -79,7 +81,7 @@ class ShopInsight {
                 history.add(Map.of("revision",row.get("revision"),"checked_at",row.get("checked_at"),"actor",row.get("actor")));
             var requests=row.remove("page_requests");
             if (requests!=null) row.put("requests",s.decode(requests,JSON));
-            if (metric!=null) return Map.of("history",history,"mode",bound.mode(),"detail",row,"data",data,
+            if (metric!=null && metric!=ProductDiagnosis.Metric.RETURNS) return Map.of("history",history,"mode",bound.mode(),"detail",row,"data",data,
                     "evidence",ProductDiagnosis.evidence(s,connection,item,data));
             return Map.of("history",history,"mode",bound.mode(),"detail",row,"data",data);
         });
@@ -96,11 +98,29 @@ class ShopInsight {
     Object read(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
                 @PathVariable Kind kind,@PathVariable String item,@RequestParam String report,@RequestParam(required=false) ProductDiagnosis.Metric metric,Principal actor) {
         var q=new Scope(tenant,shop,connection,kind,item,report,actor.getName(),metric);
+        if (metric==ProductDiagnosis.Metric.RETURNS) throw bad("请从退货退款诊断发起售后查询");
+        return pull(q,0);
+    }
+
+    @PostMapping("/returns")
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:run') and @ss.hasPermission('ecom:sync:returns')")
+    Object returns(@PathVariable String tenant,@PathVariable String shop,@PathVariable String connection,
+                   @PathVariable Kind kind,@PathVariable String item,@RequestParam String report,@RequestParam int sourceRevision,Principal actor) {
+        if (sourceRevision<1) throw bad("请选择退货退款诊断版本");
+        return pull(new Scope(tenant,shop,connection,kind,item,report,actor.getName(),ProductDiagnosis.Metric.RETURNS),sourceRevision);
+    }
+    private OrderReturns.Source source(Scope q,int revision,Bound bound) {
+        return revision==0?null:OrderReturns.source(s,q.connection,q.kind.name(),q.item,revision,"DEMO".equals(bound.mode()));
+    }
+    private Object pull(Scope q,int sourceRevision) {
+        String tenant=q.tenant,shop=q.shop,connection=q.connection,item=q.item,report=q.report;
+        var kind=q.kind;
+        var metric=q.metric;
         var read=new AnalyticsRead();
         var start=s.feature(tenant,q.actor,shop,false,"diagnosis",()->{
             var bound=authorize(q,true);
             checkItem(q);
-            return new Start(bound,latest(q));
+            return new Start(bound,latest(q),source(q,sourceRevision,bound));
         });
         var bound=start.bound;
         var traces=new ArrayList<String>();
@@ -114,7 +134,9 @@ class ShopInsight {
                 return null;
             });
             String path=kind==Kind.VIDEOS?"/product/202611/search_videos/"+item+"/keywords":"/analytics/202611/product_scores/"+item;
-            if (metric==null) {
+            if (start.source!=null) {
+                payload=s.encode(OrderReturns.collect(start.source,cipher,shops,account,guard,traces));
+            } else if (metric==null) {
                 guard.run();
                 var response=shops.call(account,path,Map.of("shop_cipher",cipher),null);
                 traces.add(response.request());
@@ -131,6 +153,7 @@ class ShopInsight {
                 }));
             }
         } catch (TikTokShop.Failure e) {
+            if (start.source!=null) throw conflict("售后查询失败，请检查退货退款授权、订单归属和平台限流");
             if (kind==Kind.VIDEOS) throw conflict("读取看后搜关键词失败，请核对美国站视频归属、最近 90 天可用范围、商品优化授权和平台限流");
             throw conflict("读取商品评分失败，请核对市场、商品归属、店铺分析授权和平台限流");
         }
@@ -138,6 +161,7 @@ class ShopInsight {
         return s.feature(tenant,q.actor,shop,true,"diagnosis",()->{
             if (!bound.equals(authorize(q,true))) throw conflict("店铺授权已变更，取消保存");
             checkItem(q);
+            if (!Objects.equals(start.source,source(q,sourceRevision,bound))) throw conflict("匹配订单发生变化，请重新核对");
             var last=s.db.queryForList("""
                 select revision,payload from shop_insight
                 where tenant=? and connection_id=? and kind=? and entity_id=? order by revision desc limit 1
