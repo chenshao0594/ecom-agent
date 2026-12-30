@@ -37,6 +37,30 @@ for kind in ["PRODUCTS", "VIDEOS", "LIVES", "LIVE_MARKETING", "LIVE_AFFILIATE"]:
 user.api("GET",url+"PRODUCTS?id="+reports["VIDEOS"]["id"],status=404)
 rows=reports["PRODUCTS"]["data"]["rows"]
 assert rows[0]["ctr"]==8.33 and rows[0]["cart"]==24 and "ctr" not in rows[2]
+def inspect(kind, item):
+    path = url + kind + "/" + item + "/insights?report=" + reports[kind]["id"]
+    reader.api("GET", path, status=403)
+    reader.api("POST", path, status=403)
+    other.api("GET", path, status=404)
+    other.api("POST", path, status=404)
+    user.api("POST", path.replace("/" + item + "/", "/999999/"), status=400)
+    first = user.api("POST", path)
+    receipt = user.api("POST", path)
+    assert receipt["reused"] and first["revision"] == receipt["revision"] and first["request"] != receipt["request"]
+    snapshot = user.api("GET", path + "&revision=" + str(first["revision"]))
+    assert snapshot["mode"] == "DEMO" and snapshot["detail"]["request_id"] != receipt["request"]
+    return snapshot["data"]
+
+score = inspect("PRODUCTS", "7001")
+assert score["ONRR"]["value"] == 1.2 and score["PRR"]["target"] == 95
+assert score["NBFR"].get("value") is None
+assert inspect("PRODUCTS", "7003") == {}
+user.api("POST", url+"PRODUCTS/7001/insights?report="+reports["VIDEOS"]["id"], status=404)
+
+assert inspect("VIDEOS", "6001") == ["packing cubes", "旅行收纳"]
+assert inspect("VIDEOS", "6002") == []
+user.api("POST", url+"VIDEOS/6001/insights?report="+reports["PRODUCTS"]["id"], status=404)
+
 sessions=reports["LIVES"]["data"]["rows"]
 assert sessions[0]["gmv"]==288 and sessions[0]["orders"]==12 and sessions[0]["comments"]==72
 assert sessions[0]["ctr"]==8.33 and sessions[0]["end"]-sessions[0]["start"]==3600
@@ -64,6 +88,11 @@ with sync_playwright() as pwctx:
     expect(products).to_contain_text("点击率 —")
     products.get_by_label("筛选商品编号").fill("7001")
     expect(products.locator("article")).to_have_count(1)
+    products.get_by_text("商品评分与评价指标",exact=True).click()
+    products.get_by_role("button",name="读取商品评分",exact=True).click()
+    expect(products).to_contain_text("订单差评率 1.2%")
+    expect(products).to_contain_text("非买家原因退货退款率 未提供")
+    expect(products).to_contain_text("数据未变，复用历史版本")
     videos=page.get_by_role("region",name="视频与达人表现")
     videos.get_by_text("按达人汇总",exact=False).first.click()
     expect(videos).to_contain_text("GMV 270 USD")
@@ -72,6 +101,15 @@ with sync_playwright() as pwctx:
     videos.get_by_label("搜索视频、标题或关联商品").fill("7002")
     expect(videos.locator("article")).to_have_count(1)
     expect(videos).to_contain_text("行李箱空间实测")
+    videos.get_by_text("视频看后搜关键词", exact=True).click()
+    videos.get_by_role("button", name="读取视频关键词", exact=True).click()
+    expect(videos).to_contain_text("packing cubes")
+    expect(videos).to_contain_text("旅行收纳")
+    expect(videos).to_contain_text("数据未变，复用历史版本")
+    videos.get_by_label("搜索视频、标题或关联商品").fill("6002")
+    expect(videos.locator("article")).to_have_count(1)
+    videos.get_by_text("视频看后搜关键词", exact=True).click()
+    expect(videos).to_contain_text("尚未配置看后搜关键词")
     live=page.get_by_role("region",name="官方账号直播表现")
     live.get_by_label("搜索直播场次或标题").fill("打包技巧")
     expect(live.locator("article")).to_have_count(1)

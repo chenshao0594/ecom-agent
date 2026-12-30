@@ -73,8 +73,10 @@ class DesktopTest(unittest.TestCase):
                       "state=one&state=two&code=x", "code=x&state=one#other"):
             self.assertEqual(("invalid", None), read(query))
         self.assertEqual(("denied", None), read("state=one&error=access_denied&error_description=private"))
-        for reason in ("temporarily_unavailable", "server_error"):
-            self.assertEqual(("unavailable", None), read(f"state=one&error={reason}&error_description=private"))
+        for reason, event in (("temporarily_unavailable", "unavailable"), ("server_error", "unavailable"),
+                              ("unauthorized_client", "configuration"), ("invalid_scope", "configuration"),
+                              ("unsupported_response_type", "configuration")):
+            self.assertEqual((event, None), read(f"state=one&error={reason}&error_description=private"))
             for invalid in (f"state=two&error={reason}", f"state=one&error={reason}&code=x",
                             f"state=one&error={reason}&error={reason}"):
                 self.assertEqual(("invalid", None), read(invalid))
@@ -135,6 +137,19 @@ class SellerNavigationTest(unittest.IsolatedAsyncioTestCase):
         response.status = 503
         notify(response)
         self.assertEqual(("unavailable", None), self.result.result())
+
+    async def test_access_restrictions_and_throttling_do_not_cancel_html_challenges(self):
+        for status, reason in ((403, "restricted"), (451, "restricted"), (429, "throttled")):
+            result = asyncio.get_running_loop().create_future()
+            await protect(self.page, self.job, result)
+            response = SimpleNamespace(status=status, request=SimpleNamespace(resource_type="document"),
+                                       frame=self.page.main_frame, headers={"content-type": "text/html"})
+            notify = self.handlers["response"]
+            notify(response)
+            self.assertFalse(result.done())
+            response.headers = {"content-type": "application/problem+json; charset=utf-8"}
+            notify(response)
+            self.assertEqual((reason, None), result.result())
 
     async def test_navigation_failure_is_reported_once_and_not_retried(self):
         self.page.goto.side_effect = TimeoutError("private")

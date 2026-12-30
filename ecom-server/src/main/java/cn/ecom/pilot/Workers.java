@@ -3,7 +3,6 @@ package cn.ecom.pilot;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.web.bind.annotation.*;
-import java.time.*;
 import java.util.*;
 import static cn.ecom.pilot.Store.*;
 
@@ -83,6 +82,8 @@ class Workers {
             if (!page.shop.equals(t.get("shop_id")) || !page.market.equals(t.get("market"))) {
                 tasks.hold(tenant,task,"PAUSED","页面店铺或站点不符，已停止采集"); return null;
             }
+            // Research.dossier filters evidence by the shop calendar, even around UTC midnight.
+            String captured=s.shopToday(page.shop).toString();
             var rows=new ArrayList<Map<String,String>>();
             for (var raw:page.rows) {
                 var row=new LinkedHashMap<String,String>();
@@ -93,7 +94,7 @@ class Workers {
                 }
                 if (!row.get("sample").matches("[1-9][0-9]{0,6}")) throw bad("评价样本数无效");
                 row.put("source",page.source); row.put("market",page.market);
-                row.put("collected_on",LocalDate.now(ZoneOffset.UTC).toString()); rows.add(row);
+                row.put("collected_on",captured); rows.add(row);
             }
             s.db.update("""
                 update task set page_evidence=?,status='QUEUED',attempts=0,run_id=null,expires_at=null,

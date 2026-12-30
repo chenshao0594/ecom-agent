@@ -21,6 +21,9 @@ class SellerLogin {
             "denied","卖家取消授权或人工验证未通过，请确认后重新登录",
             "invalid","授权回调校验失败，请核对回调配置后重新登录",
             "unsupported","已阻止跳转到未授权的登录地址，请核对站点和回调配置后使用 TikTok Shop 官方登录方式",
+            "configuration","平台拒绝了应用或授权范围，请核对应用配置和权限后重新登录",
+            "throttled","登录请求过于频繁，请稍后再试，避免连续提交",
+            "restricted","当前站点访问受限，请核对店铺所在市场和卖家访问权限",
             "unavailable","卖家授权服务暂时不可用，请检查站点和网络，稍后重新登录");
     private static final String CURRENT="""
         select l.*,sh.enabled,sh.market as current_market,sh.time_zone,m.role as owner_role from seller_login l
@@ -34,7 +37,9 @@ class SellerLogin {
     static String locale(String market) {
         return switch (market) {
             case "US","GB","IE","SG","PH" -> "en-"+market;
-            case "DE","IT","ES","FR","TH","ID" -> market.toLowerCase(Locale.ROOT)+"-"+market;
+            case "DE","IT","ES","FR","TH","ID","NL","PL","PT" -> market.toLowerCase(Locale.ROOT)+"-"+market;
+            case "AT" -> "de-AT";
+            case "BE" -> "nl-BE";
             case "VN" -> "vi-VN";
             case "JP" -> "ja-JP";
             case "MY" -> "ms-MY";
@@ -61,7 +66,7 @@ class SellerLogin {
                     select remote_id,expires_at from seller_grant where tenant=? and shop_id=? and encrypted_token is not null
                     and remote_id=? and config_hash=? and expires_at>?""",s.tenant(),shop,live.remote(),live.fingerprint(),after(30));
             } catch (org.springframework.web.server.ResponseStatusException invalid) {
-                if (mayLogin(actor)) liveIssue="正式授权配置与当前店铺不匹配或无效，请核对站点、卖家账号、回调地址和密钥。";
+                if (mayLogin(actor)) liveIssue="正式授权配置与当前店铺不匹配或无效，请核对站点、桌面语言、卖家账号、回调地址和密钥。";
             }
         }
         var rows=s.db.queryForList("""
@@ -96,7 +101,7 @@ class SellerLogin {
         s.db.update("""
             insert into seller_login(tenant,id,shop_id,request_key,actor,session_hash,source_mode,remote_id,market,config_hash,
                 state,active,message,deadline,heartbeat,login_zone,login_locale) values(?,?,?,?,?,?,?,?,?,?,'QUEUED',true,'等待分配独立桌面',?,?,?,?)
-            """,tenant,id,shop,key,actor,session,mode,p.remote(),p.market(),p.fingerprint(),after(600),after(60),sh.get("time_zone"),locale(p.market()));
+            """,tenant,id,shop,key,actor,session,mode,p.remote(),p.market(),p.fingerprint(),after(600),after(60),sh.get("time_zone"),p.locale());
         s.record(tenant,actor,"seller-login/"+id,"申请 "+mode+" 只读登录 "+shop+" "+p.market());
         return Map.of("id",id);
     }

@@ -10,6 +10,7 @@ import {
   time,
   shopDay,
   type Metric,
+  type Material,
   type Overview,
   type Shop,
   type Workspace,
@@ -101,11 +102,25 @@ async function run(fn: () => Promise<void>) {
     busy.value = false
   }
 }
+async function move(f: Material, action: 'archive' | 'restore' | 'verify') {
+  if (action === 'restore' && !window.confirm('将核验后的原件重新存入 MySQL？对象存储中的备份会保留。'))
+    return
+  await run(async () => {
+    await api(p.base + '/materials/' + f.id + '/' + action + '?version=' + f.archive_version, 'POST')
+    message.value =
+      f.filename +
+      ' · ' +
+      { archive: '归档并读回校验通过', restore: '原件已回迁', verify: '原件摘要校验通过' }[action]
+    emit('changed')
+  })
+}
 async function save(f?: File) {
   if (!f) return
   await run(async () => {
     const r = await upload(p.base, p.shop.id, kind.value, f)
     message.value = r.duplicate ? '该资料已经导入，保留原有批次。' : '已导入 ' + r.count + ' 行。'
+    if (r.archivePending) message.value += '原件仍在数据库，归档失败，请在批次中重试。'
+    if (r.archived) message.value += '原件已归档并核验。'
     emit('changed')
   })
 }
@@ -182,7 +197,7 @@ onMounted(() => {
           </select>
         </label>
         <label>
-          CSV 或 XLSX · 上限 1 MB
+          CSV 或 XLSX · 上限 {{ data.archiveEnabled ? 4 : 1 }} MB
           <input
             type="file"
             accept=".csv,.xlsx"
@@ -245,11 +260,27 @@ onMounted(() => {
         <h2>已导入资料</h2>
         <small>{{ assets.length }} 个批次</small>
       </div>
+      <p v-if="data.archiveEnabled">
+        超过 1 MB
+        的新原件自动归档。写入后会读回并校验摘要，通过后才移除数据库内的原件。解析结果和下载权限保持不变。
+      </p>
       <div v-for="f in assets" :key="f.id" class="record">
         <span class="tile mint"><FileSpreadsheet :size="18" /></span>
         <div class="grow">
           <strong>{{ f.filename }}</strong>
           <small>{{ kindNames[f.kind] }} · {{ f.count }} 行 · {{ time(f.created_at) }}</small>
+          <small>
+            {{ f.archived ? '对象存储' : '数据库'
+            }}{{ f.verified_at ? ' · 上次核验 ' + time(f.verified_at) : '' }}
+          </small>
+          <small v-if="f.archive_pending" class="alert">待归档 · 数据库原件仍可下载</small>
+          <div v-if="data.archiveEnabled && shop.enabled" class="actions">
+            <button v-if="!f.archived" :disabled="busy" @click="move(f, 'archive')">归档原件</button>
+            <template v-else>
+              <button :disabled="busy" @click="move(f, 'verify')">校验原件</button>
+              <button :disabled="busy" @click="move(f, 'restore')">回迁原件</button>
+            </template>
+          </div>
         </div>
         <a v-if="can('ecom:material:download')" :href="base + '/materials/' + f.id + '/file'">下载原件</a>
       </div>

@@ -54,18 +54,29 @@ async def lifespan(app):
         app.state.client = client
         app.state.sandbox = isolation.sandbox_enabled()
         app.state.allocation = asyncio.Lock()
-        if app.state.sandbox:
-            # Do not advertise a healthy sandboxed executor if the host blocks process launch.
-            with TemporaryDirectory(prefix="probe-") as directory:
-                browser = await pw.chromium.launch(chromium_sandbox=True, env=isolation.environment(directory))
-                await browser.close()
         app.state.pw = pw
-        jobs = [asyncio.create_task(desktop.worker(app, sessions))] if ROLE == "seller" else []
-        yield
-        jobs.extend(s.worker for s in sessions.values())
-        for job in jobs:
-            job.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
+        app.state.last_claim = None
+        jobs = []
+        if ROLE == "seller":
+            await asyncio.wait_for(desktop.startup_check(app), 40)
+            app.state.worker = asyncio.create_task(desktop.worker(app, sessions))
+            jobs.append(app.state.worker)
+        else:
+            with TemporaryDirectory(prefix="research-probe-") as directory:
+                context = await research_context(directory)
+                try:
+                    page = context.pages[0] if context.pages else await context.new_page()
+                    await page.set_content("<main>offline</main>")
+                    await page.screenshot(type="jpeg", timeout=3500)
+                finally:
+                    await context.close()
+        try:
+            yield
+        finally:
+            jobs.extend(s.worker for s in sessions.values())
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
 
 
 app = FastAPI(title="Ecom 只读调研现场", lifespan=lifespan)
@@ -146,6 +157,14 @@ def reading_view(shop, market, rows, citation):
     {''.join(cards)}</main></html>"""
 
 
+async def research_context(directory):
+    return await app.state.pw.chromium.launch_persistent_context(
+        directory + "/browser", executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None,
+        env=isolation.environment(directory), chromium_sandbox=app.state.sandbox,
+        java_script_enabled=False, accept_downloads=False, service_workers="block",
+        offline=True, viewport={"width": 920, "height": 650})
+
+
 async def run_session(session, scope):
     ref = session.ref
     started = monotonic()
@@ -162,11 +181,7 @@ async def run_session(session, scope):
             raise ValueError(code)
         code = "BROWSER"
         home = TemporaryDirectory(prefix="research-")
-        context = await app.state.pw.chromium.launch_persistent_context(
-            home.name + "/browser", executable_path=os.getenv("CHROMIUM_EXECUTABLE") or None,
-            env=isolation.environment(home.name), chromium_sandbox=app.state.sandbox,
-            java_script_enabled=False, accept_downloads=False, service_workers="block",
-            offline=True, viewport={"width": 920, "height": 650})
+        context = await research_context(home.name)
         await context.route("**/*", lambda route: route.abort())
         page = context.pages[0] if context.pages else await context.new_page()
         await page.set_content(reading_view(shop, market, rows, citation))
@@ -288,4 +303,11 @@ if ROLE == "research":
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "role": ROLE, "chromiumSandbox": app.state.sandbox}
+    status = {"status": "ok", "role": ROLE, "chromiumSandbox": app.state.sandbox}
+    if ROLE == "seller":
+        if app.state.worker.done():
+            raise HTTPException(503, "卖家桌面调度已停止")
+        busy = len(desktop.desks) >= 2
+        last = app.state.last_claim
+        status.update(busy=busy, polling=last is not None and monotonic() - last < 15)
+    return status

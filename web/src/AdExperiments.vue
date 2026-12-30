@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { can } from './access'
+import AdContribution from './AdContribution.vue'
 import BudgetFollowups from './BudgetFollowups.vue'
 import { onMounted, reactive, ref } from 'vue'
 import {
@@ -99,6 +100,7 @@ type Row = {
   }
 }
 type Comparison = {
+  zone: string
   campaign: string
   advertiser?: string
   currency: string
@@ -177,14 +179,15 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
     <details v-if="comparisons.length">
       <summary>跨实验效果对比</summary>
       <small>
-        按同一商品、来源、广告主、活动、归因窗口、对照设计和定价阶段分组。重叠日期不合计。估计新增订单只采用对照数据。
+        按同一商品、来源、广告主、活动、时区、归因窗口、对照设计和定价阶段分组。未登记时区的历史记录不参与对比，重叠日期不合计。估计新增订单只采用对照数据。
       </small>
       <article class="inset" v-for="r in comparisons" :key="r.ids[0]">
         <b>
           {{ r.source }} · {{ r.advertiser || '未指定广告主' }} / {{ r.campaign }} · {{ r.ids.length }} 次实验
         </b>
         <small>
-          {{ r.from }} 至 {{ r.to }} · {{ r.window }} · 阶段 v{{ r.stage }} · {{ r.design || '无对照' }}
+          {{ r.from }} 至 {{ r.to }} · {{ r.zone }} · {{ r.window }} · 阶段 v{{ r.stage }} ·
+          {{ r.design || '无对照' }}
           <span v-if="r.design">· {{ r.randomized ? '独立随机分组' : '观察性对比' }}</span>
         </small>
         <p v-if="r.overlap">观察日期重叠，未合计花费和订单。</p>
@@ -287,6 +290,21 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
     </label>
     <template v-for="{ id, inputs: i, result: r, actor, created_at } in rows" :key="id">
       <div v-if="selected === id">
+        <AdContribution
+          v-if="
+            can('ecom:diagnosis:query') &&
+            can('ecom:sync:ads') &&
+            can('ecom:sync:query') &&
+            can('ecom:material:download') &&
+            i.control?.randomized
+          "
+          :key="id"
+          :url="endpoint + '/' + id + '/contribution'"
+          :base="base"
+          :writable="writable"
+          :exposed="Number(i.control.orders)"
+          :holdout="Number(i.control.baselineOrders)"
+        />
         <BudgetFollowups
           v-if="can('ecom:action:query') && org.capabilities.split(',').includes('execution')"
           :url="endpoint + '/' + id + '/budget-follow-up'"
@@ -381,14 +399,16 @@ onMounted(() => load().catch((e) => (error.value = e.message)))
             库存第 {{ r.stock.line }} 行
           </a>
         </details>
-        <button
+        <template
           v-if="
             can('ecom:action:create') && shop.enabled && org.capabilities.split(',').includes('execution')
           "
-          @click="emit('apply', id)"
         >
-          带入预算审批
-        </button>
+          <p v-if="i.control?.randomized">
+            提交预算申请时会关联该实验最新保存的台账复算版本。若申请后首次保存复算或产生新版本，审批或执行时将要求重新申请。
+          </p>
+          <button @click="emit('apply', id)">带入预算审批</button>
+        </template>
       </div>
     </template>
   </section>

@@ -34,6 +34,10 @@ export interface Shop {
   enabled: boolean
 }
 export interface Material {
+  archive_version: number
+  archived: number
+  archive_pending: boolean
+  verified_at?: string
   id: string
   kind: string
   shop_id: string
@@ -62,6 +66,7 @@ export interface Tracking {
   alerts: string[]
 }
 export interface Overview {
+  archiveEnabled: boolean
   actionInbox: {
     id: string
     shop_id: string

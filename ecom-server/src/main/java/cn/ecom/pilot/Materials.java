@@ -42,7 +42,7 @@ class Materials {
         return upload(tenant,shop,kind,file,null);
     }
     Map<String,Object> upload(String tenant,String shop,String kind,MultipartFile file,String actor) {
-        if (file.isEmpty() || file.getSize()>1048576) throw bad("请上传不超过 1 MB 的 CSV 或 XLSX 文件");
+        if (file.isEmpty() || file.getSize()>MaterialArchive.MAX_BYTES) throw bad("请上传不超过 4 MB 的 CSV 或 XLSX 文件");
         try { return ingest(tenant,shop,kind,file.getOriginalFilename(),file.getBytes(),actor); }
         catch (IOException e) { throw bad("无法读取资料文件"); }
     }
@@ -52,8 +52,8 @@ class Materials {
         if (!Boolean.TRUE.equals(store.get("enabled"))) throw bad("店铺已撤权");
         String filename=Objects.toString(source,"报价.csv").replaceAll("[\\p{Cntrl}/\\\\]","_");
         boolean excel=filename.toLowerCase(Locale.ROOT).endsWith(".xlsx");
-        if ((!excel && !filename.toLowerCase(Locale.ROOT).endsWith(".csv")) || filename.length()>180 || raw.length==0 || raw.length>1048576)
-            throw bad("请上传不超过 1 MB 的 CSV 或 XLSX 文件");
+        if ((!excel && !filename.toLowerCase(Locale.ROOT).endsWith(".csv")) || filename.length()>180 || raw.length==0 || raw.length>MaterialArchive.MAX_BYTES)
+            throw bad("请上传不超过 4 MB 的 CSV 或 XLSX 文件");
         try {
             String csv=excel?WorkbookInput.csv(raw,rowLimit(kind)):StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(raw)).toString();
             String digest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw));
@@ -65,9 +65,9 @@ class Materials {
             if (!prior.isEmpty() && actor!=null) s.checkMaterial(actor,prior.getFirst());
             if (!prior.isEmpty()) return Map.of("id",prior.getFirst(),"duplicate",true,"count",rows.size());
             s.db.update("""
-                insert into material(tenant,id,shop_id,kind,filename,digest,raw_file,row_data,row_count,created_by)
-                values (?,?,?,?,?,?,?,?,?,?)
-                """,tenant,id,shop,kind,filename,digest,raw,s.encode(rows),rows.size(),actor);
+                insert into material(tenant,id,shop_id,kind,filename,digest,raw_file,row_data,row_count,created_by,archive_pending)
+                values (?,?,?,?,?,?,?,?,?,?,?)
+                """,tenant,id,shop,kind,filename,digest,raw,s.encode(rows),rows.size(),actor,raw.length>1048576);
             if (kind.equals("PERFORMANCE")) for (int i=0;i<rows.size();i++) ShopPerformance.save(s,tenant,shop,id,i+2,rows.get(i));
             if (kind.equals("SALES")) for (int i=0;i<rows.size();i++) saveOrder(tenant,shop,id,i+2,rows.get(i));
             if (kind.equals("OBSERVATION")) for (int i=0;i<rows.size();i++) {

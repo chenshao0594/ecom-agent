@@ -313,7 +313,7 @@ def site_demo(merchant, original):
 
 
 def experiment_demo(merchant, product_id, day):
-    key = str(uuid5(NAMESPACE_URL, f"ad-test-v2/{merchant.tenant}/{product_id}/{day}"))
+    key = str(uuid5(NAMESPACE_URL, f"ad-test-v3/{merchant.tenant}/{product_id}/{day}"))
     trial = {"requestId": key, "productId": product_id, "campaign": "9001", "source": "TikTok Shop 演示 · 短视频",
              "window": "点击后 7 天", "start": day, "end": day, "currency": "USD", "spend": 60, "attributed": 12,
              "control": {"audience": 1000, "orders": 12, "baselineAudience": 1000, "baselineOrders": 4,
@@ -324,7 +324,7 @@ def experiment_demo(merchant, product_id, day):
     for offset in (2, 1):
         stamp = (datetime.fromisoformat(day).date() - timedelta(days=offset)).isoformat()
         pair = dict(trial, campaign="9002", start=stamp, end=stamp,
-                    requestId=str(uuid5(NAMESPACE_URL, f"ad-compare-v1/{merchant.tenant}/{product_id}/{stamp}")))
+                    requestId=str(uuid5(NAMESPACE_URL, f"ad-compare-v2/{merchant.tenant}/{product_id}/{stamp}")))
         merchant.api(path, "POST", pair)
     experiment = merchant.api(path, "POST", trial)["id"]
     metrics = merchant.api(path + "/" + experiment)["result"]
@@ -476,6 +476,12 @@ def token_demo(merchant, platform):
             "goal": "演示 · 逐笔 Token 与耗时", "shop": SHOP, "wanted": 1, "usePage": False,
             "manualReview": False, "quoteId": sample("QUOTE", "quotes.csv"),
             "evidenceId": sample("EVIDENCE", "evidence.csv")}
+    view = merchant.api("/overview")
+    if view.get("archiveEnabled"):
+        quote = next((m for m in view["materials"] if m["id"] == body["quoteId"]), None)
+        if quote and quote["filename"] == "demo-token-quotes.csv" and quote["archive_version"] == 0:
+            merchant.api("/materials/" + quote["id"] + "/archive?version=0", "POST")
+            print("voyage · 已归档并校验 demo-token-quotes.csv，可在企业资料回迁")
     task_id = merchant.api("/tasks", "POST", body)["id"]
     wait_for(lambda: merchant.api("/tasks/" + task_id), lambda t: t["status"] == "DELIVERED", "模拟用量样例")
     runs = merchant.api("/operations?shop=us&task=" + task_id)["rows"]

@@ -1,6 +1,7 @@
 """Exercise policy versions, independent per-tenant budgets, usage and rollback without a provider key."""
 import os
 import re
+import time
 from uuid import uuid4
 from playwright.sync_api import sync_playwright, expect
 from pilot import BASE, User, setting, provision, PASSWORD
@@ -144,6 +145,37 @@ def main():
         expect(area).to_contain_text("1 笔待核查")
         area.get_by_role("button",name="模拟评测回执中断").click()
         csv=area.get_by_label("模拟回执明细").input_value()
+        endpoint = "/api/platform/usage/alerts"
+        member.call("GET", endpoint, status=403)
+        member.call("POST", endpoint+"/scan", status=403)
+        member.call("POST", endpoint+"/test", status=403)
+        alerts = page.get_by_role("region", name="运行告警")
+        alerts.get_by_label("告警企业简称").fill(tenant)
+        alerts.get_by_role("button", name="立即检查").click()
+        expect(alerts).to_contain_text("模型用量待核账（模拟） · 1 项")
+
+        def delivered(count):
+            deadline = time.monotonic()+40
+            while time.monotonic()<deadline:
+                view=platform.call("GET",endpoint+"?tenant="+tenant+"&history=true")
+                assert view["demo"] and view["enabled"]
+                rows=[r for r in view["rows"] if r["category"]=="METER_TEST" and r["is_current"]]
+                assert not any(r["delivery"]=="FAILED" for r in rows),rows
+                if len(rows)==1 and rows[0]["amount"]==count and rows[0]["delivery"]=="DELIVERED":
+                    assert rows[0]["status_code"]==202 and rows[0]["sent_at"] and "destination" not in rows[0]
+                    return rows[0]
+                time.sleep(.25)
+            raise AssertionError(view)
+
+        event=delivered(1)
+        member.call("POST",endpoint+"/"+event["id"]+"/ack",json={"note":"拒绝越权"},status=403)
+        alerts.get_by_label("告警跟进说明").fill("对照回执核账")
+        alerts.get_by_role("button",name="确认告警").click()
+        expect(alerts).to_contain_text("对照回执核账")
+        platform.call("POST",endpoint+"/"+event["id"]+"/ack",json={"note":"不能重复确认"},status=409)
+        platform.call("POST",endpoint+"/"+event["id"]+"/retry",status=409)
+        alerts.get_by_role("button",name="测试告警投递").click()
+        expect(alerts).to_contain_text("本机模拟接收端已接收 · HTTP 202")
         key=csv.splitlines()[1].split(",")[0]
         area.get_by_label("供应商 CSV 明细").fill(csv)
         area.get_by_role("button",name="核对并留档").click()
@@ -168,6 +200,13 @@ def main():
         local.get_by_role("button",name="核验并补记费用").click()
         expect(local).to_contain_text("已补记")
         assert platform.call("GET",path)["used"]<before
+        platform.call("POST",endpoint+"/scan")
+        closed=delivered(0)
+        assert closed["revision"]==event["revision"]+1 and closed["id"]!=event["id"]
+        alerts.get_by_label("包含历史和恢复记录").check()
+        expect(alerts).to_contain_text("已恢复")
+        expect(alerts).to_contain_text("对照回执核账")
+        print("平台告警按企业发现、投递、确认、恢复及越权拦截通过")
         platform.call("POST",link,json=body,status=409)
         usage = next(r for r in platform.call("GET", "/api/platform/usage") if r["id"] == tenant)
         assert usage["model_input"] == usage["model_output"] == 0

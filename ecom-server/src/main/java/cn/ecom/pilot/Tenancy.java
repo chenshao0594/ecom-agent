@@ -73,12 +73,12 @@ class Tenancy {
                 from usage_event group by tenant
             ) u on u.tenant=w.id left join (
                 select tenant,sum(input_units) as trial_input,sum(output_units) as trial_output,
-                    sum(case when meter_state='UNKNOWN' and started_at<timestampadd(minute,-1,current_timestamp(6)) then 1 else 0 end) as missing
-                from model_trial where engine='LIVE' group by tenant
+                    sum(case when %s then 1 else 0 end) as missing
+                from model_trial t where engine='LIVE' group by tenant
             ) m on m.tenant=w.id left join (
                 select tenant,count(*) as missing from research_run where engine='LIVE' and meter_state='UNKNOWN' group by tenant
             ) r on r.tenant=w.id order by w.name
-            """);
+            """.formatted(ModelCapacity.MISSING_TRIAL));
         if (!includeOperations) rows.forEach(row->row.keySet().removeAll(Set.of("tenant_id","trial_input","trial_output","missing_receipts")));
         return rows;
     }

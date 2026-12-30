@@ -7,6 +7,7 @@ const props = defineProps<{ pages: Page[]; identity: { id: number; username: str
 const AdminPanel = defineAsyncComponent(() => import('./AdminPanel.vue'))
 import { Activity, Building2, Layers, LogOut, LockKeyhole, Plus, ScrollText } from 'lucide-vue-next'
 import { api, time } from './api'
+import SystemAlerts from './SystemAlerts.vue'
 import ModelCapacity from './ModelCapacity.vue'
 import ResearchBudget from './ResearchBudget.vue'
 import AccountSecurity from './AccountSecurity.vue'
@@ -382,6 +383,7 @@ onMounted(() =>
       </section>
       <section class="panel" v-else-if="tab === 'usage'">
         <ModelCapacity />
+        <SystemAlerts />
         <div v-for="u in usage" :key="u.id">
           <div class="record">
             <div class="grow">

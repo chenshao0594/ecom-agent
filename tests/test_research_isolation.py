@@ -1,5 +1,7 @@
 """No real site, browser or server is contacted."""
 import asyncio
+import struct
+from contextlib import asynccontextmanager
 import importlib.util
 import json
 import sys
@@ -7,7 +9,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
@@ -80,6 +82,76 @@ class ResearchIsolationTest(unittest.IsolatedAsyncioTestCase):
             page.screenshot.assert_awaited_once()
             ws.send_json.assert_not_awaited()
             ws.close.assert_awaited_once_with(1008)
+
+
+class ExecutorReadinessTest(unittest.IsolatedAsyncioTestCase):
+    async def test_probe_uses_only_a_private_screen_and_cleans_after_failure(self):
+        from desktop import Desk, startup_check
+        paths = []
+
+        async def check(desk, home, *, startup):
+            self.assertTrue(startup)
+            paths.append(Path(home))
+            self.assertTrue(paths[-1].is_dir())
+            self.assertNotIn("tenant", desk.job)
+            self.assertNotIn("url", desk.job)
+            raise RuntimeError("no display")
+
+        with patch.object(Desk, "desktop", check):
+            with self.assertRaisesRegex(RuntimeError, "no display"):
+                await startup_check(None)
+        self.assertFalse(paths[0].exists())
+
+    async def test_probe_requires_protocol_auth_and_expected_dimensions_no_pixels(self):
+        import rfb
+        version = b"RFB 003.008\n"
+        header = struct.pack(">HH", 1024, 720) + bytes(20)
+        for reply, error in ((b"RFB 003.003\n", "version"), (version + b"\x01\x02", "bridge"),
+                             (version + b"\x01\x01" + bytes(3) + b"\x01", "setup"),
+                             (version + b"\x01\x01" + bytes(28), "size"),
+                             (version + b"\x01\x01" + bytes(4) + header, None)):
+            reader = asyncio.StreamReader()
+            reader.feed_data(reply)
+            reader.feed_eof()
+            writer = Mock()
+            finished = asyncio.Event()
+
+            @asynccontextmanager
+            async def bridge(env, viewer):
+                self.assertTrue(viewer)
+                try:
+                    yield reader, writer
+                finally:
+                    finished.set()
+
+            with patch.object(rfb, "bridge", bridge):
+                if error:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        await rfb.probe({})
+                else:
+                    await rfb.probe({})
+                    self.assertEqual([version, b"\x01", b"\x01"], [call.args[0] for call in writer.write.call_args_list])
+            self.assertTrue(finished.is_set())
+
+    async def test_worker_failure_saturation_and_server_poll_are_distinct(self):
+        worker = Mock()
+        state = SimpleNamespace(worker=worker, sandbox=False, last_claim=80)
+        with patch.object(research, "ROLE", "seller"), patch.object(research.app, "state", state), \
+                patch.object(research, "monotonic", return_value=100):
+            worker.done.return_value = False
+            self.assertFalse((await research.health())["polling"])
+            state.last_claim = 99
+            self.assertTrue((await research.health())["polling"])
+            with patch.dict(research.desktop.desks, {"private-one": Mock(), "private-two": Mock()}):
+                response = await research.health()
+                self.assertTrue(response["busy"])
+                self.assertNotIn("private", str(response))
+            worker.done.return_value = True
+            with self.assertRaises(research.HTTPException) as failure:
+                await research.health()
+            self.assertEqual(503, failure.exception.status_code)
+            with patch.object(research, "ROLE", "research"):
+                self.assertEqual("ok", (await research.health())["status"])
 
 
 if __name__ == "__main__":

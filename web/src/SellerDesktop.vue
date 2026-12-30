@@ -42,6 +42,15 @@ const jobs = ref<Job[]>([]),
   liveIssue = ref(''),
   loaded = ref(false),
   busy = ref(false)
+const availability = {
+  READY: '桌面已就绪',
+  BUSY: '桌面名额已满，请稍后重试',
+  POLLING_LOST: '桌面未收到近期调度回执，请检查服务通信',
+  OFFLINE: '桌面暂时不可用，请检查桌面服务',
+}
+type Readiness = { state: keyof typeof availability; sandbox?: boolean | null }
+const checking = ref(false),
+  lastCheck = ref('')
 const job = computed(() => jobs.value[0])
 const active = computed(() => job.value && !job.value.finished_at)
 const mayLogin = can('ecom:sync:login') && can('ecom:sync:connect')
@@ -73,6 +82,24 @@ let alive = true,
   revision = 0,
   stream = 0,
   failures = 0
+
+async function checkDesktop() {
+  if (!mayLogin || checking.value) return
+  checking.value = true
+  lastCheck.value = ''
+  const endpoint = p.endpoint
+  try {
+    const result = await api<Readiness>(endpoint + '/readiness')
+    if (!alive || endpoint !== p.endpoint || statusError.value) return
+    const sandbox =
+      result.sandbox == null ? '' : result.sandbox ? ' · Chromium 沙箱已启用' : ' · Chromium 沙箱未启用'
+    lastCheck.value = `上次检查 ${new Date().toLocaleTimeString()} · ${availability[result.state]}${sandbox}`
+  } catch (e) {
+    if (alive && endpoint === p.endpoint && !statusError.value) lastCheck.value = (e as Error).message
+  } finally {
+    checking.value = false
+  }
+}
 
 function close() {
   ++stream
@@ -113,6 +140,7 @@ async function load() {
     if (!alive || version !== revision) return
     close()
     error.value = ''
+    lastCheck.value = ''
     const retry = !(e instanceof ApiError) || e.status >= 500 || [408, 429].includes(e.status)
     if (!retry) {
       jobs.value = []
@@ -220,6 +248,12 @@ onUnmounted(() => {
     <template v-else>
       <p v-if="error" class="alert" role="alert">{{ error }}</p>
       <p v-if="liveIssue" class="alert" role="alert">{{ liveIssue }}</p>
+      <div v-if="mayLogin" class="desk-row">
+        <button class="link" :disabled="checking" @click="checkDesktop">
+          {{ checking ? '正在检查…' : '检查桌面环境' }}
+        </button>
+        <span role="status">{{ lastCheck }}</span>
+      </div>
       <div class="desk-row" v-if="job">
         <strong :class="{ ok: job.state === 'AUTHORIZED' }">{{ stage[job.state] }}</strong>
         <span>

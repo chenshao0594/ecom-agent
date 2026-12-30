@@ -64,10 +64,12 @@ class Partner(BaseHTTPRequestHandler):
         finance = self.command == "GET" and re.fullmatch(r"/finance/202501/orders/(T[0-9]{8}([123]))/statement_transactions", url.path)
         category = self.command == "GET" and re.fullmatch(r"/product/202309/categories/5001/(rules|attributes)", url.path)
         upload = self.command=="POST" and url.path=="/product/202309/images/upload"
+        keyword = self.command=="GET" and re.fullmatch(r"/product/202611/search_videos/(600[123])/keywords",url.path)
+        score = self.command=="GET" and re.fullmatch(r"/analytics/202611/product_scores/(700[123])",url.path)
         performance = self.command=="GET" and url.path in ("/analytics/202605/shop_products/performance","/analytics/202605/shop_videos/performance","/analytics/202609/shop_lives/performance")
         payments = self.command == "GET" and url.path == "/finance/202605/payments"
         statements = self.command == "GET" and url.path == "/finance/202309/statements"
-        if not (is_ads or is_action or finance or category or statements or payments or upload or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
+        if not (is_ads or is_action or finance or category or statements or payments or upload or keyword or score or performance) and (self.command, url.path) not in {("GET", SHOPS), ("POST", ORDERS), ("POST", PRODUCTS), ("POST", INVENTORY)}:
             return self.reply(404, code=404)
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -121,6 +123,20 @@ class Partner(BaseHTTPRequestHandler):
                 return self.reply(200,{"uri":"demo/"+remote+"/"+hashlib.sha256(fields["data"]).hexdigest(),"use_case":"MAIN_IMAGE"})
             if q.get("shop_cipher") != cipher:
                 return self.reply(403, code=403)
+            if (keyword or score) and (raw or set(q)!={"app_key","timestamp","shop_cipher"}):
+                return self.reply(400,code=400)
+            if keyword:
+                if market!="US":
+                    return self.reply(400,code=400)
+                words={"6001":["旅行收纳","packing cubes"],"6002":[],"6003":["旅行洗漱包"]}
+                return self.reply(200,{"video_id":keyword[1],"keywords":words[keyword[1]]})
+            if score:
+                if score[1]=="7003":
+                    return self.reply(200,{"status":"NO_DATA","metrics":[]})
+                metrics=[{"metric_code":"ONRR","value_unit":"PERCENT","value":"1.20" if score[1]=="7001" else "0"},
+                         {"metric_code":"NBFR","value_unit":"PERCENT"},
+                         {"metric_code":"PRR","value_unit":"PERCENT","value":"96.2","target":"95"}]
+                return self.reply(200,{"product_info":{"product_id":score[1]},"metrics":metrics})
             if performance:
                 live="shop_lives" in url.path
                 if q["currency"]!="LOCAL" or q["sort_field"]!=("live_attributed_gmv" if live else "gmv") or q["sort_order"]!="DESC":

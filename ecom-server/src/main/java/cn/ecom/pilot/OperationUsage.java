@@ -83,7 +83,7 @@ class OperationUsage {
                 case when t.sample_id is null then '固定标注集' else concat('企业标注集 ',substring(i.digest,1,10)) end as goal
             from model_trial t left join industry_sample i on i.tenant=t.tenant and i.id=t.sample_id
             where t.tenant=?
-            """+(missing?" and t.meter_state='UNKNOWN'":""),offset,new ArrayList<>(List.of(tenant)));
+            """+(missing?" and "+ModelCapacity.MISSING_TRIAL:""),offset,new ArrayList<>(List.of(tenant)));
     }
 
     @PreAuthorize("@ss.hasPermission('system:usage:configure') and @ss.hasPermission('system:usage:query')")

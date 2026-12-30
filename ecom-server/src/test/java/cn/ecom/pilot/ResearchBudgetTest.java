@@ -33,6 +33,23 @@ class ResearchBudgetTest {
             """,tenant,task,Store.id());
         budget.publish(tenant,"platform",new ResearchBudget.Change(0,"LIVE",ONE,ONE,CAP,CAP,null));
     }
+    @Test void browserEvidenceUsesTheShopCalendarOnBothSidesOfTheDateLine() throws Exception {
+        var tasks=org.mockito.Mockito.mock(Tasks.class);
+        var workers=new Workers(s,tasks,org.mockito.Mockito.mock(ResearchBudget.class));
+        var row=Map.of("sku","bag","spec","M","demand","test","competitor","test","complaint","test","sample","1");
+        var page=new Workers.Page("us","US","fixture",List.of(row));
+        var run=Store.id();
+        org.mockito.Mockito.when(tasks.grant(tenant,task,run,"computer",Set.of("RUNNING","VERIFYING")))
+                .thenReturn(Map.of("use_page",true,"shop_id","us","market","US","status","RUNNING"));
+        for (String zone:List.of("Etc/GMT+12","Pacific/Kiritimati")) {
+            s.db.update("update shop set time_zone=? where tenant=?",zone,tenant);
+            var first=s.scoped(tenant,()->s.shopToday("us"));
+            workers.capture(tenant,task,run,page);
+            var saved=s.db.queryForObject("select page_evidence from task where tenant=?",String.class,tenant);
+            var last=s.scoped(tenant,()->s.shopToday("us"));
+            assertThat(s.json.readTree(saved).get(0).path("collected_on").asText()).isIn(first.toString(),last.toString());
+        }
+    }
     private String reserve(String run) {
         s.db.update("insert into attempt(tenant,task_id,run_id) values(?,?,?)",tenant,task,run);
         return budget.reserve(tenant,task,run,false);

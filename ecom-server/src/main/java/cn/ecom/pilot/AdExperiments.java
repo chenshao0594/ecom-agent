@@ -82,32 +82,45 @@ class AdExperiments {
             s.checkProduct(actor,(String)row.get("product_id"));
             var t=s.decode(row.get("inputs"),new TypeReference<Trial>(){});
             String zone=(String)s.one("select time_zone from shop where tenant=? and id=?",tenant,shop).get("time_zone");
-            // A missing campaign in an otherwise complete daily report is not proof of zero spend.
-            var data=s.db.queryForList("""
-                select r.id,r.connection_id,r.report_day,r.revision,r.payload,r.advertiser,c.remote_id from campaign_report r
-                join platform_connection c on r.tenant=c.tenant and r.connection_id=c.id
-                where c.tenant=? and c.shop_id=? and c.enabled and c.source_mode=? and r.report_day between ? and ?
-                and r.advertiser=coalesce(?,concat('A',c.remote_id))
-                and not exists (select 1 from campaign_report b where b.tenant=r.tenant and b.connection_id=r.connection_id
-                    and b.report_day=r.report_day and b.advertiser=r.advertiser and b.revision>r.revision)
-                order by r.report_day""",tenant,shop,t.advertiser==null?"DEMO":"LIVE",t.start,t.end,t.advertiser);
-            var daily=new TreeMap<LocalDate,Map<String,Object>>();
-            String conn=null;
-            for (var r:data) {
-                if (conn!=null && !conn.equals(r.get("connection_id"))) throw conflict("实验期间有多个广告连接，无法合并");
-                conn=(String)r.get("connection_id");
-                var value=s.decode(r.get("payload"),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
-                if (!t.currency.equals(value.path("currency").asText())||!zone.equals(value.path("zone").asText()))
-                    throw conflict("广告日报与实验的时区或币种不一致");
-                var metrics=value.path("campaigns").path(t.campaign);
-                if (!metrics.path("spend").isNumber()) continue;
-                var day=((java.sql.Date)r.get("report_day")).toLocalDate();
-                daily.put(day,Map.of("day",day,"id",r.get("id"),"revision",r.get("revision"),
-                        "spend",metrics.get("spend").decimalValue()));
-            }
             var result=s.decode(row.get("result"),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
-            return spendReport(t,daily,result.path("forecast").path("breakEvenAd"));
+            if (result.hasNonNull("timeZone") && !zone.equals(result.get("timeZone").asText()))
+                throw conflict("店铺时区已变化，不能将原实验与当前日报合并");
+            return spendReport(t,daily(s,shop,t,zone),result.path("forecast").path("breakEvenAd"));
         });
+    }
+
+    static SortedMap<LocalDate,Map<String,Object>> daily(Store s,String shop,Trial t,String zone) {
+        String tenant=s.tenant();
+        // A missing campaign in an otherwise complete daily report is not proof of zero spend.
+        var data=s.db.queryForList("""
+            select r.id,r.connection_id,r.report_day,r.revision,r.payload,r.advertiser,c.remote_id from campaign_report r
+            join platform_connection c on r.tenant=c.tenant and r.connection_id=c.id
+            where c.tenant=? and c.shop_id=? and c.enabled and c.source_mode=? and r.report_day between ? and ?
+            and r.advertiser=coalesce(?,concat('A',c.remote_id))
+            and not exists (select 1 from campaign_report b where b.tenant=r.tenant and b.connection_id=r.connection_id
+                and b.report_day=r.report_day and b.advertiser=r.advertiser and b.revision>r.revision)
+            order by r.report_day""",tenant,shop,t.advertiser==null?"DEMO":"LIVE",t.start,t.end,t.advertiser);
+        var daily=new TreeMap<LocalDate,Map<String,Object>>();
+        String conn=null;
+        for (var r:data) {
+            if (conn!=null && !conn.equals(r.get("connection_id"))) throw conflict("实验期间有多个广告连接，无法合并");
+            conn=(String)r.get("connection_id");
+            var value=s.decode(r.get("payload"),new TypeReference<com.fasterxml.jackson.databind.JsonNode>(){});
+            if (!t.currency.equals(value.path("currency").asText())||!zone.equals(value.path("zone").asText()))
+                throw conflict("广告日报与实验的时区或币种不一致");
+            var metrics=value.path("campaigns").path(t.campaign);
+            if (!metrics.path("spend").isNumber()) continue;
+            var day=((java.sql.Date)r.get("report_day")).toLocalDate();
+            if (metrics.get("spend").decimalValue().signum()<0 || daily.containsKey(day))
+                throw conflict("广告日报金额异常或同日重复");
+            var reference=new TreeMap<String,Object>();
+            reference.put("day",day);
+            reference.put("id",r.get("id"));
+            reference.put("revision",r.get("revision"));
+            reference.put("spend",metrics.get("spend").decimalValue());
+            daily.put(day,reference);
+        }
+        return daily;
     }
 
     static Map<String,Object> spendReport(Trial t,Map<LocalDate,Map<String,Object>> daily,com.fasterxml.jackson.databind.JsonNode margin) {
@@ -128,7 +141,7 @@ class AdExperiments {
         return out;
     }
     private record Series(String advertiser,String campaign,String currency,String window,String source,String design,
-                          String task,int stage,String pricing,boolean randomized) {}
+                          String task,int stage,String pricing,String zone,boolean randomized) {}
     private record Sample(String id,Trial trial) {}
 
     @PreAuthorize("@ss.hasPermission('ecom:product:query')")
@@ -144,9 +157,12 @@ class AdExperiments {
                     select id,inputs,result,stage_revision,source_task from ad_experiment where tenant=? and shop_id=? and product_id=?
                     """+" and "+s.scope(actor,"experiment","actor")+" order by seq desc",tenant,shop,productId)) {
                 var t=s.decode(row.get("inputs"),new TypeReference<Trial>(){});
-                var price=Objects.toString(s.decode(row.get("result"),MAP).get("pricing"),"");
+                var result=s.decode(row.get("result"),MAP);
+                var price=Objects.toString(result.get("pricing"),"");
+                String zone=Objects.toString(result.get("timeZone"),"");
+                if (zone.isBlank()) continue; // Historical records without a time zone remain available individually.
                 var key=new Series(t.advertiser,t.campaign,t.currency,t.window,t.source,t.control==null?"":t.control.design,
-                        (String)row.get("source_task"),(int)row.get("stage_revision"),price,t.control!=null && Boolean.TRUE.equals(t.control.randomized));
+                        (String)row.get("source_task"),(int)row.get("stage_revision"),price,zone,t.control!=null && Boolean.TRUE.equals(t.control.randomized));
                 groups.computeIfAbsent(key,k->new ArrayList<>()).add(new Sample((String)row.get("id"),t));
             }
             var result=new ArrayList<Map<String,Object>>();
@@ -155,7 +171,7 @@ class AdExperiments {
                 var out=new LinkedHashMap<String,Object>();
                 out.put("campaign",key.campaign);out.put("advertiser",key.advertiser);out.put("currency",key.currency);
                 out.put("window",key.window);out.put("source",key.source);out.put("design",key.design);
-                out.put("randomized",key.randomized);
+                out.put("randomized",key.randomized);out.put("zone",key.zone);
                 out.put("stage",key.stage);out.put("ids",samples.stream().map(Sample::id).toList());
                 out.put("from",samples.getFirst().trial.start);
                 LocalDate last=null;
@@ -188,10 +204,15 @@ class AdExperiments {
         });
     }
 
+    // Internal freshness check only. The approval flow does not need access to the ledger itself.
+    static final String CONTRIBUTION_REVISION="contributionRevision";
     // Re-check the exact decision inputs before approval and again before submission.
     static Map<String,String> evidence(Store s,String shop,String id) {
         var r=s.one("""
-            select e.*,p.task_id,p.sku,p.pricing,sh.time_zone from ad_experiment e join product p
+            select e.*,p.task_id,p.sku,p.pricing,sh.time_zone,
+                   (select max(a.revision) from ad_contribution a where a.tenant=e.tenant and a.shop_id=e.shop_id
+                    and a.experiment_id=e.id) as contribution_revision
+              from ad_experiment e join product p
               on p.tenant=e.tenant and p.shop_id=e.shop_id and p.id=e.product_id
               join shop sh on sh.tenant=e.tenant and sh.id=e.shop_id
             where e.tenant=? and e.shop_id=? and e.id=?""",s.tenant(),shop,id);
@@ -218,6 +239,7 @@ class AdExperiments {
                 || !StockPlanning.unchanged(s,result.path("stock"),stock)) return null;
         var facts=new TreeMap<String,String>();
         facts.put("experimentId",id);
+        if (r.get("contribution_revision")!=null) facts.put(CONTRIBUTION_REVISION,r.get("contribution_revision").toString());
         facts.put("sellerSku",(String)r.get("sku"));
         facts.put("sourceTask",(String)r.get("task_id"));
         facts.put("quoteBatch",result.path("quoteBatch").asText());

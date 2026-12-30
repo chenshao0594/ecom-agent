@@ -38,9 +38,9 @@ class UsageRecovery {
                 select task_id,cost,revision from research_run where tenant=? and month_key=? and engine=? and run_id=?
                 and meter_state='UNKNOWN' and provider_ref is null for update""",tenant,month,engine,run);
             if (rows.isEmpty()) rows=s.db.queryForList("""
-                select cost,revision from model_trial where tenant=? and month_key=? and engine=? and run_id=?
-                and meter_state='UNKNOWN' and provider_ref is null
-                and (engine='REPLAY' or started_at<timestampadd(minute,-5,current_timestamp(6))) for update""",tenant,month,engine,run);
+                select cost,revision from model_trial t where tenant=? and month_key=? and engine=? and run_id=?
+                and %s and provider_ref is null
+                and (engine='REPLAY' or started_at<timestampadd(minute,-5,current_timestamp(6))) for update""".formatted(ModelCapacity.MISSING_TRIAL),tenant,month,engine,run);
             if (rows.size()!=1) throw conflict("该批次已结算、仍在运行或不唯一");
             var row=rows.getFirst();
             var card=budget.cards(tenant).stream().filter(c->Objects.equals(c.revision(),row.get("revision"))).findFirst().orElseThrow();

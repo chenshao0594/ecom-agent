@@ -49,6 +49,10 @@ async def permissions(owner, tenant):
     viewer = invite(owner, "desk-reader", "VIEWER")
     other = invite(owner, "desk-admin", "ADMIN")
     form = {"requestId": str(uuid4()), "mode": "DEMO"}
+    viewer.api("GET", PATH + "/readiness", status=403)
+    health = owner.api("GET", PATH + "/readiness")
+    assert set(health) == {"state", "sandbox"} and isinstance(health["sandbox"], bool)
+    assert health["state"] in ("READY", "BUSY")
     viewer.api("POST", PATH, json=form, status=403)
     result = owner.api("POST", PATH, json=form)
     assert owner.api("POST", PATH, json=form) == result
@@ -137,6 +141,9 @@ def exercise_ui(user, tenant, second):
                 box = canvas.bounding_box()
                 canvas.click(position={"x": box["width"] / 2, "y": box["height"] * field_y / 720})
 
+        click("检查桌面环境")
+        expect(area).to_contain_text("桌面已就绪")
+        expect(area).to_contain_text("Chromium 沙箱")
         click("登录店铺")
         assert interrupted, "未注入首次状态读取失败"
         expect(area.get_by_role("alert")).to_have_count(0)

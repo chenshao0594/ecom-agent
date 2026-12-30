@@ -45,15 +45,18 @@ services:
       DEMO_PASSWORD: ${DEMO_PASSWORD:-}
       PLATFORM_PASSWORD: ${PLATFORM_PASSWORD:-}
       AUTH_CAPTCHA_ENABLED: ${AUTH_CAPTCHA_ENABLED:-}
+      OPS_CONFIG_DIR: /run/ecom-operations
+      OPS_DEMO_SECRET: ${DEMO_PASSWORD:+${OPS_DEMO_SECRET:-}}
       MODEL_BILLING_DIR: /run/ecom-billing
       TIKTOK_ACCOUNTS_DIR: /run/ecom-tiktok
       TIKTOK_DEMO_SECRET: ${DEMO_PASSWORD:+${TIKTOK_DEMO_SECRET:-}}
       AGENT_URL: http://agent:8101
       RESEARCH_SOURCE: ${RESEARCH_SOURCE:-travel-us}
     volumes:
+      - "${OPS_CONFIG_DIR:-./.local/operations}:/run/ecom-operations:ro"
       - "${MODEL_BILLING_DIR:-./.local/billing}:/run/ecom-billing:ro"
       - "${TIKTOK_ACCOUNTS_DIR:-./.local/tiktok}:/run/ecom-tiktok:ro"
-    networks: [data,cache,control,desktop,platform-api,platform-demo]
+    networks: [data,cache,control,desktop,platform-api,platform-demo,ops]
     healthcheck:
       test: ["CMD","curl","-fsS","http://127.0.0.1:8080/api/health"]
       interval: 5s
@@ -111,6 +114,18 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+  ops-demo:
+    build: ./infra/ops-demo
+    environment:
+      OPS_DEMO_SECRET: ${DEMO_PASSWORD:+${OPS_DEMO_SECRET:-}}
+    networks: [ops]
+    volumes: [ops-state:/state]
+    read_only: true
+    healthcheck:
+      test: ["CMD","python","-c","from urllib.request import urlopen; urlopen('http://127.0.0.1:8091/health',timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
   tiktok-demo:
     build: ./infra/tiktok-demo
     environment:
@@ -137,9 +152,11 @@ services:
       timeout: 3s
       retries: 20
 volumes:
+  ops-state:
   mysqldata:
   demo-receiver:
 networks:
+  ops: {internal: true}
   data: {internal: true}
   cache: {internal: true}
   control: {internal: true}

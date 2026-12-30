@@ -515,6 +515,7 @@ onUnmounted(() => {
       v-if="can('ecom:sync:creators')"
       :key="'videos-' + connection.id"
       kind="VIDEOS"
+      :market="shop.market"
       :path="url + '/' + connection.id"
       :enabled="shop.enabled && connection.enabled"
       :yesterday="regionDay(1)"

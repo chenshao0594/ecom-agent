@@ -36,12 +36,18 @@ if __name__ == "__main__":
         if demo_secret:
             start([sys.executable, "server.py"], "infra/tiktok-demo", TIKTOK_DEMO_SECRET=demo_secret,
                   DEMO_LISTEN="127.0.0.1", DEMO_PORT="18090", DEMO_STATE_DIR=str(root / ".local/demo-receiver"))
+        ops = config.get("OPS_DEMO_SECRET", "") if config.get("DEMO_PASSWORD") else ""
+        if ops:
+            start([sys.executable, "receiver.py"], "infra/ops-demo", OPS_DEMO_SECRET=ops,
+                  OPS_LOCAL_DEMO="true", OPS_STATE_DIR=str(root / ".local/operations-demo"))
         start([java, "-jar", "target/ecom-server-0.1.0.jar"], "ecom-server",
               ("DATABASE_PASSWORD","REDIS_PASSWORD","MIGRATION_PASSWORD","DEMO_PASSWORD","PLATFORM_PASSWORD","AGENT_KEY","COMPUTER_KEY","SELLER_DESKTOP_KEY","RESEARCH_SOURCE","OPENAI_MODEL"),
               DATABASE_URL="jdbc:mysql://127.0.0.1:" + config.get("DB_DEV_PORT","53306") + "/ecom?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&sslMode=DISABLED",
               REDIS_PORT=config.get("REDIS_DEV_PORT","56379"),
               MODEL_BILLING_DIR=str(root / config.get("MODEL_BILLING_DIR",".local/billing")),
               TIKTOK_ACCOUNTS_DIR=str(root / config.get("TIKTOK_ACCOUNTS_DIR",".local/tiktok")),
+              OPS_CONFIG_DIR=str(root / config.get("OPS_CONFIG_DIR",".local/operations")),
+              OPS_LOCAL_DEMO="true", OPS_DEMO_SECRET=ops, SELLER_DESKTOP_URL="http://127.0.0.1:18103",
               TIKTOK_DEMO_URL="http://127.0.0.1:18090", TIKTOK_DEMO_SECRET=demo_secret,
               SERVER_PORT="18780", SERVER_ADDRESS="127.0.0.1", AGENT_URL=agent)
         start([uvicorn,"main:app","--host","127.0.0.1","--port","18101","--no-access-log"], "ecom-agent",

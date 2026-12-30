@@ -60,6 +60,45 @@ class SellerLoginTest {
         login.reap();
         assertThat(status()).isEqualTo("STOPPED");
     }
+    @Test void desktopReadinessDistinguishesLostPollingAndFullCapacityWithoutReturningWorkerData() {
+        var reply=s.json.createObjectNode().put("role","seller").put("status","ok").put("chromiumSandbox",true)
+                .put("busy",false).put("polling",true).put("private","discard");
+        var ready=SellerLoginApi.decodeReadiness(reply);
+        assertThat(ready.state()).isEqualTo("READY");
+        assertThat(ready.sandbox()).isTrue();
+        assertThat(s.encode(ready)).doesNotContain("private","discard","role","polling","busy");
+        assertThat(SellerLoginApi.decodeReadiness(reply.put("polling",false)).state()).isEqualTo("POLLING_LOST");
+        assertThat(SellerLoginApi.decodeReadiness(reply.put("busy",true)).state()).isEqualTo("BUSY");
+        for (var invalid:List.of(reply.deepCopy().put("role","research"),reply.deepCopy().put("status","error"),
+                reply.deepCopy().put("busy",1),reply.deepCopy().put("polling","true"),reply.deepCopy().putNull("chromiumSandbox"))) {
+            var offline=SellerLoginApi.decodeReadiness(invalid);
+            assertThat(offline.state()).isEqualTo("OFFLINE");
+            assertThat(offline.sandbox()).isNull();
+        }
+    }
+    @Test void liveLanguageOverrideMustMatchShopMarketAndIsBoundToTheClaim(@TempDir Path dir) throws Exception {
+        var auth=new SellerOAuth(s,dir.toString());
+        var service=new SellerLogin(s,api,auth,sync);
+        var settings=new HashMap<>(Map.of("appKey","key","appSecret","secret","shopId","12345","market","BE",
+                "openId","expected","serviceId","42","redirectUri","https://merchant.example/callback",
+                "encryptionKey",Base64.getEncoder().encodeToString(new byte[32])));
+        var file=Files.createDirectory(dir.resolve(tenant)).resolve("us.login.json");
+        Files.writeString(file,s.encode(settings));
+        assertThat(auth.live(tenant,"us","BE").locale()).isEqualTo("nl-BE");
+        for (String invalid:List.of("fr-FR","zz-BE","fr_BE","","fr-BE,fr")) {
+            settings.put("locale",invalid);
+            Files.writeString(file,s.encode(settings));
+            assertThatThrownBy(()->auth.live(tenant,"us","BE")).hasMessageContaining("配置无效");
+        }
+        s.db.update("update shop set market='BE',time_zone='Europe/Brussels' where tenant=?",tenant);
+        settings.put("locale","fr-BE");
+        Files.writeString(file,s.encode(settings));
+        job=s.scoped(tenant,()->service.start("us",tenant,session,"LIVE",id())).get("id");
+        var claim=service.claim(List.of());
+        assertThat(claim.get("id")).isEqualTo(job);
+        assertThat(claim.get("region")).isEqualTo(Map.of("locale","fr-BE","zone","Europe/Brussels"));
+        s.scoped(tenant,()->service.action("us",tenant,session,job,"stop"));
+    }
     @Test void loginUsesShopLocaleAndRejectsChangedTimeZone() {
         assertThat(SellerLogin.locale("GB")).isEqualTo("en-GB");
         assertThat(SellerLogin.locale("JP")).isEqualTo("ja-JP");
@@ -183,7 +222,7 @@ class SellerLoginTest {
         assertThat(s.scoped(tenant,()->sync.connection("us",connection))).containsEntry("enabled",false);
     }
     @Test void loginFailuresAreActionableAndReleaseTheSlotWithoutLoggingPrivateDetails() {
-        for (var event:List.of("denied","invalid","unsupported","unavailable")) {
+        for (var event:List.of("denied","invalid","unsupported","unavailable","configuration","restricted","throttled")) {
             open();
             assertThatThrownBy(()->login.desktop(ref,event)).hasMessageContaining("事件不匹配");
             action("takeover");
@@ -197,6 +236,9 @@ class SellerLoginTest {
                 case "denied" -> "取消授权";
                 case "unsupported" -> "未授权的登录地址";
                 case "unavailable" -> "授权服务暂时不可用";
+                case "restricted" -> "站点访问受限";
+                case "throttled" -> "过于频繁";
+                case "configuration" -> "授权范围";
                 default -> "回调校验失败";
             };
             assertThat(s.db.queryForObject("select message from seller_login where tenant=? and id=?",String.class,tenant,job))

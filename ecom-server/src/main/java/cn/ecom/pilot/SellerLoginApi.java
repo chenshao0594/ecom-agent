@@ -1,5 +1,7 @@
 package cn.ecom.pilot;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.prepost.PreAuthorize;
 
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -7,7 +9,11 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.*;
 import java.security.Principal;
+import java.time.Duration;
 import java.util.*;
 import java.util.function.Supplier;
 
@@ -22,7 +28,12 @@ class SellerLoginApi {
     record Callback(@NotNull UUID state,@NotBlank @Size(max=4096) String code) {}
     private final Store s;
     private final SellerLogin login;
-    SellerLoginApi(Store s,SellerLogin login) { this.s=s; this.login=login; }
+    private final String desktopUrl;
+    private final HttpClient health=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(1))
+            .followRedirects(HttpClient.Redirect.NEVER).build();
+    SellerLoginApi(Store s,SellerLogin login,@Value("${SELLER_DESKTOP_URL:http://seller-desktop:8102}") String desktopUrl) {
+        this.s=s; this.login=login; this.desktopUrl=desktopUrl;
+    }
     private <T> T scoped(String tenant,String shop,Principal user,boolean write,Supplier<T> body) {
         return s.feature(tenant,user.getName(),shop,write,"browser",()->{
             s.require(tenant,user.getName(),"diagnosis");
@@ -34,6 +45,36 @@ class SellerLoginApi {
     @GetMapping(PUBLIC)
     Object status(@PathVariable String tenant,@PathVariable String shop,Principal user,@AuthenticationPrincipal LoginUser session) {
         return scoped(tenant,shop,user,false,()->login.status(shop,user.getName(),session.sessionHash()));
+    }
+    record Readiness(String state,Boolean sandbox) {}
+    private static final Readiness OFFLINE=new Readiness("OFFLINE",null);
+    static Readiness decodeReadiness(JsonNode reply) {
+        if (reply==null || !"ok".equals(reply.path("status").textValue()) || !"seller".equals(reply.path("role").textValue())
+                || !reply.path("busy").isBoolean() || !reply.path("polling").isBoolean() || !reply.path("chromiumSandbox").isBoolean())
+            return OFFLINE;
+        // The worker intentionally stops claiming jobs when all displays are in use.
+        String state=reply.get("busy").booleanValue()?"BUSY":reply.get("polling").booleanValue()?"READY":"POLLING_LOST";
+        return new Readiness(state,reply.get("chromiumSandbox").booleanValue());
+    }
+    private Readiness probeDesktop() {
+        try {
+            var request=HttpRequest.newBuilder(URI.create(desktopUrl).resolve("/health"))
+                    .timeout(Duration.ofMillis(1600)).GET().build();
+            var response=health.send(request,HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode()!=200 || response.body().length>4096) return OFFLINE;
+            return decodeReadiness(s.json.readTree(response.body()));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return OFFLINE;
+        } catch (IOException | IllegalArgumentException unavailable) { return OFFLINE; }
+    }
+    @PreAuthorize("@ss.hasPermission('ecom:sync:query') and @ss.hasPermission('ecom:sync:login') and @ss.hasPermission('ecom:sync:connect')")
+    @GetMapping(PUBLIC+"/readiness")
+    Readiness readiness(@PathVariable String tenant,@PathVariable String shop,Principal user) {
+        // Opt-in only. Do not hold a transaction during the call or block ordinary status, login or stop.
+        scoped(tenant,shop,user,false,()->true);
+        var result=probeDesktop();
+        return scoped(tenant,shop,user,false,()->result);
     }
     @PreAuthorize("@ss.hasPermission('ecom:sync:login')")
     @PostMapping(PUBLIC)
@@ -55,7 +96,7 @@ class SellerLoginApi {
     }
     @PostMapping(INTERNAL+"/claim")
     Object claim(@RequestBody(required=false) List<String> full) { return login.claim(full==null?List.of():full); }
-    @PostMapping(JOB+"/{event:opened|scope|recover|ready|blocked|denied|invalid|unsupported|unavailable}")
+    @PostMapping(JOB+"/{event:opened|scope|recover|ready|blocked|denied|invalid|unsupported|unavailable|configuration|throttled|restricted}")
     Object event(@PathVariable String tenant,@PathVariable String id,@PathVariable String run,@PathVariable String event) {
         return login.desktop(new SellerLogin.Ref(tenant,id,run),event);
     }

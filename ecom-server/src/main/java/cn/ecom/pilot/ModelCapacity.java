@@ -5,6 +5,13 @@ import static cn.ecom.pilot.Store.*;
 
 /** Serialize admission across application replicas, never across a remote model call. */
 final class ModelCapacity {
+    // All usage views use model_trial alias t. An active reservation is not a lost receipt.
+    static final String MISSING_TRIAL="""
+        t.meter_state='UNKNOWN' and not exists (
+            select 1 from model_slot slot where slot.tenant=t.tenant and slot.kind='TRIAL'
+            and slot.run_id=t.run_id and slot.expires_at>current_timestamp(6))
+        """;
+
     private ModelCapacity() {}
     record Limits(int revision,int globalLimit,int tenantLimit) {}
     static Limits lock(Store s) {

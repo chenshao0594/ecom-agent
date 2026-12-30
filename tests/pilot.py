@@ -5,7 +5,8 @@ import os
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from uuid import uuid4
 
@@ -187,12 +188,15 @@ def main():
     pricing=a.api("PUT",product+"/pricing",json=proposal)
     assert pricing["forecast"]["profitLow"]==7 and pricing["forecast"]["maxAd"]==8
     a.api("PUT", product + "/draft", json={"title":"Packing cubes","description":"Set of six","checks":"核实拉链寿命"})
-    a.api("POST", product + "/reviews", json={"dueOn":datetime.now(UTC).date().isoformat(),"criteria":"复核贡献利润"})
+    # A due date is the shop's calendar date, even while UTC is already on the next day.
+    us = next(shop for shop in a.api("GET", "/overview")["shops"] if shop["id"] == "us")
+    a.api("POST", product + "/reviews", json={"dueOn":datetime.now(ZoneInfo(us["time_zone"])).date().isoformat(),"criteria":"复核贡献利润"})
     for _ in range(30):
         product_data = next(p for p in a.api("GET","/products") if p["id"] == bag["productId"])
         if product_data["reviews"][0]["result"]:
             break
         time.sleep(0.2)
+    assert product_data["reviews"][0]["result"], "店铺当日到期复查尚未生成结果"
     assert product_data["draft"]["title"] == "Packing cubes" and product_data["reviews"][0]["result"]["prediction"]["pricing"]["forecast"]["profitLow"]==7
     assert not b.api("GET", diag)
     # Two distinct SKUs on one order count as one order and two lines of cost.

@@ -2,7 +2,7 @@
 import asyncio
 import socket
 import struct
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 
 
 class KioskInput:
@@ -78,11 +78,11 @@ async def terminate(process):
             await process.wait()
 
 
-async def relay(ws, env, viewer, authorize):
+@asynccontextmanager
+async def bridge(env, viewer):
     # inetd uses a private socketpair. No TCP listener, shared password, or exposed VNC port.
     local, child = socket.socketpair()
     vnc = writer = None
-    tasks = []
     try:
         vnc = await asyncio.create_subprocess_exec(
             "x11vnc", "-inetd", "-display", env["DISPLAY"], "-auth", env["XAUTHORITY"],
@@ -91,6 +91,38 @@ async def relay(ws, env, viewer, authorize):
             env=env, stdin=child, stdout=child, stderr=asyncio.subprocess.DEVNULL)
         child.close()
         reader, writer = await asyncio.open_connection(sock=local)
+        yield reader, writer
+    finally:
+        if writer:
+            writer.close()
+        else:
+            local.close()
+        child.close()
+        await terminate(vnc)
+
+
+async def probe(env):
+    # Private display only. Complete protocol setup without requesting any pixels or sending input.
+    async with bridge(env, True) as (reader, writer):
+        version = await reader.readexactly(12)
+        if version != b"RFB 003.008\n":
+            raise RuntimeError("RFB version unavailable")
+        writer.write(version)
+        count = (await reader.readexactly(1))[0]
+        methods = await reader.readexactly(count)
+        if 1 not in methods:
+            raise RuntimeError("RFB bridge unavailable")
+        writer.write(b"\x01")
+        if await reader.readexactly(4) != bytes(4):
+            raise RuntimeError("RFB setup failed")
+        writer.write(b"\x01")
+        header = await reader.readexactly(24)
+        if struct.unpack(">HH", header[:4]) != (1024, 720):
+            raise RuntimeError("RFB screen size mismatch")
+
+
+async def relay(ws, env, viewer, authorize):
+    async with bridge(env, viewer) as (reader, writer):
         gate = KioskInput(viewer)
 
         async def incoming():
@@ -111,14 +143,9 @@ async def relay(ws, env, viewer, authorize):
                 await authorize()
 
         tasks = [asyncio.create_task(fn()) for fn in (incoming, outgoing, check)]
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        if writer:
-            writer.close()
-        else:
-            local.close()
-        child.close()
-        await terminate(vnc)
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)

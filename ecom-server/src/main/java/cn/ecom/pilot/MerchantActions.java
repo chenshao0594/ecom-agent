@@ -107,6 +107,8 @@ class MerchantActions {
             var r=checked(c,id);
             r.put("before_data",s.decode(r.get("before_data"),SNAPSHOT));
             var proposed=s.decode(r.get("proposed"),STRINGS);
+            // Action readers may have no permission to know whether an experiment has ledger snapshots.
+            proposed.remove(AdExperiments.CONTRIBUTION_REVISION);
             if (proposed.containsKey("crossSource") && !validCross(c.actor,(String)r.get("product_id"),proposed)) {
                 proposed.remove("crossSource");
                 proposed.remove("crossBinding");
@@ -385,8 +387,12 @@ class MerchantActions {
                 r.get("tenant"),r.get("product_id")).isEmpty()) return false;
         if (d.containsKey("experimentId") && s.db.queryForList("select id from ad_experiment where tenant=? and id=? and "
                 +s.scope(requester,"experiment","actor"),r.get("tenant"),d.get("experimentId")).isEmpty()) return false;
-        if (d.containsKey("experimentId") && AdExperiments.evidence(s,(String)r.get("shop_id"),d.get("experimentId"))==null)
-            return false;
+        if (d.containsKey("experimentId")) {
+            var current=AdExperiments.evidence(s,(String)r.get("shop_id"),d.get("experimentId"));
+            // Both absent preserves legacy proposals. The first saved snapshot invalidates those proposals too.
+            if (current==null || !Objects.equals(current.get(AdExperiments.CONTRIBUTION_REVISION),
+                    d.get(AdExperiments.CONTRIBUTION_REVISION))) return false;
+        }
         var p=s.one("select p.task_id,p.sku,p.draft_version,sh.time_zone from product p join shop sh on sh.tenant=p.tenant and sh.id=p.shop_id where p.tenant=? and p.shop_id=? and p.id=?",
                 r.get("tenant"),r.get("shop_id"),r.get("product_id"));
         if (!Objects.equals(p.get("task_id"),d.get("sourceTask")) || !Objects.equals(p.get("sku"),d.get("sellerSku"))) return false;

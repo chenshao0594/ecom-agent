@@ -2,8 +2,10 @@
 import { ref, computed, onMounted } from 'vue'
 import { api, time } from './api'
 import { can } from './access'
+import ShopInsight from './ShopInsight.vue'
 const p = defineProps<{
   path: string
+  market?: string
   enabled: boolean
   yesterday: string
   kind: 'PRODUCTS' | 'VIDEOS' | 'LIVES'
@@ -256,6 +258,18 @@ onMounted(refresh)
             {{ r.ctr == null ? '—' : r.ctr + '%' }}
           </p>
           <p v-if="r.cart != null">加购 {{ r.cart }} 次</p>
+          <ShopInsight
+            v-if="
+              report.id &&
+              ((p.kind === 'PRODUCTS' && can('ecom:sync:reviews')) ||
+                (video && p.market === 'US' && can('ecom:sync:keywords')))
+            "
+            :video="video"
+            :key="report.id + '-' + r.id"
+            :path="url + '/' + encodeURIComponent(r.id) + '/insights'"
+            :report="report.id"
+            :enabled="enabled && can('ecom:sync:run')"
+          />
         </article>
       </div>
       <details v-if="receipt?.reused">

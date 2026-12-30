@@ -27,10 +27,14 @@ class SellerOAuth {
     private final HttpClient http=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
             .followRedirects(HttpClient.Redirect.NEVER).build();
     private static final SecureRandom RANDOM=new SecureRandom();
+    private static final Set<String> LANGUAGES=Set.of(Locale.getISOLanguages());
     record Profile(String tenant,String shop,String market,String remote,String fingerprint,JsonNode settings) {
         @Override public String toString() { return shop; }
         boolean demo() { return settings==null; }
         String field(String key) { return settings.path(key).asText(); }
+        String locale() {
+            return !demo() && settings.has("locale")?field("locale"):SellerLogin.locale(market);
+        }
         String start(String nonce) {
             if (demo()) return "https://seller-demo.invalid/login?state="+nonce;
             String host=market.equals("US")?"services.us.tiktokshop.com":"services.tiktokshop.com";
@@ -66,6 +70,11 @@ class SellerOAuth {
             for (String field:List.of("appKey","appSecret","shopId","openId","serviceId","redirectUri","encryptionKey"))
                 if (!data.path(field).isTextual() || data.path(field).asText().isBlank() || data.path(field).asText().length()>2048)
                     throw new IllegalArgumentException();
+            if (data.has("locale")) {
+                String tag=data.path("locale").asText("");
+                if (!tag.matches("[a-z]{2}-[A-Z]{2}") || !tag.substring(3).equals(market) || !LANGUAGES.contains(tag.substring(0,2)))
+                    throw new IllegalArgumentException();
+            }
             var callback=URI.create(data.path("redirectUri").asText());
             if (!"https".equals(callback.getScheme()) || callback.getHost()==null || callback.getUserInfo()!=null
                     || callback.getRawQuery()!=null || callback.getFragment()!=null || callback.getPath().isEmpty()
@@ -75,7 +84,7 @@ class SellerOAuth {
                     || Base64.getDecoder().decode(data.path("encryptionKey").asText()).length!=32)
                 throw new IllegalArgumentException();
             return new Profile(tenant,shop,market,data.path("shopId").asText(),digest(file),data);
-        } catch (Exception invalid) { throw conflict("登录授权配置无效，请核对站点、回调地址、账号和密钥"); }
+        } catch (Exception invalid) { throw conflict("登录授权配置无效，请核对站点、桌面语言、回调地址、账号和密钥"); }
     }
     Grant exchange(Profile p,String code,TikTokShop api) throws Exception {
         if (p.demo()) {

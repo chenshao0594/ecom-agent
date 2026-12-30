@@ -20,6 +20,7 @@ class WorkspaceApi {
     private final Store s;
     private final Tasks tasks;
     private final Materials materials;
+    private final MaterialArchive archive;
     private final Operations ops;
     private final Workers workers;
     private final DailyBriefs briefs;
@@ -27,7 +28,8 @@ class WorkspaceApi {
     private final Tenancy tenancy;
     private final OAuth2TokenService tokens;
     private final SellerLogin sellerLogin;
-    WorkspaceApi(Store s,Tasks tasks,Materials materials,Operations ops,Workers workers,Tenancy tenancy,DailyBriefs briefs,SalesLedger ledger,SellerLogin sellerLogin,OAuth2TokenService tokens) {
+    WorkspaceApi(Store s,Tasks tasks,Materials materials,Operations ops,Workers workers,Tenancy tenancy,DailyBriefs briefs,SalesLedger ledger,SellerLogin sellerLogin,OAuth2TokenService tokens,MaterialArchive archive) {
+        this.archive=archive;
         this.tokens=tokens;
         this.sellerLogin=sellerLogin;
         this.briefs=briefs; this.ledger=ledger;
@@ -41,7 +43,7 @@ class WorkspaceApi {
             if (grant.permissions().isEmpty()) throw s.denied(tenant,actor,"overview","当前账号未获授权");
             boolean task=grant.has("ecom:task:query"), product=grant.has("ecom:product:query");
             boolean sync=grant.has("ecom:sync:query"),actions=grant.has("ecom:action:query");
-            return Map.of(
+            var result=new LinkedHashMap<String,Object>(Map.of(
                 "shops",s.db.queryForList("select id,name,market,source_key,enabled,time_zone,daily_owner from shop where tenant=? and id in ("
                         +Store.VISIBLE_SHOPS+") order by id",tenant,tenant,actor),
                 "usage",s.one("""
@@ -103,12 +105,14 @@ class WorkspaceApi {
                             row.put("tracking",s.decode(row.get("tracking"),new com.fasterxml.jackson.core.type.TypeReference<Map<String,Object>>(){}));
                             return row;
                         }).toList():List.of(),
-                "materials",grant.has("ecom:material:query")?s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count from material where tenant=? and "+s.scope(actor,"material","created_by")+" and shop_id in ("
+                "materials",grant.has("ecom:material:query")?s.db.queryForList("select id,kind,shop_id,filename,created_at,row_count as count,archive_version,verified_at,case when archive_store is null then 0 else 1 end as archived,archive_pending from material where tenant=? and "+s.scope(actor,"material","created_by")+" and shop_id in ("
                         +Store.VISIBLE_SHOPS+") and ((kind in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE','PAYOUT_BOOK','BANK_BOOK') and ?) or (kind not in ('SALES','OBSERVATION','ORDER_BOOK','STOCK_BOOK','SETTLEMENT_BOOK','PERFORMANCE','PAYOUT_BOOK','BANK_BOOK') and ?)) "
                         +"and (kind not in ('PAYOUT_BOOK','BANK_BOOK') or ?) order by created_at desc",
                         tenant,tenant,actor,s.entitled(tenant,"diagnosis"),s.entitled(tenant,"research"),grant.has("ecom:sync:payout")):List.of(),
                 "tasks",task?s.db.queryForList("select "+Tasks.SUMMARY+" from task where tenant=? and "+s.scope(actor,"task","owner_login")+" and shop_id in ("
-                        +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of());
+                        +Store.VISIBLE_SHOPS+") order by created_at desc limit 150",tenant,tenant,actor):List.of()));
+            result.put("archiveEnabled",archive.enabled() && grant.has("ecom:material:download") && grant.has("ecom:material:create") && grant.has("ecom:material:query"));
+            return result;
         });
     }
     private void checkTask(String tenant,String actor,String id) {
@@ -121,24 +125,37 @@ class WorkspaceApi {
     @PreAuthorize("@ss.hasPermission('ecom:material:create')")
     @PostMapping("/materials") Object upload(@PathVariable String tenant,Principal user,@RequestParam String kind,
                                              @RequestParam String shop,@RequestParam MultipartFile file) {
-        return s.feature(tenant,user.getName(),"materials",true,Materials.BUSINESS.contains(kind)?"diagnosis":"research",() -> {
+        var result=s.feature(tenant,user.getName(),"materials",true,Materials.BUSINESS.contains(kind)?"diagnosis":"research",() -> {
             s.checkShop(user.getName(),shop);
             checkBookAccess(tenant,user.getName(),kind);
+            boolean large=file.getSize()>1048576;
+            if (large && (!archive.enabled() || !s.rbac.has(tenant,user.getName(),"ecom:material:download")
+                    || !s.rbac.has(tenant,user.getName(),"ecom:material:query"))) throw Store.bad("超过 1 MB 的资料需启用归档并拥有资料查询、下载权限");
             return materials.upload(tenant,shop,kind,file,user.getName());
         });
+        if (file.getSize()<=1048576 || Boolean.TRUE.equals(result.get("duplicate"))) return result;
+        var out=new LinkedHashMap<>(result);
+        try {
+            archive.handle(tenant,user.getName(),(String)result.get("id"),"archive",0);
+            out.put("archived",true);
+        } catch (org.springframework.web.server.ResponseStatusException failure) {
+            // The import already committed. Keep the original and surface a manual retry instead of reporting data loss.
+            out.put("archivePending",true);
+        }
+        return out;
     }
     @PreAuthorize("@ss.hasPermission('ecom:material:download')")
     @GetMapping("/materials/{id}/file") ResponseEntity<byte[]> download(@PathVariable String tenant,Principal user,@PathVariable String id) {
-        return s.member(tenant,user.getName(),id,false,() -> {
-            s.checkMaterial(user.getName(),id);
-            var row=s.one("select filename,kind,raw_file,shop_id from material where tenant=? and id=?",tenant,id);
-            s.checkShop(user.getName(),(String)row.get("shop_id"));
-            checkBookAccess(tenant,user.getName(),(String)row.get("kind"));
-            s.require(tenant,user.getName(),Materials.BUSINESS.contains(row.get("kind"))?"diagnosis":"research");
-            return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).cacheControl(CacheControl.noStore())
-                    .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename((String)row.get("filename"),StandardCharsets.UTF_8).build().toString())
-                    .body((byte[])row.get("raw_file"));
-        });
+        var file=archive.handle(tenant,user.getName(),id,"download",0);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename(file.name(),StandardCharsets.UTF_8).build().toString())
+                .body(file.content());
+    }
+    @PreAuthorize("@ss.hasPermission('ecom:material:download') and @ss.hasPermission('ecom:material:query') and @ss.hasPermission('ecom:material:create')")
+    @PostMapping("/materials/{id}/{action:archive|verify|restore}")
+    void manageOriginal(@PathVariable String tenant,Principal user,@PathVariable String id,@PathVariable String action,
+                        @RequestParam int version) {
+        archive.handle(tenant,user.getName(),id,action,version);
     }
     @PreAuthorize("@ss.hasPermission('ecom:task:create')")
     @PostMapping("/tasks") Object create(@PathVariable String tenant,Principal user,@Valid @RequestBody Tasks.Request request) {

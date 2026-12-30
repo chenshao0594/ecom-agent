@@ -9,6 +9,7 @@ import secrets
 from contextlib import suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import UUID
 
@@ -17,7 +18,7 @@ from fastapi import APIRouter, WebSocket
 from pydantic import BaseModel, ConfigDict, Field
 
 from isolation import environment, saturated
-from rfb import relay, terminate
+from rfb import probe, relay, terminate
 
 log = logging.getLogger("uvicorn.error")
 router = APIRouter()
@@ -61,6 +62,8 @@ def callback_result(url, target, nonce, method="GET"):
     if "code" not in query:
         if query.get("error") == ["access_denied"]:
             return "denied", None
+        if query.get("error") in (["unauthorized_client"], ["invalid_scope"], ["unsupported_response_type"]):
+            return "configuration", None
         if query.get("error") in (["temporarily_unavailable"], ["server_error"]):
             return "unavailable", None
     codes = query.get("code", [])
@@ -87,7 +90,8 @@ async def protect(page, job, callback):
         # HTML errors can contain interactive challenges. Leave these for the operator.
         kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
         if kind in ("application/json", "text/plain", "application/problem+json"):
-            callback.set_result(("unavailable", None))
+            reason = {403: "restricted", 451: "restricted", 429: "throttled"}.get(response.status, "unavailable")
+            callback.set_result((reason, None))
 
     async def request(event):
         req = event["request"]
@@ -198,23 +202,30 @@ class Desk:
         finally:
             desks.pop(self.job["run"], None)
 
-    async def desktop(self, home):
+    async def desktop(self, home, *, startup=False):
         display = ":" + str(self.display)
         auth = home + "/.Xauthority"
         self.env = environment(home, display)
         Path(auth).touch(mode=0o600)
         cookie = await asyncio.create_subprocess_exec("xauth", "-f", auth, "add", display, ".",
                                                       secrets.token_hex(16), env=self.env)
-        if await cookie.wait():
-            raise RuntimeError("X authorization unavailable")
+        try:
+            if await asyncio.wait_for(cookie.wait(), 3):
+                raise RuntimeError("X authorization unavailable")
+        finally:
+            await terminate(cookie)
         x11 = await asyncio.create_subprocess_exec("Xvfb", display, "-screen", "0", "1024x720x24",
                                                    "-nolisten", "tcp", "-auth", auth, env=self.env)
         context = navigation = None
         try:
             for _ in range(100):
-                if Path(f"/tmp/.X11-unix/X{self.display}").exists():
+                if x11.returncode is not None:
+                    raise RuntimeError("X display unavailable")
+                if Path(f"/tmp/.X11-unix/X{self.display}").is_socket():
                     break
                 await asyncio.sleep(0.04)
+            else:
+                raise RuntimeError("X display startup timed out")
             context = await self.app.state.pw.chromium.launch_persistent_context(
                 home + "/browser", headless=False, env=self.env, no_viewport=True,
                 chromium_sandbox=self.app.state.sandbox,
@@ -229,6 +240,9 @@ class Desk:
             page.on("filechooser", lambda chooser: asyncio.create_task(chooser.set_files([])))
             page.on("download", lambda download: asyncio.create_task(download.cancel()))
             await page.set_content(WAITING)
+            if startup:
+                await asyncio.wait_for(probe(self.env), 6)
+                return
             self.permission = "VIEW"
             await self.send("opened")
             callback = asyncio.get_running_loop().create_future()
@@ -263,6 +277,12 @@ class Desk:
         return callback.result()
 
 
+async def startup_check(app):
+    desk = Desk(app, {"region": {"locale": "en-US", "zone": "UTC"}}, 81)
+    with TemporaryDirectory(prefix="seller-probe-") as home:
+        await desk.desktop(home, startup=True)
+
+
 async def worker(app, research):
     try:
         while True:
@@ -270,6 +290,7 @@ async def worker(app, research):
                 if len(desks) < 2 and len(desks) + len(research) < 4:
                     try:
                         job = await post(app, "claim", saturated(research, desks))
+                        app.state.last_claim = monotonic()
                         if job:
                             display = next(i for i in (81, 82) if all(d.display != i for d in desks.values()))
                             desk = Desk(app, job, display)

@@ -27,7 +27,11 @@ export async function upload(base: string, shop: string, kind: string, file: Fil
   data.append('file', file)
   data.append('kind', kind)
   data.append('shop', shop)
-  return api<{ id: string; count: number; duplicate: boolean }>(base + '/materials', 'POST', data)
+  return api<{ id: string; count: number; duplicate: boolean; archivePending?: boolean; archived?: boolean }>(
+    base + '/materials',
+    'POST',
+    data,
+  )
 }
 export function sampleFile(kind: string) {
   const { name, text } = samples[kind]

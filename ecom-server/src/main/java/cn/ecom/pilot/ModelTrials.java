@@ -70,24 +70,27 @@ class ModelTrials {
                 long elapsed=(System.nanoTime()-start)/1_000_000;
                 s.db.update("update model_trial set elapsed_ms=? where tenant=? and run_id=?",elapsed,tenant,id);
             }
-            ModelCapacity.release(s,tenant,"TRIAL",id);
-            if (result.path("unavailable").asBoolean() || result.has("rejected")) {
-                s.db.update("update model_trial set cost=0,meter_state='RELEASED' where tenant=? and run_id=? and meter_state='UNKNOWN'",tenant,id);
-                if (result.has("rejected")) throw bad("企业样本格式异常或评测内容超过 48 KB，请拆分文件后重试，未调用模型");
-                throw conflict("部署模型不可用，未调用，预留已释放");
+            try {
+                if (result.path("unavailable").asBoolean() || result.has("rejected")) {
+                    s.db.update("update model_trial set cost=0,meter_state='RELEASED' where tenant=? and run_id=? and meter_state='UNKNOWN'",tenant,id);
+                    if (result.has("rejected")) throw bad("企业样本格式异常或评测内容超过 48 KB，请拆分文件后重试，未调用模型");
+                    throw conflict("部署模型不可用，未调用，预留已释放");
+                }
+                int input=units(result.path("input")),output=units(result.path("output"));
+                String reference=result.path("reference").asText("");
+                if (input<0 || output<0 || !reference.matches("[a-zA-Z0-9._:-]{1,160}") || !result.path("report").has("rows"))
+                    throw conflict("评测回执异常，保留预留");
+                if (in.simulateMissing) return Map.of("csv","reference,input,output,usd\ndemo-"+id+","+input+","+output+","+card.price(input,output).toPlainString());
+                s.scoped(tenant,()->{
+                    s.lockWorkspace(tenant);
+                    return s.db.update("""
+                        update model_trial set meter_state='SETTLED',provider_ref=?,cost=?,input_units=?,output_units=?,result=?
+                        where tenant=? and run_id=? and meter_state='UNKNOWN'""",reference,card.price(input,output),input,output,
+                        s.encode(result.get("report")),tenant,id);
+                });
+            } finally {
+                ModelCapacity.release(s,tenant,"TRIAL",id);
             }
-            int input=units(result.path("input")),output=units(result.path("output"));
-            String reference=result.path("reference").asText("");
-            if (input<0 || output<0 || !reference.matches("[a-zA-Z0-9._:-]{1,160}") || !result.path("report").has("rows"))
-                throw conflict("评测回执异常，保留预留");
-            if (in.simulateMissing) return Map.of("csv","reference,input,output,usd\ndemo-"+id+","+input+","+output+","+card.price(input,output).toPlainString());
-            s.scoped(tenant,()->{
-                s.lockWorkspace(tenant);
-                return s.db.update("""
-                    update model_trial set meter_state='SETTLED',provider_ref=?,cost=?,input_units=?,output_units=?,result=?
-                    where tenant=? and run_id=? and meter_state='UNKNOWN'""",reference,card.price(input,output),input,output,
-                    s.encode(result.get("report")),tenant,id);
-            });
         }
         return history(tenant);
     }
